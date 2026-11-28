@@ -3,8 +3,6 @@ import {
   Tabs,
   TabsContent,
   TabsContents,
-  TabsHighlight,
-  TabsHighlightItem,
   TabsList,
   TabsTrigger,
 } from "../components/ui/tabs";
@@ -42,18 +40,15 @@ export default function Settings() {
         className="flex min-h-0 flex-1 flex-col"
       >
         <TabsList className="grid shrink-0 grid-cols-5 gap-1 border-b border-border p-2">
-          <TabsHighlight className="rounded-md bg-muted">
-            {tabs.map(({ value, label }) => (
-              <TabsHighlightItem key={value} value={value} className="min-h-11">
-                <TabsTrigger
-                  value={value}
-                  className="min-h-11 w-full rounded-md px-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground"
-                >
-                  {label}
-                </TabsTrigger>
-              </TabsHighlightItem>
-            ))}
-          </TabsHighlight>
+          {tabs.map(({ value, label }) => (
+            <TabsTrigger
+              key={value}
+              value={value}
+              className="min-h-11 w-full rounded-md px-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground"
+            >
+              {label}
+            </TabsTrigger>
+          ))}
         </TabsList>
 
         <TabsContents className="min-h-0 flex-1 px-1 pb-2 pt-3">

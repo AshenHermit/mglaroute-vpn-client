@@ -1,4 +1,4 @@
-import * as SwitchPrimitive from "@animate-ui/react/primitives/radix-ui/switch";
+import { Switch as SwitchPrimitive } from "@animate-ui/react/primitives/radix-ui";
 import { cn } from "../../lib/utils";
 
 export type SwitchProps = {

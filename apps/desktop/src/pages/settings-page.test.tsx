@@ -74,7 +74,9 @@ describe("Settings page navigation", () => {
     expect(screen.getByRole("tablist").className).toContain("grid-cols-5");
     expect(screen.getByRole("tablist").className).not.toContain("grid-cols-4");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Routing" }));
+    const routingTab = screen.getByRole("tab", { name: "Routing" });
+    fireEvent.mouseDown(routingTab, { button: 0 });
+    fireEvent.click(routingTab);
     expect(screen.getByTestId("routing-marker")).toBeTruthy();
   });
 
