@@ -875,6 +875,34 @@ mod tests {
     }
 
     #[test]
+    fn no_active_profile_uses_builtin_rules_only() {
+        let profile = vless_profile("a", 443);
+        let snapshot = snapshot_for(&profile, 10808, Path::new("C:/tmp/xray"));
+        let config = build_connection_config(&snapshot, &["example.com".to_string()], &[], None)
+            .expect("connection config");
+
+        let rules = rules_of(&config);
+        assert_eq!(rules.len(), 3, "only built-in rules with no active profile");
+        assert!(rules[0]["ip"].is_array());
+        assert_eq!(rules[0]["outboundTag"], "direct");
+        assert_eq!(rules[1]["field"], "domain");
+        assert_eq!(rules[1]["domain"][0], "example.com");
+        assert_eq!(rules[1]["outboundTag"], "direct");
+        assert_eq!(rules[2]["inboundTag"][0], "proxy-in");
+        assert_eq!(rules[2]["outboundTag"], "proxy-out");
+
+        assert!(
+            config["outbounds"]
+                .as_array()
+                .expect("outbounds")
+                .iter()
+                .all(|outbound| outbound["tag"] != "block"),
+            "no block outbound without a block rule"
+        );
+        assert!(config.get("env").is_none(), "no env without asset_dir");
+    }
+
+    #[test]
     fn build_connection_config_rule_order_and_disabled_rule_skipped() {
         let rules = vec![
             rule("proxy", &["proxy.example"], &[], true, 0),
