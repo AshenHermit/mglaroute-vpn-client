@@ -200,35 +200,23 @@ describe("contract schemas", () => {
     expect(() => AntiDpiStatusSchema.parse({ status: "enabled" })).toThrow();
   });
 
-  it("parses a routing profile payload", () => {
-    expect(
-      RoutingProfileSchema.parse({
-        id: "rp-1",
-        name: "Bypass local",
-        enabled: true,
-        isActive: false,
-        sort: 0,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      }),
-    ).toEqual({
+  it("parses a routing profile payload without an enabled flag", () => {
+    const canonical = {
       id: "rp-1",
       name: "Bypass local",
-      enabled: true,
       isActive: false,
       sort: 0,
       createdAt: timestamp,
       updatedAt: timestamp,
-    });
+    };
+    expect(RoutingProfileSchema.parse(canonical)).toEqual(canonical);
+    // Legacy payloads may still carry `enabled`; it is not part of the contract.
+    expect(RoutingProfileSchema.parse({ ...canonical, enabled: true })).toEqual(canonical);
+    const { isActive: _isActive, ...snakeCase } = canonical;
     expect(() =>
       RoutingProfileSchema.parse({
-        id: "rp-1",
-        name: "Bypass local",
-        enabled: true,
+        ...snakeCase,
         is_active: false,
-        sort: 0,
-        createdAt: timestamp,
-        updatedAt: timestamp,
       }),
     ).toThrow();
   });

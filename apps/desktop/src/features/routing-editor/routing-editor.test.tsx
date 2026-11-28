@@ -13,7 +13,6 @@ const profiles = [
   {
     id: "rp-1",
     name: "Bypass local",
-    enabled: true,
     isActive: true,
     sort: 0,
     createdAt: timestamp,
@@ -22,7 +21,6 @@ const profiles = [
   {
     id: "rp-2",
     name: "Proxy all",
-    enabled: true,
     isActive: false,
     sort: 1,
     createdAt: timestamp,
@@ -57,165 +55,74 @@ const rules = [
   },
 ];
 
+/** Profiles/rules returned by the mocked list commands; mutations update them. */
+let listedProfiles: typeof profiles;
+let listedRules: typeof rules;
+
 describe("RoutingEditor", () => {
   afterEach(cleanup);
 
   beforeEach(() => {
     vi.clearAllMocks();
+    listedProfiles = structuredClone(profiles);
+    listedRules = structuredClone(rules);
     mockedInvoke.mockImplementation(async (command, _schema, args) => {
-      if (command === "routing_profile_list") return profiles as never;
+      if (command === "routing_profile_list") return listedProfiles as never;
       if (command === "routing_rule_list") {
         const profileId = (args as { profileId?: string } | undefined)?.profileId;
-        return (profileId === "rp-1" ? rules : []) as never;
+        return (profileId === "rp-1" ? listedRules : []) as never;
       }
       if (command === "routing_profile_create") {
-        return { ...profiles[1], id: "rp-new", name: "New profile" } as never;
+        const name = (args as { name: string }).name;
+        const created = { ...profiles[1], id: "rp-new", name, isActive: false };
+        listedProfiles = [...listedProfiles, created];
+        return created as never;
+      }
+      if (command === "routing_profile_update") {
+        const patch = args as { id: string; name: string };
+        listedProfiles = listedProfiles.map((profile) =>
+          profile.id === patch.id ? { ...profile, name: patch.name } : profile,
+        );
+        return listedProfiles.find((profile) => profile.id === patch.id) as never;
       }
       if (command === "routing_profile_activate") {
-        return { ...profiles[1], isActive: true } as never;
+        const id = (args as { id: string }).id;
+        listedProfiles = listedProfiles.map((profile) => ({
+          ...profile,
+          isActive: profile.id === id,
+        }));
+        return listedProfiles.find((profile) => profile.id === id) as never;
       }
-      if (command === "routing_rule_create") {
-        return {
-          id: "rr-new",
-          profileId: "rp-1",
-          remark: "New rule",
-          enabled: true,
-          outbound: "block",
-          domains: [],
-          ips: [],
-          sort: 2,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        } as never;
+      if (command === "routing_profile_deactivate") {
+        const id = (args as { id: string }).id;
+        listedProfiles = listedProfiles.map((profile) =>
+          profile.id === id ? { ...profile, isActive: false } : profile,
+        );
+        return null as never;
       }
-      if (command === "routing_rule_update") {
-        const patch = args as Record<string, unknown>;
-        return { ...rules[0], ...patch } as never;
+      if (command === "routing_rules_replace") {
+        return args as never;
       }
-      if (command === "routing_rule_reorder") return null as never;
       return null as never;
     });
   });
 
-  it("loads profiles and rules and switches selection", async () => {
+  const expandFirstCardRules = async () => {
+    const panel = screen.getAllByRole("button", { name: "Rules" })[0]!;
+    fireEvent.click(panel);
+  };
+
+  it("adds a profile through the modal", async () => {
     render(<RoutingEditor />);
+    expect(await screen.findAllByText("Bypass local")).toBeTruthy();
 
-    expect(await screen.findByText("Bypass local")).toBeTruthy();
-    expect(screen.getByText("Proxy all")).toBeTruthy();
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "routing_rule_list",
-        expect.anything(),
-        { profileId: "rp-1" },
-      ),
+    fireEvent.click(screen.getByRole("button", { name: "Add Profile" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(
+      dialog.querySelector('input[id="routing-profile-name"]') as HTMLInputElement,
+      { target: { value: "New profile" } },
     );
-    expect(await screen.findByText("Private networks")).toBeTruthy();
-    expect(screen.getByText("Block ads")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Proxy all" }));
-
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "routing_rule_list",
-        expect.anything(),
-        { profileId: "rp-2" },
-      ),
-    );
-    expect(screen.queryByText("Private networks")).toBeNull();
-  });
-
-  it("creates a rule with split textarea entries and outbound block", async () => {
-    render(<RoutingEditor />);
-    expect(await screen.findByText("Private networks")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "+ Rule" }));
-
-    fireEvent.change(screen.getByLabelText("Remark"), {
-      target: { value: "Custom" },
-    });
-    fireEvent.change(screen.getByLabelText("Domains"), {
-      target: { value: "reg.ru\ngeosite:private" },
-    });
-    fireEvent.change(screen.getByLabelText("IP / CIDR"), {
-      target: { value: "geoip:private, 10.0.0.0/8" },
-    });
-    fireEvent.change(screen.getByLabelText("Outbound"), {
-      target: { value: "block" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
-
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "routing_rule_create",
-        expect.anything(),
-        {
-          profileId: "rp-1",
-          remark: "Custom",
-          enabled: true,
-          outbound: "block",
-          domains: ["reg.ru", "geosite:private"],
-          ips: ["geoip:private", "10.0.0.0/8"],
-        },
-      ),
-    );
-  });
-
-  it("toggles and reorders a rule", async () => {
-    render(<RoutingEditor />);
-    expect(await screen.findByText("Private networks")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("checkbox", { name: "Enable Private networks" }));
-
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "routing_rule_update",
-        expect.anything(),
-        {
-          id: "rr-1",
-          remark: "Private networks",
-          enabled: false,
-          outbound: "direct",
-          domains: ["geosite:private"],
-          ips: ["geoip:private", "10.0.0.0/8"],
-        },
-      ),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Private networks" }));
-    fireEvent.click(screen.getByRole("button", { name: "Move down" }));
-
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "routing_rule_reorder",
-        expect.anything(),
-        { id: "rr-1", direction: 1 },
-      ),
-    );
-  });
-
-  it("activates a profile", async () => {
-    render(<RoutingEditor />);
-    expect(await screen.findByText("Bypass local")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Activate Proxy all" }));
-
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "routing_profile_activate",
-        expect.anything(),
-        { id: "rp-2" },
-      ),
-    );
-  });
-
-  it("creates a profile from the name field", async () => {
-    render(<RoutingEditor />);
-    expect(await screen.findByText("Bypass local")).toBeTruthy();
-
-    fireEvent.change(screen.getByLabelText("New profile name"), {
-      target: { value: "New profile" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add routing profile" }));
+    fireEvent.click(dialog.querySelector('button[aria-label="Confirm profile"]') as HTMLButtonElement);
 
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
@@ -224,5 +131,120 @@ describe("RoutingEditor", () => {
         { name: "New profile" },
       ),
     );
+    expect(await screen.findAllByText("New profile")).toBeTruthy();
+  });
+
+  it("renames a profile via the pencil, sending only id and name", async () => {
+    render(<RoutingEditor />);
+    expect(await screen.findAllByText("Bypass local")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename Bypass local" }));
+    const dialog = await screen.findByRole("dialog");
+    const input = dialog.querySelector('input[id="routing-profile-name"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Renamed" } });
+    fireEvent.click(dialog.querySelector('button[aria-label="Confirm profile"]') as HTMLButtonElement);
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "routing_profile_update",
+        expect.anything(),
+        { id: "rp-1", name: "Renamed" },
+      ),
+    );
+  });
+
+  it("activates a profile exclusively through the switch", async () => {
+    render(<RoutingEditor />);
+    expect(await screen.findAllByText("Bypass local")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Activate Proxy all" }));
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "routing_profile_activate",
+        expect.anything(),
+        { id: "rp-2" },
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", { name: "Activate Proxy all" }).getAttribute("data-state"),
+      ).toBe("checked");
+      expect(
+        screen.getByRole("switch", { name: "Activate Bypass local" }).getAttribute("data-state"),
+      ).toBe("unchecked");
+    });
+  });
+
+  it("deactivates the active profile through the deactivate command", async () => {
+    render(<RoutingEditor />);
+    expect(await screen.findAllByText("Bypass local")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Activate Bypass local" }));
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "routing_profile_deactivate",
+        expect.anything(),
+        { id: "rp-1" },
+      ),
+    );
+  });
+
+  it("edits a rule in the modal and batch-saves the whole list", async () => {
+    render(<RoutingEditor />);
+    expect(await screen.findAllByText("Bypass local")).toBeTruthy();
+    await expandFirstCardRules();
+    expect(await screen.findByText("Private networks")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Private networks" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(
+      dialog.querySelector('input[id="routing-rule-remark"]') as HTMLInputElement,
+      { target: { value: "Edited networks" } },
+    );
+    fireEvent.change(
+      dialog.querySelector('select[id="routing-rule-outbound"]') as HTMLSelectElement,
+      { target: { value: "proxy" } },
+    );
+    fireEvent.click(
+      dialog.querySelector('button[aria-label="Confirm rule"]') as HTMLButtonElement,
+    );
+
+    const firstCard = screen.getAllByText("Bypass local")[0]!.closest("article")!;
+    fireEvent.click(
+      firstCard.querySelector('button[aria-label="Save rules"]') as HTMLButtonElement,
+    );
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "routing_rules_replace",
+        expect.anything(),
+        expect.objectContaining({
+          profileId: "rp-1",
+          rules: expect.arrayContaining([
+            expect.objectContaining({
+              id: "rr-1",
+              remark: "Edited networks",
+              outbound: "proxy",
+              enabled: true,
+              domains: ["geosite:private"],
+              ips: ["geoip:private", "10.0.0.0/8"],
+            }),
+          ]),
+        }),
+      ),
+    );
+  });
+
+  it("hides rules until the collapsible panel is opened", async () => {
+    render(<RoutingEditor />);
+    expect(await screen.findAllByText("Bypass local")).toBeTruthy();
+    expect(screen.queryByText("Private networks")).toBeNull();
+
+    await expandFirstCardRules();
+
+    expect(await screen.findByText("Private networks")).toBeTruthy();
+    expect(screen.getByText("Block ads")).toBeTruthy();
   });
 });

@@ -193,6 +193,22 @@ pub(crate) async fn profile_activate_impl(
         .into())
 }
 
+/// Clear activation on one profile. Deactivating the last active profile is
+/// allowed: no activation sentinel is needed and no profile is left active.
+pub(crate) async fn profile_deactivate_impl(
+    state: &AppState,
+    id: String,
+) -> Result<(), CommandError> {
+    let _permit = state.permit()?;
+
+    let conn = state.inner.conn.lock().await;
+    if routing_repo::get_profile(&conn, &id)?.is_none() {
+        return Err(CommandError::NotFound);
+    }
+    routing_repo::deactivate_profile(&conn, &id)?;
+    Ok(())
+}
+
 pub(crate) async fn profile_remove_impl(state: &AppState, id: String) -> Result<(), CommandError> {
     let _permit = state.permit()?;
 
@@ -392,6 +408,14 @@ pub async fn routing_profile_activate(
 }
 
 #[tauri::command]
+pub async fn routing_profile_deactivate(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), CommandError> {
+    profile_deactivate_impl(state.inner(), id).await
+}
+
+#[tauri::command]
 pub async fn routing_profile_remove(
     state: State<'_, AppState>,
     id: String,
@@ -465,8 +489,9 @@ mod tests {
     use serde_json::json;
 
     use crate::commands::routing::{
-        profile_activate_impl, profile_create_impl, profile_list_impl, profile_remove_impl,
-        profile_update_impl, rule_create_impl, rule_list_impl, rule_remove_impl, rule_reorder_impl,
+        profile_activate_impl, profile_create_impl, profile_deactivate_impl, profile_list_impl,
+        profile_remove_impl, profile_update_impl, rule_create_impl, rule_list_impl, rule_remove_impl,
+        rule_reorder_impl,
         rule_update_impl, rules_replace_impl, RoutingProfilePayload, RoutingRulePayload,
     };
     use crate::commands::{AppState, CommandError, CoreHandle, CoreLauncher};
@@ -589,6 +614,48 @@ mod tests {
             .await
             .expect("list profiles")
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn profile_deactivate_leaves_no_active_profile() {
+        let state = test_state();
+        let first = profile_create_impl(&state, "alpha".to_string())
+            .await
+            .expect("create first profile");
+        let second = profile_create_impl(&state, "beta".to_string())
+            .await
+            .expect("create second profile");
+        profile_activate_impl(&state, first.id.clone())
+            .await
+            .expect("activate first profile");
+        profile_activate_impl(&state, second.id.clone())
+            .await
+            .expect("activate second profile");
+
+        profile_deactivate_impl(&state, second.id.clone())
+            .await
+            .expect("deactivate second profile");
+        let listed = profile_list_impl(&state).await.expect("list profiles");
+        assert_eq!(listed.iter().filter(|profile| profile.is_active).count(), 0);
+
+        // Reactivation remains exclusive; the deactivated profile can come back.
+        profile_activate_impl(&state, first.id.clone())
+            .await
+            .expect("reactivate first profile");
+        let listed = profile_list_impl(&state).await.expect("list profiles");
+        assert_eq!(listed.iter().filter(|profile| profile.is_active).count(), 1);
+        assert!(listed
+            .iter()
+            .find(|profile| profile.id == first.id)
+            .expect("first profile")
+            .is_active);
+
+        assert_eq!(
+            profile_deactivate_impl(&state, "missing".to_string())
+                .await
+                .expect_err("missing profile rejected"),
+            CommandError::NotFound
+        );
     }
 
     #[tokio::test]

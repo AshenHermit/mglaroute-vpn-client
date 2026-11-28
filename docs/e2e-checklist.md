@@ -185,19 +185,27 @@ version. All steps are manual.
     clickable again.
 
 18. **Routing rules apply on a fresh connect, with bundled geo assets.** (binary, Windows, network)
-    Open **Settings → Routing**. Add a profile, click **Activate** on it, and add
-    rules: one `direct` rule with a `geosite:private` domain and `geoip:private` IP,
-    one `block` rule with `reg.ru` and `10.0.0.0/8`. Toggle a rule off and back on,
-    use **Move up** / **Move down**, then connect (step 4) and, while connected,
-    reconnect via a fresh config.
-    Expected: rules appear in profile order, remark/outbound/domain/IP preview match
-    the editor, and the active profile's enabled rules reach xray on connect and
-    reconnect only — a running core is never rewritten in place. A `direct` rule
-    bypasses the proxy and a `block` rule drops traffic. `geosite:` / `geoip:`
-    entries resolve from the bundled `geoip.dat` and `geosite.dat` (no silent
-    fallback when assets are missing). Rule edits are local to SQLite and survive
-    a restart; no drag-and-drop, import/export, port/protocol/network/process
-    fields, or DNS rules are present.
+    Open **Settings → Routing**. Click **Add Profile**, enter a name and confirm;
+    rename it with the pencil and confirm. Toggle the card switch on to activate
+    (other cards switch off), toggle it off again to deactivate — including when
+    it is the last active profile (no active profile is allowed), then activate a
+    profile once more. Expand the card's **Rules** panel (rules are hidden until
+    expanded). Use **Add Rule** to create one `direct` rule with a
+    `geosite:private` domain and `geoip:private` IP, then edit it in the modal to
+    add `reg.ru` / `10.0.0.0/8`; open **Edit** on a rule, change remark/outbound
+    and confirm. Toggle a rule off and back on, use **Up** / **Down** to reorder,
+    then click the panel's **Save** to batch-replace all rules. Connect (step 4)
+    and, while connected, reconnect via a fresh config.
+    Expected: profile cards show a single activation switch (no `enabled` flag);
+    rules stay hidden until expanded, edits in the rule modal only update the
+    local draft until **Save**, and the saved list appears in profile order with
+    remark/outbound/domain/IP matching the editor. The active profile's enabled
+    rules reach xray on connect and reconnect only — a running core is never
+    rewritten in place. A `direct` rule bypasses the proxy and a `block` rule
+    drops traffic. `geosite:` / `geoip:` entries resolve from the bundled
+    `geoip.dat` and `geosite.dat` (no silent fallback when assets are missing).
+    Rule edits are local to SQLite and survive a restart; no drag-and-drop,
+    import/export, port/protocol/network/process fields, or DNS rules are present.
 
 ## Not covered by this checklist
 

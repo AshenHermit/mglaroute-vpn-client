@@ -60,7 +60,6 @@ const testConcurrency = z.number().int().min(1).max(20);
 export const RoutingProfileSchema = z.object({
   id: z.string(),
   name: z.string(),
-  enabled: z.boolean(),
   isActive: z.boolean(),
   sort: z.number().int(),
   createdAt: timestamp,

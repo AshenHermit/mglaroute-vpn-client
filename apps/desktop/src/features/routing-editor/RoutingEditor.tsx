@@ -5,9 +5,14 @@ import {
   type RoutingRule,
 } from "@mglaroute/contracts";
 import { useCallback, useEffect, useState } from "react";
-import { z } from "zod";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../components/ui/collapsible";
+import { Dialog } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { invoke } from "../../lib/invoke";
@@ -15,8 +20,20 @@ import { useAppStore } from "../../stores/app.store";
 
 type Outbound = RoutingRule["outbound"];
 
-type Draft = {
+type RuleDraft = {
   id: string | null;
+  remark: string;
+  enabled: boolean;
+  outbound: Outbound;
+  domains: string[];
+  ips: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+type RuleModal = {
+  profileId: string;
+  index: number | null;
   remark: string;
   enabled: boolean;
   outbound: Outbound;
@@ -24,13 +41,41 @@ type Draft = {
   ips: string;
 };
 
-const emptyDraft = (): Draft => ({
-  id: null,
+type ProfileModal = {
+  mode: "create" | "rename";
+  id: string | null;
+  name: string;
+};
+
+const emptyRuleModal = (profileId: string): RuleModal => ({
+  profileId,
+  index: null,
   remark: "",
   enabled: true,
   outbound: "proxy",
   domains: "",
   ips: "",
+});
+
+const ruleToDraft = (rule: RoutingRule): RuleDraft => ({
+  id: rule.id,
+  remark: rule.remark,
+  enabled: rule.enabled,
+  outbound: rule.outbound,
+  domains: [...rule.domains],
+  ips: [...rule.ips],
+  createdAt: rule.createdAt,
+  updatedAt: rule.updatedAt,
+});
+
+const ruleToModal = (profileId: string, index: number, rule: RuleDraft): RuleModal => ({
+  profileId,
+  index,
+  remark: rule.remark,
+  enabled: rule.enabled,
+  outbound: rule.outbound,
+  domains: rule.domains.join("\n"),
+  ips: rule.ips.join("\n"),
 });
 
 const splitEntries = (text: string): string[] =>
@@ -39,396 +84,443 @@ const splitEntries = (text: string): string[] =>
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
 
-const ruleDraft = (rule: RoutingRule): Draft => ({
-  id: rule.id,
-  remark: rule.remark,
-  enabled: rule.enabled,
-  outbound: rule.outbound,
-  domains: rule.domains.join("\n"),
-  ips: rule.ips.join("\n"),
-});
-
-const textareaClass =
-  "w-full min-h-11 min-w-0 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground outline-hidden focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+const reloadRules = async (
+  profiles: RoutingProfile[],
+  setRulesByProfile: (next: Record<string, RuleDraft[]>) => void,
+) => {
+  const entries = await Promise.all(
+    profiles.map(async (profile) => {
+      const rows = await invoke("routing_rule_list", RoutingRuleSchema.array(), {
+        profileId: profile.id,
+      });
+      return [profile.id, rows.map(ruleToDraft)] as const;
+    }),
+  );
+  setRulesByProfile(Object.fromEntries(entries));
+};
 
 /** Local-only editor: routing state lives in SQLite, never in Zustand persist. */
 export function RoutingEditor() {
   const setNotice = useAppStore((store) => store.setNotice);
   const [profiles, setProfiles] = useState<RoutingProfile[]>([]);
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
-  const [rules, setRules] = useState<RoutingRule[]>([]);
-  const [newProfileName, setNewProfileName] = useState("");
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [rulesByProfile, setRulesByProfile] = useState<Record<string, RuleDraft[]>>({});
+  const [profileModal, setProfileModal] = useState<ProfileModal | null>(null);
+  const [ruleModal, setRuleModal] = useState<RuleModal | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(
-    async (preferredId?: string | null) => {
-      try {
-        const rows = await invoke("routing_profile_list", RoutingProfileSchema.array());
-        setProfiles(rows);
-        const selected =
-          preferredId && rows.some((profile) => profile.id === preferredId)
-            ? preferredId
-            : (rows[0]?.id ?? null);
-        setSelectedProfileId(selected);
-        if (!selected) {
-          setRules([]);
-          return;
-        }
-        const nextRules = await invoke("routing_rule_list", RoutingRuleSchema.array(), {
-          profileId: selected,
-        });
-        setRules(nextRules);
-      } catch {
-        setNotice("Could not load routing profiles");
-      }
-    },
-    [setNotice],
-  );
+  const refresh = useCallback(async () => {
+    try {
+      const rows = await invoke("routing_profile_list", RoutingProfileSchema.array());
+      setProfiles(rows);
+      await reloadRules(rows, setRulesByProfile);
+    } catch {
+      setNotice("Could not load routing profiles");
+    }
+  }, [setNotice]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  const selectProfile = async (profileId: string) => {
-    setError(null);
-    setDraft(null);
-    setSelectedProfileId(profileId);
-    try {
-      const rows = await invoke("routing_rule_list", RoutingRuleSchema.array(), {
-        profileId,
-      });
-      setRules(rows);
-    } catch {
-      setNotice("Could not load routing rules");
-    }
-  };
-
-  const createProfile = async () => {
-    const name = newProfileName.trim();
+  const confirmProfile = async () => {
+    if (!profileModal) return;
+    const name = profileModal.name.trim();
     if (!name) {
       setError("Enter a profile name.");
       return;
     }
     setError(null);
     try {
-      const created = await invoke("routing_profile_create", RoutingProfileSchema, {
-        name,
-      });
-      setNewProfileName("");
-      await refresh(created.id);
+      if (profileModal.mode === "create") {
+        await invoke("routing_profile_create", RoutingProfileSchema, { name });
+      } else if (profileModal.id) {
+        await invoke("routing_profile_update", RoutingProfileSchema, {
+          id: profileModal.id,
+          name,
+        });
+      }
+      setProfileModal(null);
+      await refresh();
     } catch {
-      setNotice("Could not create routing profile");
+      setNotice(
+        profileModal.mode === "create"
+          ? "Could not create routing profile"
+          : "Could not rename routing profile",
+      );
     }
   };
 
-  const activateProfile = async (profile: RoutingProfile) => {
+  const toggleActivation = async (profile: RoutingProfile, enable: boolean) => {
     try {
-      await invoke("routing_profile_activate", RoutingProfileSchema, { id: profile.id });
-      await refresh(selectedProfileId);
+      if (enable) {
+        await invoke("routing_profile_activate", RoutingProfileSchema, { id: profile.id });
+      } else {
+        await invoke("routing_profile_deactivate", RoutingProfileSchema.nullable(), {
+          id: profile.id,
+        });
+      }
+      await refresh();
     } catch {
-      setNotice("Could not activate routing profile");
+      setNotice(
+        enable ? "Could not activate routing profile" : "Could not deactivate routing profile",
+      );
     }
   };
 
-  const toggleProfile = async (profile: RoutingProfile) => {
+  const removeProfile = async (profile: RoutingProfile) => {
     try {
-      await invoke("routing_profile_update", RoutingProfileSchema, {
+      await invoke("routing_profile_remove", RoutingProfileSchema.nullable(), {
         id: profile.id,
-        name: profile.name,
-        enabled: !profile.enabled,
       });
-      await refresh(selectedProfileId);
+      await refresh();
     } catch {
-      setNotice("Could not update routing profile");
+      setNotice("Could not remove routing profile");
     }
   };
 
-  const saveRule = async () => {
-    if (!draft) return;
-    const remark = draft.remark.trim();
-    if (!selectedProfileId) {
-      setError("Select a profile first.");
-      return;
-    }
+  const confirmRule = () => {
+    if (!ruleModal) return;
+    const remark = ruleModal.remark.trim();
     if (!remark) {
       setError("Enter a rule remark.");
       return;
     }
-    const payload = {
-      remark,
-      enabled: draft.enabled,
-      outbound: draft.outbound,
-      domains: splitEntries(draft.domains),
-      ips: splitEntries(draft.ips),
-    };
+    const domains = splitEntries(ruleModal.domains);
+    const ips = splitEntries(ruleModal.ips);
+    if (domains.length === 0 && ips.length === 0) {
+      setError("Enter at least one domain or IP.");
+      return;
+    }
+    setError(null);
+    const now = new Date().toISOString();
+    setRulesByProfile((current) => {
+      const rules = [...(current[ruleModal.profileId] ?? [])];
+      const next: RuleDraft = {
+        id: ruleModal.index === null ? null : (rules[ruleModal.index]?.id ?? null),
+        remark,
+        enabled: ruleModal.enabled,
+        outbound: ruleModal.outbound,
+        domains,
+        ips,
+        createdAt:
+          ruleModal.index === null ? now : (rules[ruleModal.index]?.createdAt ?? now),
+        updatedAt: now,
+      };
+      if (ruleModal.index === null) rules.push(next);
+      else rules[ruleModal.index] = next;
+      return { ...current, [ruleModal.profileId]: rules };
+    });
+    setRuleModal(null);
+  };
+
+  const moveRule = (profileId: string, index: number, direction: -1 | 1) => {
+    setRulesByProfile((current) => {
+      const rules = [...(current[profileId] ?? [])];
+      const target = index + direction;
+      if (target < 0 || target >= rules.length) return current;
+      [rules[index], rules[target]] = [rules[target]!, rules[index]!];
+      return { ...current, [profileId]: rules };
+    });
+  };
+
+  const saveRules = async (profileId: string) => {
+    const drafts = rulesByProfile[profileId] ?? [];
     setError(null);
     try {
-      if (draft.id) {
-        await invoke("routing_rule_update", RoutingRuleSchema, {
-          id: draft.id,
-          ...payload,
-        });
-      } else {
-        await invoke("routing_rule_create", RoutingRuleSchema, {
-          profileId: selectedProfileId,
-          ...payload,
-        });
-      }
-      setDraft(null);
-      await refresh(selectedProfileId);
+      await invoke(
+        "routing_rules_replace",
+        RoutingRuleSchema.array(),
+        {
+          profileId,
+          rules: drafts.map((draft) => ({
+            id: draft.id ?? "",
+            profileId,
+            remark: draft.remark,
+            enabled: draft.enabled,
+            outbound: draft.outbound,
+            domains: draft.domains,
+            ips: draft.ips,
+            sort: 0,
+            createdAt: draft.createdAt,
+            updatedAt: draft.updatedAt,
+          })),
+        },
+      );
+      await refresh();
     } catch {
-      setNotice("Could not save routing rule");
-    }
-  };
-
-  const toggleRule = async (rule: RoutingRule) => {
-    try {
-      await invoke("routing_rule_update", RoutingRuleSchema, {
-        id: rule.id,
-        remark: rule.remark,
-        enabled: !rule.enabled,
-        outbound: rule.outbound,
-        domains: rule.domains,
-        ips: rule.ips,
-      });
-      if (draft?.id === rule.id) setDraft({ ...draft, enabled: !rule.enabled });
-      await refresh(selectedProfileId);
-    } catch {
-      setNotice("Could not update routing rule");
-    }
-  };
-
-  const removeRule = async () => {
-    if (!draft?.id) return;
-    try {
-      await invoke("routing_rule_remove", z.null(), { id: draft.id });
-      setDraft(null);
-      await refresh(selectedProfileId);
-    } catch {
-      setNotice("Could not remove routing rule");
-    }
-  };
-
-  const reorderRule = async (direction: -1 | 1) => {
-    if (!draft?.id) return;
-    try {
-      await invoke("routing_rule_reorder", z.null(), {
-        id: draft.id,
-        direction,
-      });
-      await refresh(selectedProfileId);
-    } catch {
-      setNotice("Could not reorder routing rules");
+      setNotice("Could not save routing rules");
     }
   };
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex items-center justify-between gap-2">
         <CardTitle>Routing profiles</CardTitle>
+        <Button
+          aria-label="Add Profile"
+          onClick={() => setProfileModal({ mode: "create", id: null, name: "" })}
+        >
+          Add Profile
+        </Button>
       </CardHeader>
       <CardContent>
-        <div className="@container grid min-w-0 gap-4 @lg:grid-cols-2">
-          <div className="min-w-0">
-            <label htmlFor="routing-new-profile" className="mb-1 block text-xs text-muted-foreground">
-              New profile name
-            </label>
-            <div className="flex gap-2">
-              <Input
-                id="routing-new-profile"
-                className="min-w-0"
-                value={newProfileName}
-                onChange={(event) => setNewProfileName(event.target.value)}
-                placeholder="Bypass local"
-              />
-              <Button
-                className="shrink-0"
-                aria-label="Add routing profile"
-                onClick={() => void createProfile()}
-              >
-                +
-              </Button>
-            </div>
-            {profiles.length === 0 ? (
-              <p className="mt-3 text-sm text-muted-foreground">No routing profiles yet.</p>
-            ) : (
-              <ul className="mt-3 divide-y divide-border rounded-md border border-border">
-                {profiles.map((profile) => (
-                  <li key={profile.id} className="flex flex-wrap items-center gap-2 p-2">
-                    <Button
-                      variant={profile.id === selectedProfileId ? "primary" : "secondary"}
-                      className="min-w-0 flex-1 justify-start"
-                      onClick={() => void selectProfile(profile.id)}
-                    >
-                      <span className="truncate">{profile.name}</span>
-                      {profile.isActive && (
-                        <span className="ml-2 shrink-0 text-xs">Active</span>
-                      )}
-                    </Button>
-                    <Switch
-                      checked={profile.enabled}
-                      label={`Enable ${profile.name}`}
-                      onCheckedChange={() => void toggleProfile(profile)}
-                    />
-                    {!profile.isActive && (
-                      <Button
-                        variant="secondary"
-                        aria-label={`Activate ${profile.name}`}
-                        onClick={() => void activateProfile(profile)}
-                      >
-                        Activate
-                      </Button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="min-w-0">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">Rules</span>
-              <Button onClick={() => setDraft(emptyDraft())}>+ Rule</Button>
-            </div>
-            {rules.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No rules in this profile.</p>
-            ) : (
-              <table className="w-full border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border text-xs text-muted-foreground">
-                    <th className="p-2">Enabled</th>
-                    <th className="p-2">Remark</th>
-                    <th className="p-2">Outbound</th>
-                    <th className="p-2">Domains / IPs</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rules.map((rule) => (
-                    <tr key={rule.id} className="border-b border-border align-top">
-                      <td className="p-2">
-                        <input
-                          type="checkbox"
-                          aria-label={`Enable ${rule.remark}`}
-                          checked={rule.enabled}
-                          onChange={() => void toggleRule(rule)}
-                        />
-                      </td>
-                      <td className="p-2">
+        {profiles.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No routing profiles yet.</p>
+        ) : (
+          <ul className="grid min-w-0 gap-3">
+            {profiles.map((profile) => {
+              const rules = rulesByProfile[profile.id] ?? [];
+              return (
+                <li key={profile.id}>
+                  <article className="min-w-0 rounded-xl border border-border bg-background p-4">
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 break-words font-medium">{profile.name}</span>
                         <Button
                           variant="secondary"
-                          className="min-w-0"
-                          onClick={() => setDraft(ruleDraft(rule))}
+                          aria-label={`Rename ${profile.name}`}
+                          onClick={() =>
+                            setProfileModal({
+                              mode: "rename",
+                              id: profile.id,
+                              name: profile.name,
+                            })
+                          }
                         >
-                          <span className="truncate">{rule.remark}</span>
+                          Rename
                         </Button>
-                      </td>
-                      <td className="p-2">{rule.outbound}</td>
-                      <td className="p-2 text-xs text-muted-foreground">
-                        {[...rule.domains, ...rule.ips].join(", ")}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
+                        <Button
+                          variant="danger"
+                          aria-label={`Delete ${profile.name}`}
+                          onClick={() => void removeProfile(profile)}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                      <Switch
+                        checked={profile.isActive}
+                        label={`Activate ${profile.name}`}
+                        onCheckedChange={(checked) => void toggleActivation(profile, checked)}
+                      />
+                    </div>
+
+                    <Collapsible className="mt-2">
+                      <CollapsibleTrigger aria-label="Rules">Rules</CollapsibleTrigger>
+                      <CollapsiblePanel className="grid gap-2 pt-2">
+                        {rules.length === 0 ? (
+                          <p className="text-sm text-muted-foreground">No rules in this profile.</p>
+                        ) : (
+                          rules.map((rule, index) => (
+                            <div
+                              key={rule.id ?? `draft-${index}`}
+                              className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border p-2"
+                            >
+                              <span className="min-w-0 flex-1 break-words text-sm">
+                                {rule.remark}
+                              </span>
+                              <span className="rounded-md bg-muted px-2 py-1 text-xs">
+                                {rule.outbound}
+                              </span>
+                              <Switch
+                                checked={rule.enabled}
+                                label={`Enable ${rule.remark}`}
+                                onCheckedChange={(checked) =>
+                                  setRulesByProfile((current) => ({
+                                    ...current,
+                                    [profile.id]: (current[profile.id] ?? []).map((item, itemIndex) =>
+                                      itemIndex === index ? { ...item, enabled: checked } : item,
+                                    ),
+                                  }))
+                                }
+                              />
+                              <Button
+                                variant="secondary"
+                                aria-label={`Edit ${rule.remark}`}
+                                onClick={() =>
+                                  setRuleModal(ruleToModal(profile.id, index, rule))
+                                }
+                              >
+                                Edit
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                aria-label={`Move up ${rule.remark}`}
+                                onClick={() => moveRule(profile.id, index, -1)}
+                              >
+                                Up
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                aria-label={`Move down ${rule.remark}`}
+                                onClick={() => moveRule(profile.id, index, 1)}
+                              >
+                                Down
+                              </Button>
+                              <Button
+                                variant="danger"
+                                aria-label={`Delete ${rule.remark}`}
+                                onClick={() =>
+                                  setRulesByProfile((current) => ({
+                                    ...current,
+                                    [profile.id]: (current[profile.id] ?? []).filter(
+                                      (_item, itemIndex) => itemIndex !== index,
+                                    ),
+                                  }))
+                                }
+                              >
+                                Remove
+                              </Button>
+                            </div>
+                          ))
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            aria-label="Add Rule"
+                            onClick={() => setRuleModal(emptyRuleModal(profile.id))}
+                          >
+                            Add Rule
+                          </Button>
+                          <Button
+                            aria-label="Save rules"
+                            onClick={() => void saveRules(profile.id)}
+                          >
+                            Save
+                          </Button>
+                        </div>
+                      </CollapsiblePanel>
+                    </Collapsible>
+                  </article>
+                </li>
+              );
+            })}
+          </ul>
+        )}
 
         {error && (
           <p role="alert" className="mt-3 text-sm text-destructive">
             {error}
           </p>
         )}
-
-        {draft && (
-          <div className="mt-4 grid gap-3 rounded-md border border-border p-3 @lg:grid-cols-2">
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-remark" className="mb-1 block text-xs text-muted-foreground">
-                Remark
-              </label>
-              <Input
-                id="routing-rule-remark"
-                value={draft.remark}
-                onChange={(event) => setDraft({ ...draft, remark: event.target.value })}
-                placeholder="Bypass private networks"
-              />
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-outbound" className="mb-1 block text-xs text-muted-foreground">
-                Outbound
-              </label>
-              <select
-                id="routing-rule-outbound"
-                className={textareaClass}
-                value={draft.outbound}
-                onChange={(event) =>
-                  setDraft({ ...draft, outbound: event.target.value as Outbound })
-                }
-              >
-                <option value="proxy">proxy</option>
-                <option value="direct">direct</option>
-                <option value="block">block</option>
-              </select>
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-domains" className="mb-1 block text-xs text-muted-foreground">
-                Domains
-              </label>
-              <textarea
-                id="routing-rule-domains"
-                className={textareaClass}
-                rows={3}
-                value={draft.domains}
-                onChange={(event) => setDraft({ ...draft, domains: event.target.value })}
-                placeholder={"reg.ru\ngeosite:private"}
-              />
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-ips" className="mb-1 block text-xs text-muted-foreground">
-                IP / CIDR
-              </label>
-              <textarea
-                id="routing-rule-ips"
-                className={textareaClass}
-                rows={3}
-                value={draft.ips}
-                onChange={(event) => setDraft({ ...draft, ips: event.target.value })}
-                placeholder={"geoip:private\n10.0.0.0/8"}
-              />
-            </div>
-            <Switch
-              checked={draft.enabled}
-              label="Enabled"
-              onCheckedChange={(checked) => {
-                if (draft.id) {
-                  const rule = rules.find((item) => item.id === draft.id);
-                  if (rule) void toggleRule({ ...rule, enabled: !checked });
-                } else {
-                  setDraft({ ...draft, enabled: checked });
-                }
-              }}
-            />
-            <div className="flex flex-wrap items-center gap-2 @lg:col-span-2">
-              <Button onClick={() => void saveRule()}>Save rule</Button>
-              <Button variant="secondary" onClick={() => setDraft(null)}>
-                Cancel
-              </Button>
-              {draft.id && <Button variant="danger" onClick={() => void removeRule()}>Delete rule</Button>}
-              {draft.id && (
-                <>
-                  <Button variant="secondary" onClick={() => void reorderRule(-1)}>
-                    Move up
-                  </Button>
-                  <Button variant="secondary" onClick={() => void reorderRule(1)}>
-                    Move down
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-        )}
       </CardContent>
+
+      <Dialog
+        open={profileModal !== null}
+        onClose={() => setProfileModal(null)}
+        title={profileModal?.mode === "rename" ? "Rename routing profile" : "Add routing profile"}
+      >
+        <label htmlFor="routing-profile-name" className="mb-1 block text-xs text-muted-foreground">
+          Profile name
+        </label>
+        <Input
+          id="routing-profile-name"
+          value={profileModal?.name ?? ""}
+          onChange={(event) =>
+            setProfileModal((current) =>
+              current ? { ...current, name: event.target.value } : current,
+            )
+          }
+          placeholder="Bypass local"
+        />
+        <div className="mt-4 flex gap-2">
+          <Button aria-label="Confirm profile" onClick={() => void confirmProfile()}>
+            Confirm
+          </Button>
+          <Button variant="secondary" onClick={() => setProfileModal(null)}>
+            Cancel
+          </Button>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={ruleModal !== null}
+        onClose={() => setRuleModal(null)}
+        title={ruleModal?.index === null ? "Add routing rule" : "Edit routing rule"}
+      >
+        <div className="grid gap-3">
+          <div>
+            <label htmlFor="routing-rule-remark" className="mb-1 block text-xs text-muted-foreground">
+              Remark
+            </label>
+            <Input
+              id="routing-rule-remark"
+              value={ruleModal?.remark ?? ""}
+              onChange={(event) =>
+                setRuleModal((current) =>
+                  current ? { ...current, remark: event.target.value } : current,
+                )
+              }
+            />
+          </div>
+          <div>
+            <label htmlFor="routing-rule-outbound" className="mb-1 block text-xs text-muted-foreground">
+              Outbound
+            </label>
+            <select
+              id="routing-rule-outbound"
+              className="w-full min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm"
+              value={ruleModal?.outbound ?? "proxy"}
+              onChange={(event) =>
+                setRuleModal((current) =>
+                  current
+                    ? { ...current, outbound: event.target.value as Outbound }
+                    : current,
+                )
+              }
+            >
+              <option value="proxy">proxy</option>
+              <option value="direct">direct</option>
+              <option value="block">block</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="routing-rule-domains" className="mb-1 block text-xs text-muted-foreground">
+              Domains
+            </label>
+            <textarea
+              id="routing-rule-domains"
+              className="w-full min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm"
+              rows={3}
+              value={ruleModal?.domains ?? ""}
+              onChange={(event) =>
+                setRuleModal((current) =>
+                  current ? { ...current, domains: event.target.value } : current,
+                )
+              }
+            />
+          </div>
+          <div>
+            <label htmlFor="routing-rule-ips" className="mb-1 block text-xs text-muted-foreground">
+              IP / CIDR
+            </label>
+            <textarea
+              id="routing-rule-ips"
+              className="w-full min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm"
+              rows={3}
+              value={ruleModal?.ips ?? ""}
+              onChange={(event) =>
+                setRuleModal((current) =>
+                  current ? { ...current, ips: event.target.value } : current,
+                )
+              }
+            />
+          </div>
+          <Switch
+            checked={ruleModal?.enabled ?? true}
+            label="Enabled"
+            onCheckedChange={(checked) =>
+              setRuleModal((current) => (current ? { ...current, enabled: checked } : current))
+            }
+          />
+          <div className="flex gap-2">
+            <Button aria-label="Confirm rule" onClick={confirmRule}>
+              Confirm
+            </Button>
+            <Button variant="secondary" onClick={() => setRuleModal(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </Card>
   );
 }
