@@ -20,7 +20,6 @@ use crate::storage::routing_repo;
 pub struct RoutingProfilePayload {
     pub id: String,
     pub name: String,
-    pub enabled: bool,
     pub is_active: bool,
     pub sort: i64,
     pub created_at: DateTime<Utc>,
@@ -32,9 +31,6 @@ impl From<RoutingProfile> for RoutingProfilePayload {
         Self {
             id: value.id,
             name: value.name,
-            // Profile-level `enabled` is gone from storage; Task 2 removes it
-            // from the command payload entirely.
-            enabled: true,
             is_active: value.is_active,
             sort: value.sort,
             created_at: value.created_at,
@@ -162,7 +158,6 @@ pub(crate) async fn profile_update_impl(
     state: &AppState,
     id: String,
     name: String,
-    _enabled: bool,
 ) -> Result<RoutingProfilePayload, CommandError> {
     let _permit = state.permit()?;
     let name = validated_name(&name)?;
@@ -315,6 +310,55 @@ pub(crate) async fn rule_reorder_impl(
     Ok(())
 }
 
+/// Replace every rule of a profile with the submitted list, atomically.
+/// Validation happens before the transaction opens, so an invalid entry leaves
+/// the persisted rule list untouched. No foreign_keys pragma is involved.
+pub(crate) async fn rules_replace_impl(
+    state: &AppState,
+    profile_id: String,
+    rules: Vec<RoutingRule>,
+) -> Result<Vec<RoutingRulePayload>, CommandError> {
+    let _permit = state.permit()?;
+
+    // Storage keeps matchers as JSON text; decode them so the same outbound /
+    // matcher validation applies here, before any row is touched.
+    let mut validated: Vec<RoutingRule> = rules
+        .into_iter()
+        .map(|mut rule| {
+            rule.outbound = validated_outbound(&rule.outbound)?;
+            let domains: Vec<String> = serde_json::from_str(&rule.domains).unwrap_or_default();
+            let ips: Vec<String> = serde_json::from_str(&rule.ips).unwrap_or_default();
+            let (domains, ips) = validated_matchers(&domains, &ips)?;
+            rule.domains =
+                serde_json::to_string(&domains).map_err(|_| CommandError::InvalidInput)?;
+            rule.ips = serde_json::to_string(&ips).map_err(|_| CommandError::InvalidInput)?;
+            Ok(rule)
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
+
+    let conn = state.inner.conn.lock().await;
+    if routing_repo::get_profile(&conn, &profile_id)?.is_none() {
+        return Err(CommandError::NotFound);
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM routing_rules WHERE profile_id = ?1",
+        rusqlite::params![profile_id],
+    )?;
+    for (index, rule) in validated.iter_mut().enumerate() {
+        let now = Utc::now();
+        rule.id = new_id("rtr", &format!("{profile_id}:{index}:{}", rule.remark));
+        rule.profile_id = profile_id.clone();
+        rule.sort = index as i64;
+        rule.created_at = now;
+        rule.updated_at = now;
+        routing_repo::insert_rule(&tx, rule)?;
+    }
+    let rows = routing_repo::list_rules(&tx, &profile_id)?;
+    tx.commit()?;
+    Ok(rows.into_iter().map(RoutingRulePayload::from).collect())
+}
+
 #[tauri::command]
 pub async fn routing_profile_list(
     state: State<'_, AppState>,
@@ -335,9 +379,8 @@ pub async fn routing_profile_update(
     state: State<'_, AppState>,
     id: String,
     name: String,
-    enabled: bool,
 ) -> Result<RoutingProfilePayload, CommandError> {
-    profile_update_impl(state.inner(), id, name, enabled).await
+    profile_update_impl(state.inner(), id, name).await
 }
 
 #[tauri::command]
@@ -407,6 +450,15 @@ pub async fn routing_rule_reorder(
     rule_reorder_impl(state.inner(), id, direction).await
 }
 
+#[tauri::command]
+pub async fn routing_rules_replace(
+    state: State<'_, AppState>,
+    profile_id: String,
+    rules: Vec<RoutingRule>,
+) -> Result<Vec<RoutingRulePayload>, CommandError> {
+    rules_replace_impl(state.inner(), profile_id, rules).await
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -415,12 +467,13 @@ mod tests {
     use crate::commands::routing::{
         profile_activate_impl, profile_create_impl, profile_list_impl, profile_remove_impl,
         profile_update_impl, rule_create_impl, rule_list_impl, rule_remove_impl, rule_reorder_impl,
-        rule_update_impl, RoutingProfilePayload, RoutingRulePayload,
+        rule_update_impl, rules_replace_impl, RoutingProfilePayload, RoutingRulePayload,
     };
     use crate::commands::{AppState, CommandError, CoreHandle, CoreLauncher};
     use crate::core::snapshot::ConfigSnapshot;
     use crate::platform::proxy::{InMemoryProxy, PreviousProxy};
     use crate::storage::migrate;
+    use crate::storage::models::RoutingRule;
 
     struct NoopHandle;
 
@@ -459,7 +512,6 @@ mod tests {
         let profile = RoutingProfilePayload {
             id: "rtp-1".to_string(),
             name: "alpha".to_string(),
-            enabled: true,
             is_active: false,
             sort: 10,
             created_at: now,
@@ -470,7 +522,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["createdAt", "enabled", "id", "isActive", "name", "sort", "updatedAt"]
+            vec!["createdAt", "id", "isActive", "name", "sort", "updatedAt"]
         );
 
         let rule = RoutingRulePayload {
@@ -506,14 +558,13 @@ mod tests {
             .expect("create profile");
         assert!(created.id.starts_with("rtp-"));
         assert_eq!(created.name, "alpha");
-        assert!(created.enabled);
         assert!(!created.is_active);
 
         let listed = profile_list_impl(&state).await.expect("list profiles");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, created.id);
 
-        let updated = profile_update_impl(&state, created.id.clone(), "beta".to_string(), true)
+        let updated = profile_update_impl(&state, created.id.clone(), "beta".to_string())
             .await
             .expect("update profile");
         assert_eq!(updated.name, "beta");
@@ -572,7 +623,7 @@ mod tests {
             CommandError::NotFound
         );
 
-        let updated = profile_update_impl(&state, created.id.clone(), "alpha".to_string(), false)
+        let updated = profile_update_impl(&state, created.id.clone(), "alpha".to_string())
             .await
             .expect("rename profile");
         assert_eq!(updated.name, "alpha");
@@ -716,6 +767,153 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn profile_update_rename_only() {
+        let state = test_state();
+        let created = profile_create_impl(&state, "alpha".to_string())
+            .await
+            .expect("create profile");
+        let renamed = profile_update_impl(&state, created.id.clone(), "beta".to_string())
+            .await
+            .expect("rename profile");
+        assert_eq!(renamed.name, "beta");
+        assert_eq!(renamed.id, created.id);
+        let listed = profile_list_impl(&state).await.expect("list profiles");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "beta");
+        assert!(!listed[0].is_active);
+    }
+
+    fn replacement_rule(
+        remark: &str,
+        outbound: &str,
+        domains: &[&str],
+        ips: &[&str],
+    ) -> RoutingRule {
+        let now = chrono::Utc::now();
+        RoutingRule {
+            id: String::new(),
+            profile_id: String::new(),
+            remark: remark.to_string(),
+            enabled: true,
+            outbound: outbound.to_string(),
+            domains: serde_json::to_string(&domains).expect("encode domains"),
+            ips: serde_json::to_string(&ips).expect("encode ips"),
+            sort: -1,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn rules_replace_replaces_all_rules_in_order() {
+        let state = test_state();
+        let profile = profile_create_impl(&state, "alpha".to_string())
+            .await
+            .expect("create profile");
+        for remark in ["old one", "old two"] {
+            rule_create_impl(
+                &state,
+                profile.id.clone(),
+                remark.to_string(),
+                true,
+                "proxy".to_string(),
+                vec!["old.example".to_string()],
+                vec![],
+            )
+            .await
+            .expect("seed old rule");
+        }
+        assert_eq!(
+            rule_list_impl(&state, profile.id.clone())
+                .await
+                .expect("list old rules")
+                .len(),
+            2
+        );
+
+        let submitted = vec![
+            replacement_rule("first", "block", &["geosite:private"], &["geoip:private"]),
+            replacement_rule("second", "direct", &["example.com"], &["10.0.0.0/8"]),
+        ];
+        let replaced = rules_replace_impl(&state, profile.id.clone(), submitted)
+            .await
+            .expect("replace rules");
+        assert_eq!(replaced.len(), 2);
+        for (index, (actual, expected)) in replaced
+            .iter()
+            .zip([
+                (
+                    "first",
+                    "block",
+                    vec!["geosite:private"],
+                    vec!["geoip:private"],
+                ),
+                ("second", "direct", vec!["example.com"], vec!["10.0.0.0/8"]),
+            ])
+            .enumerate()
+        {
+            assert_eq!(actual.remark, expected.0);
+            assert_eq!(actual.outbound, expected.1);
+            assert_eq!(actual.domains, expected.2);
+            assert_eq!(actual.ips, expected.3);
+            assert_eq!(actual.sort, index as i64);
+            assert!(actual.id.starts_with("rtr-"));
+            assert_eq!(actual.profile_id, profile.id);
+        }
+
+        let persisted = rule_list_impl(&state, profile.id)
+            .await
+            .expect("list replaced rules");
+        assert_eq!(persisted.len(), 2);
+        assert_eq!(
+            persisted.iter().map(|rule| rule.sort).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(persisted[0].remark, "first");
+        assert_eq!(persisted[1].remark, "second");
+    }
+
+    #[tokio::test]
+    async fn rules_replace_is_atomic_on_invalid_rule() {
+        let state = test_state();
+        let profile = profile_create_impl(&state, "alpha".to_string())
+            .await
+            .expect("create profile");
+        let seed = rule_create_impl(
+            &state,
+            profile.id.clone(),
+            "keep me".to_string(),
+            true,
+            "proxy".to_string(),
+            vec!["old.example".to_string()],
+            vec![],
+        )
+        .await
+        .expect("seed rule");
+        let before = rule_list_impl(&state, profile.id.clone())
+            .await
+            .expect("list rules before replace");
+
+        let invalid = vec![
+            replacement_rule("valid", "proxy", &["example.com"], &[]),
+            replacement_rule("invalid", "proxy", &[], &[]),
+        ];
+        assert_eq!(
+            rules_replace_impl(&state, profile.id.clone(), invalid)
+                .await
+                .expect_err("empty matchers rejected"),
+            CommandError::InvalidInput
+        );
+        let after = rule_list_impl(&state, profile.id)
+            .await
+            .expect("list rules after failed replace");
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[0].id, seed.id);
+        assert_eq!(after[0].remark, "keep me");
+        assert_eq!(after[0].domains, vec!["old.example".to_string()]);
     }
 
     #[tokio::test]

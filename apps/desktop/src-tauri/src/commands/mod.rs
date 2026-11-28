@@ -40,7 +40,7 @@ pub use probe::{best_eligible_profile, probe_cancel, probe_run, profile_list};
 pub use routing::{
     routing_profile_activate, routing_profile_create, routing_profile_list,
     routing_profile_remove, routing_profile_update, routing_rule_create, routing_rule_list,
-    routing_rule_remove, routing_rule_reorder, routing_rule_update,
+    routing_rule_remove, routing_rule_reorder, routing_rule_update, routing_rules_replace,
 };
 pub use service_profile::{
     service_profile_create, service_profile_list, service_profile_remove, service_profile_update,
@@ -996,6 +996,7 @@ mod tests {
                 "routing_rule_remove",
                 "routing_rule_reorder",
                 "routing_rule_update",
+                "routing_rules_replace",
                 "service_profile_create",
                 "service_profile_list",
                 "service_profile_remove",

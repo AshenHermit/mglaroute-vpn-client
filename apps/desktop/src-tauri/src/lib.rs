@@ -57,6 +57,7 @@ command_list!(
     routing_rule_update,
     routing_rule_remove,
     routing_rule_reorder,
+    routing_rules_replace,
     connection_status,
     connection_connect,
     connection_disconnect,
