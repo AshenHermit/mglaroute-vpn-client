@@ -1,4 +1,4 @@
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY,
@@ -82,13 +82,12 @@ INSERT OR IGNORE INTO settings (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS routing_profiles (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
-  enabled INTEGER NOT NULL DEFAULT 1,
   is_active INTEGER NOT NULL DEFAULT 0,
   sort INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
-CREATE INDEX IF NOT EXISTS idx_routing_profiles_active ON routing_profiles(is_active, enabled);
+CREATE INDEX IF NOT EXISTS idx_routing_profiles_active ON routing_profiles(is_active);
 CREATE TABLE IF NOT EXISTS routing_rules (
   id TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES routing_profiles(id) ON DELETE CASCADE,

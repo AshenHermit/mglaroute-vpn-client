@@ -32,7 +32,9 @@ impl From<RoutingProfile> for RoutingProfilePayload {
         Self {
             id: value.id,
             name: value.name,
-            enabled: value.enabled,
+            // Profile-level `enabled` is gone from storage; Task 2 removes it
+            // from the command payload entirely.
+            enabled: true,
             is_active: value.is_active,
             sort: value.sort,
             created_at: value.created_at,
@@ -160,7 +162,7 @@ pub(crate) async fn profile_update_impl(
     state: &AppState,
     id: String,
     name: String,
-    enabled: bool,
+    _enabled: bool,
 ) -> Result<RoutingProfilePayload, CommandError> {
     let _permit = state.permit()?;
     let name = validated_name(&name)?;
@@ -172,7 +174,7 @@ pub(crate) async fn profile_update_impl(
     if routing_repo::exists_profile_by_name(&conn, &name, Some(&id))? {
         return Err(CommandError::InvalidInput);
     }
-    routing_repo::update_profile(&conn, &id, &name, enabled)?;
+    routing_repo::update_profile(&conn, &id, &name)?;
     Ok(routing_repo::get_profile(&conn, &id)?
         .ok_or(CommandError::NotFound)?
         .into())
@@ -570,15 +572,10 @@ mod tests {
             CommandError::NotFound
         );
 
-        profile_update_impl(&state, created.id.clone(), "alpha".to_string(), false)
+        let updated = profile_update_impl(&state, created.id.clone(), "alpha".to_string(), false)
             .await
-            .expect("disable profile");
-        assert_eq!(
-            profile_activate_impl(&state, created.id.clone())
-                .await
-                .expect_err("disabled profile rejected"),
-            CommandError::InvalidInput
-        );
+            .expect("rename profile");
+        assert_eq!(updated.name, "alpha");
     }
 
     #[tokio::test]
