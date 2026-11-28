@@ -5,7 +5,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::State;
 
@@ -69,6 +69,24 @@ impl From<RoutingRule> for RoutingRulePayload {
             updated_at: value.updated_at,
         }
     }
+}
+
+/// Batch rule save payload from the desktop editor: camelCase keys and
+/// `domains`/`ips` as string arrays, matching the TS `RoutingRule` contract.
+/// Storage keeps matchers as JSON text, so `rules_replace_impl` converts them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingRuleReplacePayload {
+    pub id: String,
+    pub profile_id: String,
+    pub remark: String,
+    pub enabled: bool,
+    pub outbound: String,
+    pub domains: Vec<String>,
+    pub ips: Vec<String>,
+    pub sort: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 fn new_id(prefix: &str, seed: &str) -> String {
@@ -332,23 +350,29 @@ pub(crate) async fn rule_reorder_impl(
 pub(crate) async fn rules_replace_impl(
     state: &AppState,
     profile_id: String,
-    rules: Vec<RoutingRule>,
+    rules: Vec<RoutingRuleReplacePayload>,
 ) -> Result<Vec<RoutingRulePayload>, CommandError> {
     let _permit = state.permit()?;
 
-    // Storage keeps matchers as JSON text; decode them so the same outbound /
-    // matcher validation applies here, before any row is touched.
+    // Validate the submitted arrays before any row is touched, then encode
+    // matchers as JSON text for the unchanged storage model.
     let mut validated: Vec<RoutingRule> = rules
         .into_iter()
-        .map(|mut rule| {
-            rule.outbound = validated_outbound(&rule.outbound)?;
-            let domains: Vec<String> = serde_json::from_str(&rule.domains).unwrap_or_default();
-            let ips: Vec<String> = serde_json::from_str(&rule.ips).unwrap_or_default();
-            let (domains, ips) = validated_matchers(&domains, &ips)?;
-            rule.domains =
-                serde_json::to_string(&domains).map_err(|_| CommandError::InvalidInput)?;
-            rule.ips = serde_json::to_string(&ips).map_err(|_| CommandError::InvalidInput)?;
-            Ok(rule)
+        .map(|rule| {
+            let (domains, ips) = validated_matchers(&rule.domains, &rule.ips)?;
+            Ok(RoutingRule {
+                id: rule.id,
+                profile_id: rule.profile_id,
+                remark: rule.remark,
+                enabled: rule.enabled,
+                outbound: validated_outbound(&rule.outbound)?,
+                domains: serde_json::to_string(&domains)
+                    .map_err(|_| CommandError::InvalidInput)?,
+                ips: serde_json::to_string(&ips).map_err(|_| CommandError::InvalidInput)?,
+                sort: rule.sort,
+                created_at: rule.created_at,
+                updated_at: rule.updated_at,
+            })
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
 
@@ -478,7 +502,7 @@ pub async fn routing_rule_reorder(
 pub async fn routing_rules_replace(
     state: State<'_, AppState>,
     profile_id: String,
-    rules: Vec<RoutingRule>,
+    rules: Vec<RoutingRuleReplacePayload>,
 ) -> Result<Vec<RoutingRulePayload>, CommandError> {
     rules_replace_impl(state.inner(), profile_id, rules).await
 }
@@ -493,12 +517,12 @@ mod tests {
         profile_remove_impl, profile_update_impl, rule_create_impl, rule_list_impl, rule_remove_impl,
         rule_reorder_impl,
         rule_update_impl, rules_replace_impl, RoutingProfilePayload, RoutingRulePayload,
+        RoutingRuleReplacePayload,
     };
     use crate::commands::{AppState, CommandError, CoreHandle, CoreLauncher};
     use crate::core::snapshot::ConfigSnapshot;
     use crate::platform::proxy::{InMemoryProxy, PreviousProxy};
     use crate::storage::migrate;
-    use crate::storage::models::RoutingRule;
 
     struct NoopHandle;
 
@@ -858,16 +882,16 @@ mod tests {
         outbound: &str,
         domains: &[&str],
         ips: &[&str],
-    ) -> RoutingRule {
+    ) -> RoutingRuleReplacePayload {
         let now = chrono::Utc::now();
-        RoutingRule {
+        RoutingRuleReplacePayload {
             id: String::new(),
             profile_id: String::new(),
             remark: remark.to_string(),
             enabled: true,
             outbound: outbound.to_string(),
-            domains: serde_json::to_string(&domains).expect("encode domains"),
-            ips: serde_json::to_string(&ips).expect("encode ips"),
+            domains: domains.iter().map(|entry| entry.to_string()).collect(),
+            ips: ips.iter().map(|entry| entry.to_string()).collect(),
             sort: -1,
             created_at: now,
             updated_at: now,
@@ -981,6 +1005,51 @@ mod tests {
         assert_eq!(after[0].id, seed.id);
         assert_eq!(after[0].remark, "keep me");
         assert_eq!(after[0].domains, vec!["old.example".to_string()]);
+    }
+
+    /// The desktop editor sends camelCase rule payloads with `domains`/`ips`
+    /// as string arrays. Deserialize that exact JSON shape and run it through
+    /// the command path; storage keeps matchers as JSON text internally.
+    #[tokio::test]
+    async fn rules_replace_accepts_editor_camel_case_array_payload() {
+        let state = test_state();
+        let profile = profile_create_impl(&state, "alpha".to_string())
+            .await
+            .expect("create profile");
+        let timestamp = "2026-11-28T00:00:00Z";
+        let payload = json!({
+            "profileId": profile.id,
+            "rules": [{
+                "id": "",
+                "profileId": profile.id,
+                "remark": "Edited networks",
+                "enabled": true,
+                "outbound": "proxy",
+                "domains": ["reg.ru", "geosite:private"],
+                "ips": ["geoip:private", "10.0.0.0/8"],
+                "sort": 0,
+                "createdAt": timestamp,
+                "updatedAt": timestamp,
+            }]
+        });
+        let rules = serde_json::from_value(payload["rules"].clone())
+            .expect("deserialize editor camelCase rule array");
+        let replaced = rules_replace_impl(&state, profile.id.clone(), rules)
+            .await
+            .expect("replace rules from editor payload");
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].remark, "Edited networks");
+        assert_eq!(replaced[0].outbound, "proxy");
+        assert_eq!(replaced[0].domains, vec!["reg.ru", "geosite:private"]);
+        assert_eq!(replaced[0].ips, vec!["geoip:private", "10.0.0.0/8"]);
+        assert!(replaced[0].id.starts_with("rtr-"));
+
+        let persisted = rule_list_impl(&state, profile.id)
+            .await
+            .expect("list replaced rules");
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].domains, vec!["reg.ru", "geosite:private"]);
+        assert_eq!(persisted[0].ips, vec!["geoip:private", "10.0.0.0/8"]);
     }
 
     #[tokio::test]
