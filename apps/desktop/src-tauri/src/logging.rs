@@ -23,11 +23,42 @@ pub(crate) fn debug_error(operation: &str, error: &impl std::fmt::Display) {
     log::debug!(target: "mglaroute", "op={operation} error={error} operation failed (debug)");
 }
 
+/// Stable code for an `io::ErrorKind`; never includes a path.
+pub(crate) fn io_code(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "io_not_found",
+        std::io::ErrorKind::PermissionDenied => "io_permission_denied",
+        std::io::ErrorKind::AlreadyExists => "io_already_exists",
+        std::io::ErrorKind::InvalidInput => "io_invalid_input",
+        std::io::ErrorKind::TimedOut => "io_timed_out",
+        std::io::ErrorKind::Interrupted => "io_interrupted",
+        std::io::ErrorKind::WouldBlock => "io_would_block",
+        std::io::ErrorKind::UnexpectedEof => "io_unexpected_eof",
+        std::io::ErrorKind::ConnectionRefused => "io_connection_refused",
+        std::io::ErrorKind::ConnectionReset => "io_connection_reset",
+        std::io::ErrorKind::BrokenPipe => "io_broken_pipe",
+        _ => "io_other",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::commands::CommandError;
 
-    use super::error_code;
+    use super::{error_code, io_code};
+
+    #[test]
+    fn io_codes_are_stable_and_path_free() {
+        let not_found = std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "C:\\secret\\subscription-url?token=abc",
+        );
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "secret path");
+        let other = std::io::Error::other("secret path");
+        assert_eq!(io_code(&not_found), "io_not_found");
+        assert_eq!(io_code(&denied), "io_permission_denied");
+        assert_eq!(io_code(&other), "io_other");
+    }
 
     #[test]
     fn all_command_error_codes_are_stable_and_secret_free() {

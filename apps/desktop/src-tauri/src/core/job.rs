@@ -183,8 +183,12 @@ pub fn reap_orphans_with_liveness(
         }
         if !is_alive || should_kill {
             for (pid_path, config_path) in &sidecars {
-                let _ = std::fs::remove_file(pid_path);
-                let _ = std::fs::remove_file(config_path);
+                if let Err(error) = std::fs::remove_file(pid_path) {
+                    crate::logging::warn_code("sidecar_remove", crate::logging::io_code(&error));
+                }
+                if let Err(error) = std::fs::remove_file(config_path) {
+                    crate::logging::warn_code("sidecar_remove", crate::logging::io_code(&error));
+                }
             }
         }
     }
@@ -211,7 +215,9 @@ pub fn reap_orphans(temp_dir: &Path, cutoff: Option<SystemTime>) -> io::Result<u
         |pid| {
             let mut command = std::process::Command::new("taskkill");
             command.args(["/PID", &pid.to_string(), "/T", "/F"]);
-            let _ = apply_hidden_console(&mut command).status();
+            if let Err(error) = apply_hidden_console(&mut command).status() {
+                crate::logging::warn_code("hidden_console_apply", crate::logging::io_code(&error));
+            }
         },
         cutoff,
     )
