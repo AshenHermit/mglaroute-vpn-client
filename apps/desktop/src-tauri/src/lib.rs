@@ -74,6 +74,12 @@ fn startup_phase_line(started: Instant, phase: &'static str) -> String {
     format!("startup {phase} {}ms", started.elapsed().as_millis())
 }
 
+/// Capture the first phase before the plugin logger exists; emit it from setup
+/// so the line is not dropped by a logger that has not attached yet.
+fn pre_init_startup_trace(started: Instant, enabled: bool) -> Option<String> {
+    enabled.then(|| startup_phase_line(started, "runtime-ready"))
+}
+
 fn trace_startup_phase(started: Instant, phase: &'static str) {
     if std::env::var_os("MGLAROUTE_STARTUP_TRACE").is_some() {
         log::debug!("{}", startup_phase_line(started, phase));
@@ -98,12 +104,18 @@ pub fn run() {
         .build()
         .expect("build tokio runtime");
     let handle = runtime.handle().clone();
-    trace_startup_phase(started, "runtime-ready");
+    let pre_init_trace = pre_init_startup_trace(
+        started,
+        std::env::var_os("MGLAROUTE_STARTUP_TRACE").is_some(),
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_log::Builder::default().level(log_level()).build())
         .on_window_event(lifecycle::hide_on_close)
         .setup(move |app| {
+            if let Some(line) = pre_init_trace {
+                log::debug!("{line}");
+            }
             let dir = app
                 .path()
                 .app_data_dir()
@@ -152,7 +164,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::startup_phase_line;
+    use super::{pre_init_startup_trace, startup_phase_line};
 
     #[test]
     fn startup_phase_line_contains_only_fixed_label_and_elapsed_ms() {
@@ -160,6 +172,16 @@ mod tests {
         assert!(line.starts_with("startup bootstrap "), "{line}");
         assert!(line.ends_with("ms"), "{line}");
         assert!(!line.contains('/'), "{line}");
+    }
+
+    #[test]
+    fn pre_init_startup_trace_is_buffered() {
+        let started = std::time::Instant::now();
+        let buffered = pre_init_startup_trace(started, true)
+            .expect("enabled trace must be buffered before the logger attaches");
+        assert!(buffered.starts_with("startup runtime-ready "), "{buffered}");
+        assert!(buffered.ends_with("ms"), "{buffered}");
+        assert!(pre_init_startup_trace(started, false).is_none());
     }
 
     #[test]

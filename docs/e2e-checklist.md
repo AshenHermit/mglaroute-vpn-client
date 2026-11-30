@@ -229,8 +229,8 @@ version. All steps are manual.
     log also contains a `debug` line for the typed error text, still without
     the URL/token. Trigger a renderer crash (temporarily throw in an event
     handler or remove a rendered component's required prop): expected an
-    `error` level log line with a sanitized summary (no URL/query/absolute
-    path) and at most three stack frames; a command failure line carries its
+    `error` level log line with a sanitized summary (no URL/query/credential
+    assignment/absolute path) and at most three stack frames; a command failure line carries its
     stable `code=<...>`. The app shows the fallback error card instead of a
     blank window. Rotation size is plugin default, nothing custom to assert.
 

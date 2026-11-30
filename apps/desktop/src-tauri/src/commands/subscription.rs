@@ -177,6 +177,7 @@ pub async fn subscription_add(
     // Import immediately; a network failure is captured in the row rather than
     // failing the add, so the UI can display the subscription's error status.
     if let Err(error) = refresh_impl(&state, &value.id).await {
+        crate::logging::debug_error("subscription_add_refresh", &error);
         crate::logging::warn_code("subscription_add_refresh", crate::logging::error_code(&error));
     }
 

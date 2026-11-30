@@ -25,6 +25,15 @@ describe("sanitizeFrontendError", () => {
     expect(summary).not.toContain("?q=1");
   });
 
+  it("redacts bare credential assignments and POSIX absolute paths", () => {
+    const summary = sanitizeFrontendError(
+      new Error("token=abc123 authorization: Bearer xyz /home/user/app.js"),
+    );
+    expect(summary).not.toContain("abc123");
+    expect(summary).not.toContain("Bearer");
+    expect(summary).not.toContain("/home/user");
+  });
+
   it("keeps at most three stack frames", () => {
     const value = new Error("boom");
     value.stack = [
