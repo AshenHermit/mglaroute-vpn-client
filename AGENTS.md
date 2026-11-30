@@ -109,6 +109,15 @@ docs/superpowers/specs/   design docs
 
 ## Verification
 
+- Dev compile cost: `apps/desktop/src-tauri/Cargo.toml` sets `[profile.dev] debug = 0`
+  (full debuginfo made incremental rebuilds 33s vs ~5s here; line numbers in
+  dev backtraces are gone). Cold dev build is ~88s; the dominant unit is
+  Tauri's generated `windows v0.62.2` bindings (~34s of 12-core wall time).
+  `rust-lld.exe` measured no reliable win over MSVC `link.exe` once debuginfo
+  was off, so no `.cargo/config.toml` linker override is committed. Do NOT set
+  `codegen-units = 4` for dev: the Cargo dev default is 256 incremental units,
+  lowering it slows compilation. `cargo check` skips codegen/link for iteration.
+
 - GitHub Actions is the authoritative check on PRs into `main` (`.github/workflows/ci.yml`): jobs `test-js` (`pnpm test`) and `test-rust` (`cargo test` with the test-only `TAURI_CONFIG` override). Both must be green; local runs are optional.
 - `pnpm test` runs Nx projects plus `vitest run scripts` (sha256/asset suites);
   exit code is meaningful. `pnpm build`: set `NX_DAEMON='false'` (Nx daemon flake).
