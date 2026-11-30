@@ -14,7 +14,12 @@ function sanitizeLine(line: string): string {
   return line
     .replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s)'"]+/g, "[url]")
     .replace(/[?&][^\s#]+/g, "")
+    .replace(
+      /(?:token|authorization|api[_-]?key|password|secret)\s*[:=]\s*(?:Bearer\s+)?[^\s,;)"']+/gi,
+      "[redacted]",
+    )
     .replace(/[A-Za-z]:\\[^\s)'"]+/g, "[path]")
+    .replace(/(?:\/home\/|\/Users\/|\/var\/|\/tmp\/)[^\s)'"]+/g, "[path]")
     .trim();
 }
 

@@ -28,16 +28,22 @@ pub(crate) enum CheckFailureKind {
 /// Marker for an install failure; carries no error text.
 pub(crate) struct InstallFailure;
 
+/// Stable code for a typed HTTP status. Only the two statuses we have chosen
+/// to surface get a suffix; every other status stays generic.
+pub(crate) fn status_to_check_code(status: Option<u16>) -> &'static str {
+    match status {
+        Some(403) => "check_failed_status_403",
+        Some(429) => "check_failed_status_429",
+        _ => "check_failed",
+    }
+}
+
 /// Stable stage code for a check failure. `None` means updater init failed.
 pub(crate) fn classify_check_error(error: Option<&CheckFailure>) -> &'static str {
     match error {
         None => "check_init_failed",
         Some(failure) if matches!(failure.kind, CheckFailureKind::Signature) => "check_failed",
-        Some(failure) => match failure.status {
-            Some(403) => "check_failed_status_403",
-            Some(429) => "check_failed_status_429",
-            _ => "check_failed",
-        },
+        Some(failure) => status_to_check_code(failure.status),
     }
 }
 
@@ -185,7 +191,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_check_error, classify_install_error, CheckFailure, CheckFailureKind, InstallFailure,
+        classify_check_error, classify_install_error, status_to_check_code, CheckFailure,
+        CheckFailureKind, InstallFailure,
     };
 
     #[test]
@@ -216,6 +223,14 @@ mod tests {
         }));
         assert_eq!(signature_code, "check_failed");
         assert!(!signature_code.contains("signature"));
+    }
+
+    #[test]
+    fn status_to_check_code_maps_known_statuses_only() {
+        assert_eq!(status_to_check_code(None), "check_failed");
+        assert_eq!(status_to_check_code(Some(500)), "check_failed");
+        assert_eq!(status_to_check_code(Some(403)), "check_failed_status_403");
+        assert_eq!(status_to_check_code(Some(429)), "check_failed_status_429");
     }
 
     #[test]

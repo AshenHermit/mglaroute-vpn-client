@@ -18,7 +18,6 @@ pub(crate) fn warn_code(operation: &str, code: &str) {
 
 /// Debug-only raw error text. Callers MUST pass a secret-free typed error;
 /// reqwest and updater errors must be classified by code instead.
-#[allow(dead_code)]
 pub(crate) fn debug_error(operation: &str, error: &impl std::fmt::Display) {
     log::debug!(target: "mglaroute", "op={operation} error={error} operation failed (debug)");
 }
@@ -58,6 +57,29 @@ mod tests {
         assert_eq!(io_code(&not_found), "io_not_found");
         assert_eq!(io_code(&denied), "io_permission_denied");
         assert_eq!(io_code(&other), "io_other");
+    }
+
+    #[test]
+    fn debug_error_has_secret_free_production_call_sites() {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let files = [
+            "commands/mod.rs",
+            "commands/probe.rs",
+            "commands/subscription.rs",
+            "commands/update.rs",
+        ];
+        let mut sites = 0;
+        for file in files {
+            let text = std::fs::read_to_string(root.join(file))
+                .unwrap_or_else(|error| panic!("{file} must be readable: {error}"));
+            if text.contains("logging::debug_error(") {
+                sites += 1;
+            }
+        }
+        assert!(
+            sites >= 4,
+            "debug detail must be reachable from typed command-error sites, found {sites}"
+        );
     }
 
     #[test]

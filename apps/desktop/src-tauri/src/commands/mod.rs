@@ -558,6 +558,7 @@ pub async fn refetch_loop(state: AppState) {
             }
             if let Ok(_permit) = state.permit() {
                 if let Err(error) = subscription::refresh_impl(&state, &sub.id).await {
+                    crate::logging::debug_error("subscription_refetch", &error);
                     crate::logging::warn_code("subscription_refetch", crate::logging::error_code(&error));
                 }
             }
@@ -590,6 +591,7 @@ pub async fn auto_test_loop(state: AppState) {
                 )
                 .await
                 {
+                    crate::logging::debug_error("auto_test", &error);
                     crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
                 }
                 state.finish_probe();
