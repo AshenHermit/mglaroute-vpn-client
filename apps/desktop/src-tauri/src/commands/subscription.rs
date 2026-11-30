@@ -142,11 +142,12 @@ pub(crate) async fn refresh_impl(
     id: &str,
 ) -> Result<RefreshResultPayload, CommandError> {
     let outcome = refresh_body(state, id).await;
-    if outcome.is_err() {
+    if let Err(error) = &outcome {
+        let code = crate::logging::error_code(error);
         let conn = state.inner.conn.lock().await;
         if let Some(mut sub) = subscription_repo::get(&conn, id)? {
             sub.status = "error".to_string();
-            sub.last_error = Some("refresh failed".to_string());
+            sub.last_error = Some(code.to_string());
             subscription_repo::update(&conn, &sub)?;
         }
     }
@@ -229,6 +230,82 @@ pub async fn subscription_update(
     }
     subscription_repo::update(&conn, &value)?;
     Ok(value.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::refresh_impl;
+    use crate::commands::{AppState, CoreHandle, CoreLauncher};
+    use crate::core::snapshot::ConfigSnapshot;
+    use crate::platform::proxy::{InMemoryProxy, PreviousProxy};
+    use crate::storage::migrate;
+    use crate::storage::models::Subscription;
+    use crate::storage::repos::subscription_repo;
+
+    struct NoopHandle;
+
+    impl CoreHandle for NoopHandle {
+        fn stop(&mut self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> std::result::Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    struct NoopLauncher;
+
+    impl CoreLauncher for NoopLauncher {
+        fn launch(
+            &self,
+            _snapshot: &ConfigSnapshot,
+        ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+            Ok(Box::new(NoopHandle))
+        }
+    }
+
+    fn test_state() -> AppState {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        migrate(&conn).expect("migrate");
+        AppState::new(
+            conn,
+            std::path::PathBuf::new(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(NoopLauncher),
+        )
+    }
+
+    #[tokio::test]
+    async fn refresh_impl_stores_error_code_without_url() {
+        let state = test_state();
+        let value = Subscription {
+            id: "sub-test".to_string(),
+            name: "test".to_string(),
+            url: "https://user:token@127.0.0.1:1/sub".to_string(),
+            ..Default::default()
+        };
+        {
+            let conn = state.inner.conn.lock().await;
+            subscription_repo::insert(&conn, &value).expect("insert");
+        }
+
+        let result = refresh_impl(&state, &value.id).await;
+        assert!(result.is_err(), "fetch must fail");
+
+        let conn = state.inner.conn.lock().await;
+        let stored = subscription_repo::get(&conn, &value.id)
+            .expect("get")
+            .expect("row exists");
+        assert_eq!(stored.status, "error");
+        let last_error = stored.last_error.expect("last_error set");
+        assert_eq!(last_error, "fetch");
+        assert!(!last_error.contains("https"));
+        assert!(!last_error.contains("token"));
+        assert!(!last_error.contains("refresh failed"));
+    }
 }
 
 #[tauri::command]
