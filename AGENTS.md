@@ -130,6 +130,15 @@ docs/superpowers/specs/   design docs
   (`connect_port_in_use_returns_distinct_error_without_faulted_event`).
   With `MGLAROUTE_STARTUP_TRACE=1` the release exe prints fixed startup phase
   timings to stderr; no subscription data is printed.
+- Logs use `tauri-plugin-log` with plugin defaults: file at
+  `%APPDATA%\com.mglaroute.client\logs\mglaroutine-client.log`, rotation
+  `KeepOne`, 40 KB cap. Default level `info` (`warn`/`error` included); dev
+  builds and `MGLAROUTE_LOG=debug` enable `debug`. Every warn/error line is
+  `op=<operation> code=<stable code>`; raw error text only at debug and only
+  secret-free typed errors. No subscription URL, token or raw config in logs.
+  Frontend `window.onerror`, `unhandledrejection` and React `ErrorBoundary`
+  report through `plugin:log|log` with a sanitized summary + at most 3
+  sanitized stack frames (no URL/query/absolute path). SAFE_CODES unchanged.
 - `pnpm binaries:fetch` / `pnpm binaries:verify`: fetch/verify staged xray with
   `.dgst` sha256. `XRAY_BINARY_PATH` overrides the binary for dev. No real binary
   in this checkout — `binaries:verify` fails with `ENOENT ... xray.exe.sha256`;
