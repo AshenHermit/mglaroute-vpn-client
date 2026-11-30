@@ -84,6 +84,7 @@ pub(crate) async fn update_install(
                 crate::logging::warn_code("update_reconnect", crate::logging::error_code(&error));
             }
         }
+        crate::logging::warn_code("update_install", "update");
         return Err(CommandError::Update);
     }
 

@@ -1,18 +1,98 @@
-//! Desktop updater backend. All native failures collapse to `None` / `Err(())`
-//! and are never logged: updater error text can carry URLs. Traffic keeps the
-//! active OS proxy route — no proxy force or bypass is configured here.
+//! Desktop updater backend. Native failures collapse to `None` / `Err(())`
+//! and are logged only as stable stage codes: updater error text can carry
+//! URLs. Traffic keeps the active OS proxy route — no proxy force or bypass
+//! is configured here.
 
 use std::sync::{Mutex, MutexGuard};
 
 use tauri::AppHandle;
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Error as UpdaterError, UpdaterExt};
 
 use super::{release_url, UpdateInfo, UpdatePhase, UpdateProgressEvent};
+use crate::logging::warn_code;
+
+/// Typed snapshot of an updater check failure. Only fields proven secret-free
+/// cross this seam; raw `Display` text is never carried into a log.
+pub(crate) struct CheckFailure {
+    status: Option<u16>,
+    kind: CheckFailureKind,
+}
+
+/// Signature-related variants map to the same generic code as any other
+/// failure — plugin-internal variant names are deliberately not logged.
+pub(crate) enum CheckFailureKind {
+    Other,
+    Signature,
+}
+
+/// Marker for an install failure; carries no error text.
+pub(crate) struct InstallFailure;
+
+/// Stable stage code for a check failure. `None` means updater init failed.
+pub(crate) fn classify_check_error(error: Option<&CheckFailure>) -> &'static str {
+    match error {
+        None => "check_init_failed",
+        Some(failure) if matches!(failure.kind, CheckFailureKind::Signature) => "check_failed",
+        Some(failure) => match failure.status {
+            Some(403) => "check_failed_status_403",
+            Some(429) => "check_failed_status_429",
+            _ => "check_failed",
+        },
+    }
+}
+
+/// Stable stage code for an install failure. Signature/phase details never
+/// enter the code: they would be plugin-version-dependent or raw text.
+pub(crate) fn classify_install_error(_error: &InstallFailure) -> &'static str {
+    "install_failed"
+}
+
+fn check_failure(error: &UpdaterError) -> CheckFailure {
+    match error {
+        UpdaterError::Reqwest(error) => CheckFailure {
+            status: error.status().map(|status| status.as_u16()),
+            kind: CheckFailureKind::Other,
+        },
+        UpdaterError::Minisign(_)
+        | UpdaterError::SignatureUtf8(_)
+        | UpdaterError::SignedVersionMismatch { .. }
+        | UpdaterError::MissingSignedVersion
+        | UpdaterError::Base64(_) => CheckFailure {
+            status: None,
+            kind: CheckFailureKind::Signature,
+        },
+        _ => CheckFailure {
+            status: None,
+            kind: CheckFailureKind::Other,
+        },
+    }
+}
 
 /// Returns the announced update in frontend shape, or `None` for any failure
 /// (no update available, bad config, network error).
 pub(crate) async fn check(app: &AppHandle) -> Option<UpdateInfo> {
-    let update = app.updater().ok()?.check().await.ok()??;
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(_) => {
+            warn_code("update_check", classify_check_error(None));
+            return None;
+        }
+    };
+    let update = match updater.check().await {
+        Ok(update) => update,
+        Err(error) => {
+            let stage = classify_check_error(Some(&check_failure(&error)));
+            warn_code("update_check", stage);
+            return None;
+        }
+    };
+    let update = match update {
+        Some(update) => update,
+        None => {
+            log::info!(target: "mglaroute", "op=update_check stage=no_update no update announced");
+            return None;
+        }
+    };
     let current_version = app.package_info().version.to_string();
     let release_url = release_url(&update.version);
 
@@ -33,13 +113,28 @@ pub(crate) async fn install<F>(app: &AppHandle, on_progress: F) -> Result<(), ()
 where
     F: FnMut(UpdateProgressEvent) + Send,
 {
-    let update = app
-        .updater()
-        .map_err(|_| ())?
-        .check()
-        .await
-        .map_err(|_| ())?
-        .ok_or(())?;
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(_) => {
+            warn_code("update_install", classify_check_error(None));
+            return Err(());
+        }
+    };
+    let announced = match updater.check().await {
+        Ok(announced) => announced,
+        Err(error) => {
+            let stage = classify_check_error(Some(&check_failure(&error)));
+            warn_code("update_install", stage);
+            return Err(());
+        }
+    };
+    let update = match announced {
+        Some(update) => update,
+        None => {
+            log::info!(target: "mglaroute", "op=update_install stage=no_update no update announced");
+            return Err(());
+        }
+    };
 
     let counts = Mutex::new((0u64, None::<u64>));
     let emit = Mutex::new(on_progress);
@@ -65,8 +160,14 @@ where
             },
         )
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| {
+            warn_code(
+                "update_install",
+                classify_install_error(&InstallFailure),
+            );
+        })?;
 
+    log::info!(target: "mglaroute", "op=update_install stage=done update install finished");
     let (received, total) = *lock(&counts);
     (*lock(&emit))(UpdateProgressEvent {
         phase: UpdatePhase::Done,
@@ -79,4 +180,49 @@ where
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        classify_check_error, classify_install_error, CheckFailure, CheckFailureKind, InstallFailure,
+    };
+
+    #[test]
+    fn classify_check_error_codes_are_stable_and_secret_free() {
+        assert_eq!(classify_check_error(None), "check_init_failed");
+        assert_eq!(
+            classify_check_error(Some(&CheckFailure {
+                status: None,
+                kind: CheckFailureKind::Other,
+            })),
+            "check_failed"
+        );
+        for (status, expected) in [
+            (Some(403), "check_failed_status_403"),
+            (Some(429), "check_failed_status_429"),
+        ] {
+            let code = classify_check_error(Some(&CheckFailure {
+                status,
+                kind: CheckFailureKind::Other,
+            }));
+            assert_eq!(code, expected);
+            assert!(!code.contains("http://"));
+            assert!(!code.contains("https://"));
+        }
+        let signature_code = classify_check_error(Some(&CheckFailure {
+            status: None,
+            kind: CheckFailureKind::Signature,
+        }));
+        assert_eq!(signature_code, "check_failed");
+        assert!(!signature_code.contains("signature"));
+    }
+
+    #[test]
+    fn classify_install_error_codes_are_stable_and_secret_free() {
+        let code = classify_install_error(&InstallFailure);
+        assert_eq!(code, "install_failed");
+        assert!(!code.contains("example.invalid"));
+        assert!(!code.contains("https://"));
+    }
 }
