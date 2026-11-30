@@ -89,6 +89,29 @@ pub enum CommandError {
     Update,
 }
 
+impl CommandError {
+    /// Stable, secret-free code for logs and `last_error`. Never derived from
+    /// `Display`: reqwest messages can echo a subscription URL with its token.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::ConnectionBusy => "connection_busy",
+            Self::ProbeBusy => "probe_busy",
+            Self::MutationBusy => "mutation_busy",
+            Self::NotFound => "not_found",
+            Self::InvalidInput => "invalid_input",
+            Self::Storage => "storage",
+            Self::Fetch => "fetch",
+            Self::Core => "core",
+            Self::PortInUse => "port_in_use",
+            Self::Proxy => "proxy",
+            Self::Probe => "probe",
+            Self::Unsupported => "unsupported",
+            Self::UpdateBusy => "update_busy",
+            Self::Update => "update",
+        }
+    }
+}
+
 impl From<rusqlite::Error> for CommandError {
     fn from(_: rusqlite::Error) -> Self {
         Self::Storage

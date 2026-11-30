@@ -3,6 +3,7 @@ pub mod bypass;
 pub mod commands;
 pub mod core;
 pub mod lifecycle;
+pub mod logging;
 pub mod platform;
 pub mod probe;
 pub mod reconnect;
@@ -75,7 +76,17 @@ fn startup_phase_line(started: Instant, phase: &'static str) -> String {
 
 fn trace_startup_phase(started: Instant, phase: &'static str) {
     if std::env::var_os("MGLAROUTE_STARTUP_TRACE").is_some() {
-        eprintln!("{}", startup_phase_line(started, phase));
+        log::debug!("{}", startup_phase_line(started, phase));
+    }
+}
+
+fn log_level() -> log::LevelFilter {
+    if std::env::var("MGLAROUTE_LOG").is_ok_and(|value| value == "debug")
+        || cfg!(debug_assertions)
+    {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
     }
 }
 
@@ -90,6 +101,7 @@ pub fn run() {
     trace_startup_phase(started, "runtime-ready");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_log::Builder::default().level(log_level()).build())
         .on_window_event(lifecycle::hide_on_close)
         .setup(move |app| {
             let dir = app
