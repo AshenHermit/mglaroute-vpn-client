@@ -71,7 +71,10 @@ pub fn install_tauri_sink(handle: tauri::AppHandle) {
     impl EventSink for TauriSink {
         fn emit(&self, event: &str, payload: Value) {
             use tauri::Emitter;
-            let _ = self.0.emit(event, payload);
+            if self.0.emit(event, payload).is_err() {
+                // Event name is a fixed internal literal; payload never logged.
+                crate::logging::warn_code("event_emit", event);
+            }
         }
     }
 

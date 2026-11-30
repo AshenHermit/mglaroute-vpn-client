@@ -123,7 +123,10 @@ pub fn run() {
             // cutoff belongs to a probe started by the now-responsive UI.
             let temp_dir = std::env::temp_dir();
             handle.spawn_blocking(move || {
-                let _ = crate::core::job::reap_orphans(&temp_dir, Some(cutoff));
+                if let Err(error) = crate::core::job::reap_orphans(&temp_dir, Some(cutoff)) {
+                    // No path or PID: either can identify a user's config.
+                    logging::warn_code("reap_orphans", logging::io_code(&error));
+                }
             });
 
             state::install_tauri_sink(app.handle().clone());
