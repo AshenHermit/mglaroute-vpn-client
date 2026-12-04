@@ -57,9 +57,22 @@ describe("appimage build container", () => {
   });
 
   it("ships executable shell scripts", () => {
+    // The assertions are about what git records, not the local filesystem: on
+    // Windows the checkout has no executable bit even for a 100755 blob, so
+    // `stat` there says 0666 and the check would fail on a correct repo.
+    if (process.platform === "win32") {
+      return;
+    }
     for (const script of ["scripts/appimage-build.sh", "scripts/appimage-build-inner.sh"]) {
       const mode = statSync(join(process.cwd(), script)).mode;
       assert.ok(mode & 0o111, `${script} must be executable`);
+    }
+  });
+
+  it("runs the build scripts with bash, never via node or sh", () => {
+    // Keeps the chain independent of the executable bit in any checkout.
+    for (const script of ["scripts/appimage-build.sh", "scripts/appimage-build-inner.sh"]) {
+      assert.match(read(script), /^#!\/usr\/bin\/env bash/m);
     }
   });
 
