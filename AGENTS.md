@@ -181,7 +181,10 @@ docs/superpowers/specs/   design docs
   (→ `installer:build:linux:inner`) fetches via `binaries:fetch:linux` (xray +
   geo assets only, no anti-DPI staging), verifies, then
   `tauri build --bundles appimage`. `verifyBinaries` skips the `antiddpi/`
-  check when `platform !== "win32"`. `.github/workflows/ci.yml` runs `test-js`,
+  check when `platform !== "win32"`. `tauri.conf.json` is one file for every
+  target, so `build.rs` creates `binaries/antiddpi/.keep` on non-Windows —
+  otherwise `tauri-build` rejects the `binaries/antiddpi/**/*` resource glob
+  for matching nothing. `.github/workflows/ci.yml` runs `test-js`,
   `test-rust` and `smoke-release` on `[windows-latest, ubuntu-22.04]`;
   `release.yml` adds a `release-linux` job (ubuntu-22.04, AppImage,
   `uploadUpdaterJson: false` so only the Windows job writes `latest.json`).
