@@ -191,6 +191,19 @@ docs/superpowers/specs/   design docs
   Linux icons (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`) are
   generated from `icon.ico` by `scripts/make-icons.mjs`; both are listed in
   `tauri.conf.json` `bundle.icon`.
+- Linux AppImage builds must run on Ubuntu 22.04, not on the dev container
+  (Debian 12). `pnpm installer:build:linux` → `scripts/appimage-build.sh`
+  → `docker build docker/appimage` → `scripts/appimage-build-inner.sh`.
+  Rationale: linuxdeploy bundles the host GTK/WebKit stack but leaves
+  `libharfbuzz.so.0` to the system (AppImage excludelist), so a Debian 12 build
+  links a pango whose `hb_ot_layout_get_horizontal_baseline_tag_for_script`
+  is missing from Ubuntu's harfbuzz and the AppImage dies with a symbol lookup
+  error. Ubuntu 22.04 is the oldest base that ships `libwebkit2gtk-4.1-dev`.
+  The inner script copies the freshly built AppImage to
+  `apps/desktop/src-tauri/target/release/bundle/appimage/` and smoke-boots the
+  extracted bundle under `xvfb-run` on the same 22.04 image, so an ABI break
+  fails the build instead of a user's machine. Set `DOCKER=podman` to use
+  podman; `--no-cache` only affects `docker build`.
 
 ## Contracts
 
