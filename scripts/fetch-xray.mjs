@@ -152,9 +152,13 @@ export function verifyBinaries(options = {}) {
     console.log(checkVersion(suited).trim());
   }
 
-  const antiDir = path.join(binDir, "antiddpi");
-  for (const name of ["winws2.exe", "cygwin1.dll", "WinDivert.dll", "WinDivert64.sys"]) {
-    if (!fs.existsSync(path.join(antiDir, name))) throw new Error(`missing anti-DPI asset: ${name}`);
+  // The anti-DPI engine is a Windows-only payload (winws2 + WinDivert driver).
+  // Linux builds bundle xray alone, so the assets simply do not exist there.
+  if (platform === "win32") {
+    const antiDir = path.join(binDir, "antiddpi");
+    for (const name of ["winws2.exe", "cygwin1.dll", "WinDivert.dll", "WinDivert64.sys"]) {
+      if (!fs.existsSync(path.join(antiDir, name))) throw new Error(`missing anti-DPI asset: ${name}`);
+    }
   }
   console.log(xrayBinaryPath ? "Dev xray checked (bundled sha256 skipped)" : "Binary bundle verified");
 }
