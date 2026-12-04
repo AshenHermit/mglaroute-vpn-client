@@ -27,6 +27,32 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
+  smoke-release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TAURI_CONFIG: '{"bundle":{"externalBin":[],"resources":[]}}'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      # `tauri build` (not cargo build) so the frontend `dist/` is embedded.
+      # A cargo-only build leaves frontendDist empty and the WebView loads
+      # devUrl (localhost:1420) -> ERR_CONNECTION_REFUSED. --no-bundle skips
+      # NSIS + signing; externalBin override skips the sidecar fetch.
+      - run: pnpm --filter @mglaroute/desktop exec tauri build --no-bundle
+      - run: node scripts/smoke-startup.mjs apps/desktop/src-tauri/target/release/mglaroute-client.exe
+
   test-rust:
     runs-on: windows-latest
     timeout-minutes: 25
