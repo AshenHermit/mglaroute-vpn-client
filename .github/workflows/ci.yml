@@ -64,7 +64,16 @@ jobs:
       # devUrl (localhost:1420) -> ERR_CONNECTION_REFUSED. --no-bundle skips
       # NSIS + signing; externalBin override skips the sidecar fetch.
       - run: pnpm --filter @mglaroute/desktop exec tauri build --no-bundle
-      - run: node scripts/smoke-startup.mjs apps/desktop/src-tauri/target/release/mglaroute-client${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+      # Headless runners have no DISPLAY; GTK aborts before the window exists,
+      # so the GUI boot needs a virtual X server on Linux.
+      - name: Smoke release binary
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "ubuntu-22.04" ]; then
+            xvfb-run -a node scripts/smoke-startup.mjs apps/desktop/src-tauri/target/release/mglaroute-client
+          else
+            node scripts/smoke-startup.mjs apps/desktop/src-tauri/target/release/mglaroute-client.exe
+          fi
 
   test-rust:
     runs-on: ${{ matrix.os }}
