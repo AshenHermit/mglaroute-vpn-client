@@ -376,9 +376,20 @@ pub enum ConnectionPlatform<'a> {
 /// outbound for this profile and one routing rule tying the two together. No
 /// `direct` fallback and no exclusions — every request must use the proxy.
 pub fn build_probe_config(profile: &Profile, port: u16) -> Result<Value> {
+    build_probe_config_with_asset_dir(profile, port, None)
+}
+
+/// Probe config with an optional asset dir. Android passes its staged
+/// `filesDir/binaries` so xray resolves geo assets from the same dir as the
+/// executable; desktop keeps the unchanged config with no `env` key.
+pub fn build_probe_config_with_asset_dir(
+    profile: &Profile,
+    port: u16,
+    asset_dir: Option<&Path>,
+) -> Result<Value> {
     let in_tag = "probe-in";
     let out_tag = "probe-out";
-    Ok(json!({
+    let mut config = json!({
         "log": {"loglevel": "warning"},
         "inbounds": [mixed_inbound(in_tag, port)],
         "outbounds": [build_outbound(profile, out_tag)?],
@@ -387,7 +398,11 @@ pub fn build_probe_config(profile: &Profile, port: u16) -> Result<Value> {
             "inboundTag": [in_tag],
             "outboundTag": out_tag,
         })]),
-    }))
+    });
+    if let Some(dir) = asset_dir {
+        config["env"] = json!({"XRAY_LOCATION_ASSET": dir.to_string_lossy().into_owned()});
+    }
+    Ok(config)
 }
 
 /// Map a routing rule's `outbound` value to the xray outbound tag.
@@ -1064,6 +1079,26 @@ mod tests {
             "probe config must have no block outbound"
         );
         assert!(config.get("env").is_none(), "probe config must have no env");
+    }
+
+    #[test]
+    fn probe_config_with_asset_dir_sets_xray_asset_env() {
+        let profile = vless_profile("a", 443);
+        let config = build_probe_config_with_asset_dir(
+            &profile,
+            10801,
+            Some(Path::new("/data/user/0/com.mglaroute.client/files/binaries")),
+        )
+        .expect("probe config with asset env");
+        assert_eq!(
+            config["env"]["XRAY_LOCATION_ASSET"],
+            "/data/user/0/com.mglaroute.client/files/binaries"
+        );
+        // Mandatory probe shape must stay byte-identical to the plain builder.
+        let plain = build_probe_config(&profile, 10801).expect("plain probe config");
+        assert_eq!(config["inbounds"], plain["inbounds"]);
+        assert_eq!(config["outbounds"], plain["outbounds"]);
+        assert_eq!(config["routing"], plain["routing"]);
     }
 
     fn android_dns() -> Vec<String> {

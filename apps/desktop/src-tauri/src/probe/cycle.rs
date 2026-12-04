@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
 
-use crate::core::config::build_probe_config;
+use crate::core::config::build_probe_config_with_asset_dir;
 use crate::core::job::JobHandle;
 use crate::core::snapshot::ConfigSnapshot;
-use crate::core::supervisor::{wait_for_port, ChildGuard};
+use crate::core::supervisor::{spawn_with_dir, wait_for_port};
 use crate::probe::temp::ProbeTempFiles;
 use crate::probe::{check_service_profile, measure_delay};
 use crate::storage::models::{Profile, ServiceProfile, Settings};
@@ -94,6 +94,10 @@ pub struct ProbeContext<'a> {
     /// Probe config/PID base. `None` uses the system temp dir (Windows);
     /// Android injects the app cache dir at bootstrap.
     pub temp_dir: Option<&'a std::path::Path>,
+    /// Staged xray binaries dir. Without it the Android resolver falls back to
+    /// a build-machine path that does not exist on device, so every probe
+    /// fails before the core listens.
+    pub binaries_dir: Option<&'a std::path::Path>,
 }
 
 pub type ProbeFutureOne<'a> = Pin<Box<dyn Future<Output = Result<Option<ProbeSample>>> + Send + 'a>>;
@@ -143,6 +147,7 @@ pub async fn probe_cycle_detached(
     progress: &dyn ProbeProgress,
     cancel: watch::Receiver<bool>,
     temp_dir: Option<&std::path::Path>,
+    binaries_dir: Option<&std::path::Path>,
 ) -> Result<Vec<ProbeSample>> {
     let total = profiles.len();
     let job = JobHandle::create()?;
@@ -150,6 +155,7 @@ pub async fn probe_cycle_detached(
         cancel: &cancel,
         job: &job,
         temp_dir,
+        binaries_dir,
     };
     let limit = settings.test_concurrency.clamp(1, 20) as usize;
     let mut samples = Vec::with_capacity(total);
@@ -308,8 +314,17 @@ pub async fn run_probe_cycle_with(
     let profiles = profile_repo::list_present_enabled(conn)?;
     let services = service_profile_repo::list_enabled(conn)?;
     let (_tx, rx) = watch::channel(false);
-    let samples =
-        probe_cycle_detached(&profiles, &services, settings, transport, progress, rx, None).await?;
+    let samples = probe_cycle_detached(
+        &profiles,
+        &services,
+        settings,
+        transport,
+        progress,
+        rx,
+        None,
+        None,
+    )
+    .await?;
     persist_probe_samples(
         conn,
         &samples,
@@ -470,7 +485,7 @@ async fn probe_core_once(
     ctx: ProbeContext<'_>,
 ) -> Result<Option<ProbeSample>> {
     let (listener, port) = reserve_port()?;
-    let config = build_probe_config(profile, port)?;
+    let config = build_probe_config_with_asset_dir(profile, port, ctx.binaries_dir)?;
 
     let system_temp = std::env::temp_dir();
     let files = ProbeTempFiles::new_in(ctx.temp_dir.unwrap_or(system_temp.as_path()))?;
@@ -491,7 +506,7 @@ async fn probe_core_once(
     drop(listener);
     // The cycle's job owns this core tree; the command builder null-redirects
     // stdout/stderr so config bytes never reach a log.
-    let mut guard = match ChildGuard::spawn(&snapshot, Some(ctx.job)) {
+    let mut guard = match spawn_with_dir(&snapshot, Some(ctx.job), None, ctx.binaries_dir) {
         Ok(guard) => guard,
         Err(error) => {
             files.cleanup();
@@ -841,6 +856,7 @@ mod tests {
             &SilentProgress,
             rx,
             None,
+            None,
         )
         .await
         .expect("probe cycle");
@@ -893,6 +909,7 @@ mod tests {
             &progress,
             rx,
             None,
+            None,
         )
         .await
         .expect("a failing profile must not abort the cycle");
@@ -943,6 +960,7 @@ mod tests {
             &transport,
             &progress,
             rx,
+            None,
             None,
         )
         .await
@@ -1022,6 +1040,7 @@ mod tests {
             &CountingTransport::new(),
             &progress,
             rx,
+            None,
             None,
         )
         .await

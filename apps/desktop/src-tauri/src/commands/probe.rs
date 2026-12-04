@@ -218,6 +218,7 @@ async fn run_impl_inner(
         progress,
         cancel.clone(),
         state.inner.temp_dir.as_deref(),
+        state.inner.asset_dir.as_deref(),
     )
     .await?;
     let cancelled = *cancel.borrow();
