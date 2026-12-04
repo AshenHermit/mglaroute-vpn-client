@@ -1,7 +1,7 @@
 use desync_engine::packet::{build_ipv4_tcp, parse_ipv4_tcp, TcpOptions, TCP_ACK, TCP_SYN};
 use desync_engine::strategy::OutSegment;
 use desync_engine::tcp::TcpClient;
-use desync_engine::transport::{FakeTransport, Transport};
+use desync_engine::transport::FakeTransport;
 use std::time::Duration;
 
 fn synack(peer_isn: u32, ack: u32) -> Vec<u8> {
