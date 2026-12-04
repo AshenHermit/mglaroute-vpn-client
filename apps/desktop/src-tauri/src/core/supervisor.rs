@@ -312,8 +312,7 @@ mod tests {
     /// proof is that a child spawned through it starts and runs normally.
     #[cfg(target_os = "linux")]
     #[test]
-    fn spawned_child_with_parent_death_signal_runs() {
-        let mut command = Command::new("sleep");
+    fn spawned_child_with_parent_death_signal_runs() {        let mut command = Command::new("sleep");
         command.arg("30");
         command.stdout(Stdio::null()).stderr(Stdio::null());
         apply_parent_death_signal(&mut command);
@@ -325,8 +324,50 @@ mod tests {
         let _ = child.wait();
     }
 
+    /// A process named like a core that does not carry the sidecar's config
+    /// path on its command line must never be killed.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn wait_for_port_success() {        let listener =
+    fn linux_reaper_verifies_command_line_before_killing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = dir.path().join("config-1234.json");
+        std::fs::write(&config, "{}").expect("config");
+
+        // Unrelated process: verify must reject it, so the kill closure runs never.
+        let mut unrelated = Command::new("sleep");
+        unrelated.arg("30");
+        let mut child = unrelated.spawn().expect("spawn sleep");
+        let killed = std::cell::Cell::new(false);
+        let reaped = crate::core::job::reap_orphans_with(
+            dir.path(),
+            |_pid, _path| false,
+            |_pid| killed.set(true),
+        )
+        .expect("reap");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!killed.get(), "unverified process must not be killed");
+        assert_eq!(reaped, 0);
+
+        // A command line that mentions a different config must also be rejected.
+        assert!(!crate::core::job::linux_command_line_matches(
+            "xray run -c /tmp/other.json",
+            "config-1234.json"
+        ));
+        // Test fixtures are NUL-separated, exactly like `/proc/<pid>/cmdline`.
+        assert!(crate::core::job::linux_command_line_matches(
+            "xray\0run\0-c\0/tmp/mglaroute-probe-1/config-1234.json\0",
+            "config-1234.json"
+        ));
+        assert!(!crate::core::job::linux_command_line_matches(
+            "xray\0run\0-c\0/tmp/other.json\0",
+            "config-1234.json"
+        ));
+    }
+
+    #[test]
+    fn wait_for_port_success() {
+        let listener =
             TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("ephemeral listener");
         let port = listener.local_addr().expect("local addr").port();
 
