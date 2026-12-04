@@ -26,4 +26,22 @@ describe("CI workflow hardening", () => {
     assert.match(workflow, /^ {2}smoke-release:\s*$/m);
     assert.match(workflow, /scripts\/smoke-startup\.mjs/);
   });
+
+  it("runs the matrix on windows and linux", () => {
+    assert.match(workflow, /os:\s*\[\s*windows-latest,\s*ubuntu-22\.04\s*\]/);
+    assert.equal(workflow.match(/os:\s*\[\s*windows-latest/g)?.length ?? 0, 3);
+    assert.equal(workflow.match(/runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/g)?.length ?? 0, 3);
+  });
+
+  it("installs tauri system dependencies on linux", () => {
+    assert.match(workflow, /libwebkit2gtk-4\.1-dev/);
+    assert.match(workflow, /libayatana-appindicator3-dev/);
+    assert.match(workflow, /librsvg2-dev/);
+    assert.match(workflow, /if:\s*matrix\.os == 'ubuntu-22\.04'/);
+    assert.equal(workflow.match(/if:\s*matrix\.os == 'ubuntu-22\.04'/g)?.length ?? 0, 2);
+  });
+
+  it("runs the smoke binary path per platform", () => {
+    assert.match(workflow, /matrix\.os == 'windows-latest' && '\.exe' \|\| ''/);
+  });
 });
