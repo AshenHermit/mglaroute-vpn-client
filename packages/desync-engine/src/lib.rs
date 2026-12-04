@@ -9,6 +9,7 @@
 //! real server through a TSPU. See `docs/superpowers/specs/` and the plan.
 
 pub mod packet;
+pub mod tls;
 
 pub use packet::{
     build_ipv4_tcp, parse_ipv4_tcp, IpPacket, ParsedTcp, TcpOptions, TCP_ACK, TCP_FIN, TCP_PSH,
