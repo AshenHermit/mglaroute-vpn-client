@@ -11,6 +11,7 @@
 pub mod packet;
 pub mod tls;
 pub mod strategy;
+pub mod tcp;
 pub mod transport;
 
 pub use packet::{
