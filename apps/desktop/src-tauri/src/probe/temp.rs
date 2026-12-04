@@ -33,7 +33,11 @@ impl ProbeTempFiles {
 
     /// Best-effort removal of both files; called on every exit path.
     pub fn cleanup(&self) {
-        let _ = std::fs::remove_file(&self.config_path);
-        let _ = std::fs::remove_file(&self.pid_path);
+        if let Err(error) = std::fs::remove_file(&self.config_path) {
+            crate::logging::warn_code("probe_temp_remove", crate::logging::io_code(&error));
+        }
+        if let Err(error) = std::fs::remove_file(&self.pid_path) {
+            crate::logging::warn_code("probe_temp_remove", crate::logging::io_code(&error));
+        }
     }
 }

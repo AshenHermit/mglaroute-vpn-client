@@ -102,8 +102,12 @@ impl ChildGuard {
         let mut child = build_command(snapshot)?.spawn()?;
         if let Some(job) = job {
             if let Err(error) = job.assign(&child) {
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Err(error) = child.kill() {
+                    crate::logging::warn_code("core_kill", crate::logging::io_code(&error));
+                }
+                if let Err(error) = child.wait() {
+                    crate::logging::warn_code("core_wait", crate::logging::io_code(&error));
+                }
                 return Err(SupervisorError::Spawn(error));
             }
         }
@@ -141,8 +145,12 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         // Never propagate from a destructor; `stop()` remains the explicit,
         // error-reporting path. This covers panics and forgotten `stop()`.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Err(error) = self.child.kill() {
+            crate::logging::warn_code("core_kill", crate::logging::io_code(&error));
+        }
+        if let Err(error) = self.child.wait() {
+            crate::logging::warn_code("core_wait", crate::logging::io_code(&error));
+        }
     }
 }
 

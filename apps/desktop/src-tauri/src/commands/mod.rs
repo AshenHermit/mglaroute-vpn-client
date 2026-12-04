@@ -89,6 +89,29 @@ pub enum CommandError {
     Update,
 }
 
+impl CommandError {
+    /// Stable, secret-free code for logs and `last_error`. Never derived from
+    /// `Display`: reqwest messages can echo a subscription URL with its token.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::ConnectionBusy => "connection_busy",
+            Self::ProbeBusy => "probe_busy",
+            Self::MutationBusy => "mutation_busy",
+            Self::NotFound => "not_found",
+            Self::InvalidInput => "invalid_input",
+            Self::Storage => "storage",
+            Self::Fetch => "fetch",
+            Self::Core => "core",
+            Self::PortInUse => "port_in_use",
+            Self::Proxy => "proxy",
+            Self::Probe => "probe",
+            Self::Unsupported => "unsupported",
+            Self::UpdateBusy => "update_busy",
+            Self::Update => "update",
+        }
+    }
+}
+
 impl From<rusqlite::Error> for CommandError {
     fn from(_: rusqlite::Error) -> Self {
         Self::Storage
@@ -463,8 +486,8 @@ pub async fn child_exit_watch(state: AppState) {
         };
         if let Err(error) = handle_exited_child(&state).await {
             if error == CommandError::Proxy {
-                // Generic text only: proxy errors never carry secrets.
-                eprintln!("failed to restore previous proxy after core exit");
+                // Code only: proxy errors never carry secrets.
+                crate::logging::warn_code("proxy_restore_after_core_exit", "proxy");
             }
         }
     }
@@ -492,7 +515,10 @@ fn stop_child(child: &mut Option<Box<dyn CoreHandle>>) -> bool {
 
 fn remove_config(path: &Option<PathBuf>) {
     if let Some(path) = path {
-        let _ = std::fs::remove_file(path);
+        if let Err(error) = std::fs::remove_file(path) {
+            // Code only; the config path may embed a subscription link.
+            crate::logging::warn_code("remove_config", crate::logging::io_code(&error));
+        }
     }
 }
 
@@ -531,7 +557,10 @@ pub async fn refetch_loop(state: AppState) {
                 continue;
             }
             if let Ok(_permit) = state.permit() {
-                let _ = subscription::refresh_impl(&state, &sub.id).await;
+                if let Err(error) = subscription::refresh_impl(&state, &sub.id).await {
+                    crate::logging::debug_error("subscription_refetch", &error);
+                    crate::logging::warn_code("subscription_refetch", crate::logging::error_code(&error));
+                }
             }
         }
     }
@@ -554,13 +583,17 @@ pub async fn auto_test_loop(state: AppState) {
         if settings.auto_test_enabled {
             if let Ok(_permit) = state.probe_permit() {
                 let cancel = state.start_probe();
-                let _ = probe::run_impl(
+                if let Err(error) = probe::run_impl(
                     &state,
                     true,
                     cancel,
                     &probe::ReconnectProgress::new(state.clone(), settings),
                 )
-                .await;
+                .await
+                {
+                    crate::logging::debug_error("auto_test", &error);
+                    crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
+                }
                 state.finish_probe();
             }
         }
