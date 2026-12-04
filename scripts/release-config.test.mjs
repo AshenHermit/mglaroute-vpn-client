@@ -104,4 +104,15 @@ describe("release config wiring", () => {
     assert.match(tauriConfig, /"pubkey"\s*:\s*"[A-Za-z0-9+/=]+"/);
     assert.ok(!tauriConfig.includes("PUBLIC_KEY_PLACEHOLDER"));
   });
+
+  it("provides a linux appimage installer chain", () => {
+    assert.equal(
+      rootPackage.match(/"installer:build:linux"\s*:\s*"([^"]+)"/)?.[1] ?? "",
+      "dotenv -e .env -- pnpm run installer:build:linux:inner",
+    );
+    const inner = rootPackage.match(/"installer:build:linux:inner"\s*:\s*"([^"]+)"/)?.[1] ?? "";
+    contains(inner, "binaries:fetch:linux");
+    contains(inner, "binaries:verify");
+    contains(inner, "tauri build --bundles appimage");
+  });
 });

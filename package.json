@@ -15,6 +15,8 @@
     "binaries:verify": "node scripts/fetch-xray.mjs --verify",
     "installer:build": "dotenv -e .env -- pnpm run installer:build:inner",
     "installer:build:inner": "pnpm binaries:fetch && pnpm binaries:verify && pnpm --filter @mglaroute/desktop exec tauri build --bundles nsis",
+    "installer:build:linux": "dotenv -e .env -- pnpm run installer:build:linux:inner",
+    "installer:build:linux:inner": "pnpm binaries:fetch:linux && pnpm binaries:verify && pnpm --filter @mglaroute/desktop exec tauri build --bundles appimage",
     "version:set": "node scripts/set-version.mjs"
   },
   "devDependencies": {
