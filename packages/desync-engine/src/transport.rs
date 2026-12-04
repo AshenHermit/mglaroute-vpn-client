@@ -24,9 +24,11 @@ pub trait Transport {
     fn peer(&self) -> ([u8; 4], u16);
 }
 
-/// In-memory transport for tests and the pipe-backed fake.
+/// In-memory transport for tests and the pipe-backed fake. Clonable so a test
+/// can hold one handle to drive the engine and another to script replies.
+#[derive(Clone)]
 pub struct FakeTransport {
-    state: std::sync::Mutex<FakeState>,
+    state: std::sync::Arc<std::sync::Mutex<FakeState>>,
     local_ip: [u8; 4],
     local_port: u16,
     peer: ([u8; 4], u16),
@@ -40,10 +42,10 @@ struct FakeState {
 impl FakeTransport {
     pub fn pair() -> Self {
         FakeTransport {
-            state: std::sync::Mutex::new(FakeState {
+            state: std::sync::Arc::new(std::sync::Mutex::new(FakeState {
                 inbox: std::collections::VecDeque::new(),
                 outbox: Vec::new(),
-            }),
+            })),
             local_ip: [127, 0, 0, 1],
             local_port: 40000,
             peer: ([127, 0, 0, 1], 443),
