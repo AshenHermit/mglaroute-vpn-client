@@ -19,6 +19,9 @@ use crate::core::job::JobHandle;
 use crate::core::snapshot::ConfigSnapshot;
 use crate::core::supervisor::{binary_path, ChildGuard, SupervisorError};
 use crate::platform::proxy::{load_previous, PreviousProxy, ProxyBackend};
+#[cfg(target_os = "linux")]
+use crate::platform::proxy_linux::LinuxProxy;
+#[cfg(windows)]
 use crate::platform::proxy_windows::WindowsProxy;
 use crate::probe::scheduler::should_refetch;
 use crate::service_profiles::ensure_defaults_on_empty;
@@ -342,6 +345,26 @@ impl AppState {
     }
 }
 
+/// Concrete system-proxy backend for the host platform.
+///
+/// Unsupported targets still get a handle so the trait object exists, but
+/// every call reports `ProxyError::Unsupported`.
+fn default_proxy(state_file: PathBuf) -> Box<dyn ProxyBackend + Send + Sync> {
+    #[cfg(windows)]
+    {
+        Box::new(WindowsProxy::with_state_file(state_file))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(LinuxProxy::with_state_file(state_file))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = state_file;
+        Box::new(crate::platform::proxy_windows::WindowsProxy::new())
+    }
+}
+
 /// Open storage, seed defaults, then restore a proxy captured before a prior
 /// process exit. Stale probe-core cleanup runs in a background task: probe
 /// cores bind their own loopback proxy and never touch the system proxy, so
@@ -359,8 +382,7 @@ pub fn bootstrap(
     let job = Arc::new(JobHandle::create()?);
 
     let proxy_path = dir.join("proxy_previous.json");
-    let proxy: Box<dyn ProxyBackend + Send + Sync> =
-        Box::new(WindowsProxy::with_state_file(proxy_path.clone()));
+    let proxy: Box<dyn ProxyBackend + Send + Sync> = default_proxy(proxy_path.clone());
     if proxy_path.exists() {
         let previous = load_previous(&proxy_path)?;
         proxy.restore(&previous)?;
@@ -612,6 +634,20 @@ mod tests {
 
     use super::*;
     use crate::anti_dpi;
+
+    #[test]
+    fn default_proxy_reports_supported_backend_per_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = default_proxy(dir.path().join("proxy_previous.json"));
+        let current = proxy.current();
+        #[cfg(any(windows, target_os = "linux"))]
+        assert!(current.is_ok(), "expected a working backend, got {current:?}");
+        #[cfg(not(any(windows, target_os = "linux")))]
+        assert!(matches!(
+            current,
+            Err(crate::platform::proxy::ProxyError::Unsupported)
+        ));
+    }
     use crate::probe::cycle::{
         ProbeOutcome, ProbeProgress, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult,
     };
