@@ -50,6 +50,7 @@ export function ServerRail({
 }) {
   const subscriptions = useAppStore((store) => store.subscriptions);
   const serverCount = useAppStore((store) => store.profiles.length);
+  const clientVersion = useAppStore((store) => store.clientVersion);
   const filter = useUiStore((state) => state.filter);
   const setFilter = useUiStore((state) => state.setFilter);
   // Status text stays visible on every platform. Mobile never pays for the
@@ -83,6 +84,11 @@ export function ServerRail({
         <h1 className="sr-only text-base font-semibold tracking-wide text-foreground lg:not-sr-only">
           mglaroute
         </h1>
+        {clientVersion !== null && (
+          <span data-testid="client-version" className="text-xs text-muted-foreground">
+            v{clientVersion}
+          </span>
+        )}
         <button
           type="button"
           aria-label="Open settings"

@@ -18,7 +18,7 @@ describe("CI workflow hardening", () => {
   it("bounds every job with an explicit timeout", () => {
     assert.match(workflow, /^\s{4}timeout-minutes:\s*15\s*$/m);
     assert.match(workflow, /^\s{4}timeout-minutes:\s*25\s*$/m);
-    assert.equal(workflow.match(/timeout-minutes:/g)?.length ?? 0, 3);
+    assert.equal(workflow.match(/timeout-minutes:/g)?.length ?? 0, 4);
   });
 });
 
@@ -70,5 +70,22 @@ describe("Android CI compile gate", () => {
     assert.match(workflow, /pnpm install --frozen-lockfile/);
     assert.doesNotMatch(workflow, /tauri android build/);
     assert.doesNotMatch(workflow, /binaries:fetch/);
+  });
+});
+
+describe("Linux CI prerequisites", () => {
+  it("installs the Tauri GTK/WebKit stack on ubuntu", () => {
+    assert.match(workflow, /libwebkit2gtk-4\.1-dev/);
+    assert.match(workflow, /libayatana-appindicator3-dev/);
+    assert.match(workflow, /librsvg2-dev/);
+    assert.match(workflow, /if:\s*matrix\.os == 'ubuntu-22\.04'/);
+    assert.equal(workflow.match(/if:\s*matrix\.os == 'ubuntu-22\.04'/g)?.length ?? 0, 2);
+  });
+});
+
+describe("Smoke boot job", () => {
+  it("runs the smoke binary path per platform", () => {
+    assert.match(workflow, /xvfb-run -a node scripts\/smoke-startup\.mjs/);
+    assert.match(workflow, /mglaroute-client\.exe/);
   });
 });

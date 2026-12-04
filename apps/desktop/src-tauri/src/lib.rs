@@ -3,6 +3,7 @@ pub mod bypass;
 pub mod commands;
 pub mod core;
 pub mod lifecycle;
+pub mod logging;
 pub mod platform;
 pub mod probe;
 pub mod reconnect;
@@ -35,6 +36,7 @@ macro_rules! command_list {
 }
 
 command_list!(
+    app_version,
     subscription_add,
     subscription_list,
     subscription_update,
@@ -75,9 +77,25 @@ fn startup_phase_line(started: Instant, phase: &'static str) -> String {
     format!("startup {phase} {}ms", started.elapsed().as_millis())
 }
 
+/// Capture the first phase before the plugin logger exists; emit it from setup
+/// so the line is not dropped by a logger that has not attached yet.
+fn pre_init_startup_trace(started: Instant, enabled: bool) -> Option<String> {
+    enabled.then(|| startup_phase_line(started, "runtime-ready"))
+}
+
 fn trace_startup_phase(started: Instant, phase: &'static str) {
     if std::env::var_os("MGLAROUTE_STARTUP_TRACE").is_some() {
-        eprintln!("{}", startup_phase_line(started, phase));
+        log::debug!("{}", startup_phase_line(started, phase));
+    }
+}
+
+fn log_level() -> log::LevelFilter {
+    if std::env::var("MGLAROUTE_LOG").is_ok_and(|value| value == "debug")
+        || cfg!(debug_assertions)
+    {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
     }
 }
 
@@ -91,7 +109,10 @@ pub fn run() {
         .build()
         .expect("build tokio runtime");
     let handle = runtime.handle().clone();
-    trace_startup_phase(started, "runtime-ready");
+    let pre_init_trace = pre_init_startup_trace(
+        started,
+        std::env::var_os("MGLAROUTE_STARTUP_TRACE").is_some(),
+    );
 
     #[cfg(mobile)]
     let vpn_plugin =
@@ -117,8 +138,12 @@ pub fn run() {
     let builder = tauri::Builder::default();
 
     builder
+        .plugin(tauri_plugin_log::Builder::default().level(log_level()).build())
         .on_window_event(lifecycle::hide_on_close)
         .setup(move |app| {
+            if let Some(line) = pre_init_trace {
+                log::debug!("{line}");
+            }
             let dir = app
                 .path()
                 .app_data_dir()
@@ -163,7 +188,10 @@ pub fn run() {
                 // cutoff belongs to a probe started by the now-responsive UI.
                 let temp_dir = std::env::temp_dir();
                 handle.spawn_blocking(move || {
-                    let _ = crate::core::job::reap_orphans(&temp_dir, Some(cutoff));
+                    if let Err(error) = crate::core::job::reap_orphans(&temp_dir, Some(cutoff)) {
+                        // No path or PID: either can identify a user's config.
+                        logging::warn_code("reap_orphans", logging::io_code(&error));
+                    }
                 });
             }
 
@@ -193,7 +221,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::startup_phase_line;
+    use super::{pre_init_startup_trace, startup_phase_line};
 
     #[test]
     fn startup_phase_line_contains_only_fixed_label_and_elapsed_ms() {
@@ -263,6 +291,16 @@ mod tests {
             Some(2003),
             "Android versionCode must be 2003"
         );
+    }
+
+    #[test]
+    fn pre_init_startup_trace_is_buffered() {
+        let started = std::time::Instant::now();
+        let buffered = pre_init_startup_trace(started, true)
+            .expect("enabled trace must be buffered before the logger attaches");
+        assert!(buffered.starts_with("startup runtime-ready "), "{buffered}");
+        assert!(buffered.ends_with("ms"), "{buffered}");
+        assert!(pre_init_startup_trace(started, false).is_none());
     }
 
     #[test]

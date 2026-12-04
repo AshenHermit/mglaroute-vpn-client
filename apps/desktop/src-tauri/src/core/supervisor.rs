@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::core::job::JobHandle;
+#[cfg(target_os = "linux")]
 use crate::core::snapshot::ConfigSnapshot;
 
 pub const BINARY_PATH_ENV: &str = "XRAY_BINARY_PATH";
@@ -234,6 +235,7 @@ pub fn build_command_with_dir(
         binaries_dir,
     );
     let mut command = Command::new(program);
+
     command.arg("run").arg("-c").arg(&snapshot.config_path);
     command.stdout(Stdio::null()).stderr(Stdio::null());
     if let Some(fd) = tun_fd {
@@ -257,6 +259,7 @@ pub fn build_command_with_dir(
         }
     }
     apply_hidden_console(&mut command);
+    apply_parent_death_signal(&mut command);
     Ok(command)
 }
 
@@ -286,6 +289,28 @@ pub(crate) fn cleanup_failed_job_assignment(stop_child: impl FnOnce(), close_fd:
     close_fd();
 }
 
+/// On Linux, ask the kernel to SIGKILL the child when this process dies.
+///
+/// This replaces the Windows Job Object `KILL_ON_JOB_CLOSE` guarantee: without
+/// it a crashed or force-killed client leaves xray holding the loopback port
+/// and, for a probe core, its temporary config. No-op off Linux.
+pub(crate) fn apply_parent_death_signal(command: &mut Command) -> &mut Command {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the closure runs between fork and exec and only calls
+        // `prctl`, which is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    command
+}
 /// Poll a loopback TCP listener until it accepts or the deadline passes.
 pub fn wait_for_port(port: u16, timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
@@ -351,8 +376,12 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         // Never propagate from a destructor; `stop()` remains the explicit,
         // error-reporting path. This covers panics and forgotten `stop()`.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Err(error) = self.child.kill() {
+            crate::logging::warn_code("core_kill", crate::logging::io_code(&error));
+        }
+        if let Err(error) = self.child.wait() {
+            crate::logging::warn_code("core_wait", crate::logging::io_code(&error));
+        }
     }
 }
 
@@ -529,6 +558,64 @@ mod tests {
         );
         #[cfg(not(windows))]
         assert_eq!(hidden_console_creation_flags(), 0, "no-op off Windows");
+    }
+
+    /// The parent-death hook is a `pre_exec` closure, so the only observable
+    /// proof is that a child spawned through it starts and runs normally.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawned_child_with_parent_death_signal_runs() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        apply_parent_death_signal(&mut command);
+        let mut child = command.spawn().expect("spawn with pre_exec hook");
+        let status_path = format!("/proc/{}/status", child.id());
+        let status = std::fs::read_to_string(&status_path).expect("proc status");
+        assert!(status.contains("State:"), "unexpected status: {status}");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// A process named like a core that does not carry the sidecar's config
+    /// path on its command line must never be killed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_reaper_verifies_command_line_before_killing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = dir.path().join("config-1234.json");
+        std::fs::write(&config, "{}").expect("config");
+
+        // Unrelated process: verify must reject it, so the kill closure runs never.
+        let mut unrelated = Command::new("sleep");
+        unrelated.arg("30");
+        let mut child = unrelated.spawn().expect("spawn sleep");
+        let killed = std::cell::Cell::new(false);
+        let reaped = crate::core::job::reap_orphans_with(
+            dir.path(),
+            |_pid, _path| false,
+            |_pid| killed.set(true),
+        )
+        .expect("reap");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!killed.get(), "unverified process must not be killed");
+        assert_eq!(reaped, 0);
+
+        // A command line that mentions a different config must also be rejected.
+        assert!(!crate::core::job::linux_command_line_matches(
+            "xray run -c /tmp/other.json",
+            "config-1234.json"
+        ));
+        // Test fixtures are NUL-separated, exactly like `/proc/<pid>/cmdline`.
+        assert!(crate::core::job::linux_command_line_matches(
+            "xray\0run\0-c\0/tmp/mglaroute-probe-1/config-1234.json\0",
+            "config-1234.json"
+        ));
+        assert!(!crate::core::job::linux_command_line_matches(
+            "xray\0run\0-c\0/tmp/other.json\0",
+            "config-1234.json"
+        ));
     }
 
     #[test]

@@ -46,3 +46,43 @@ pub const XRAY_BYPASS_IPS: &[&str] = &[
     "fc00::/7",
     "fe80::/10",
 ];
+
+/// Linux `no_proxy` entries.
+///
+/// `no_proxy` has no wildcard syntax: entries are hostname suffixes
+/// (`localhost`, `.local`) or CIDRs. That is why this list is separate from
+/// [`WININET_BYPASS`] — `127.*` would silently match nothing on Linux.
+/// [`crate::platform::proxy_linux::no_proxy_string`] joins these with `,`.
+pub const LINUX_NO_PROXY: &[&str] = &[
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "fc00::/7",
+    "fe80::/10",
+    ".local",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_no_proxy_uses_hostname_and_cidr_form() {
+        assert!(LINUX_NO_PROXY.contains(&"localhost"));
+        assert!(LINUX_NO_PROXY.contains(&"127.0.0.1"));
+        assert!(LINUX_NO_PROXY.contains(&"10.0.0.0/8"));
+        assert!(LINUX_NO_PROXY.contains(&"192.168.0.0/16"));
+        assert!(LINUX_NO_PROXY.contains(&"::1"));
+    }
+
+    #[test]
+    fn linux_no_proxy_has_no_wininet_wildcards() {
+        for entry in LINUX_NO_PROXY {
+            assert!(!entry.contains('*'), "wildcard entry in LINUX_NO_PROXY: {entry}");
+        }
+    }
+}

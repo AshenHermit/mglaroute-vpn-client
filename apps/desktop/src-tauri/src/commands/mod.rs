@@ -19,6 +19,9 @@ use crate::core::job::JobHandle;
 use crate::core::snapshot::ConfigSnapshot;
 use crate::core::supervisor::{binary_path_with_resource_dir, ChildGuard, SupervisorError};
 use crate::platform::proxy::{load_previous, PreviousProxy, ProxyBackend};
+#[cfg(target_os = "linux")]
+use crate::platform::proxy_linux::LinuxProxy;
+#[cfg(windows)]
 use crate::platform::proxy_windows::WindowsProxy;
 use crate::platform::vpn::{NoopVpnBackend, VpnBackend};
 use crate::probe::scheduler::should_refetch;
@@ -35,6 +38,7 @@ pub mod service_profile;
 pub mod settings;
 pub mod subscription;
 pub mod update;
+pub mod version;
 
 pub use connection::{connection_connect, connection_disconnect, connection_status};
 pub use probe::{best_eligible_profile, probe_cancel, probe_run, profile_list};
@@ -52,6 +56,7 @@ pub use subscription::{
     subscription_update,
 };
 pub(crate) use update::{update_check, update_install, update_open_releases};
+pub use version::app_version;
 
 /// Generic, secret-free command errors. Underlying library errors are never
 /// forwarded: reqwest messages can echo a subscription URL and its token.
@@ -90,6 +95,31 @@ pub enum CommandError {
     VpnPermissionRequired,
     #[error("vpn interface unavailable")]
     VpnInterfaceUnavailable,
+}
+
+impl CommandError {
+    /// Stable, secret-free code for logs and `last_error`. Never derived from
+    /// `Display`: reqwest messages can echo a subscription URL with its token.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::ConnectionBusy => "connection_busy",
+            Self::ProbeBusy => "probe_busy",
+            Self::MutationBusy => "mutation_busy",
+            Self::NotFound => "not_found",
+            Self::InvalidInput => "invalid_input",
+            Self::Storage => "storage",
+            Self::Fetch => "fetch",
+            Self::Core => "core",
+            Self::PortInUse => "port_in_use",
+            Self::Proxy => "proxy",
+            Self::Probe => "probe",
+            Self::Unsupported => "unsupported",
+            Self::UpdateBusy => "update_busy",
+            Self::Update => "update",
+            Self::VpnPermissionRequired => "vpn_permission_required",
+            Self::VpnInterfaceUnavailable => "vpn_interface_unavailable",
+        }
+    }
 }
 
 impl From<rusqlite::Error> for CommandError {
@@ -444,6 +474,26 @@ impl AppState {
     }
 }
 
+/// Concrete system-proxy backend for the host platform.
+///
+/// Unsupported targets still get a handle so the trait object exists, but
+/// every call reports `ProxyError::Unsupported`.
+fn default_proxy(state_file: PathBuf) -> Box<dyn ProxyBackend + Send + Sync> {
+    #[cfg(windows)]
+    {
+        Box::new(WindowsProxy::with_state_file(state_file))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(LinuxProxy::with_state_file(state_file))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = state_file;
+        Box::new(crate::platform::proxy_windows::WindowsProxy::new())
+    }
+}
+
 /// Open storage, seed defaults, then restore a proxy captured before a prior
 /// process exit. Stale probe-core cleanup runs in a background task: probe
 /// cores bind their own loopback proxy and never touch the system proxy, so
@@ -463,8 +513,7 @@ pub fn bootstrap(
     let job = Arc::new(JobHandle::create()?);
 
     let proxy_path = dir.join("proxy_previous.json");
-    let proxy: Box<dyn ProxyBackend + Send + Sync> =
-        Box::new(WindowsProxy::with_state_file(proxy_path.clone()));
+    let proxy: Box<dyn ProxyBackend + Send + Sync> = default_proxy(proxy_path.clone());
     if proxy_path.exists() {
         let previous = load_previous(&proxy_path)?;
         proxy.restore(&previous)?;
@@ -617,8 +666,8 @@ pub async fn child_exit_watch(state: AppState) {
         };
         if let Err(error) = handle_exited_child(&state).await {
             if error == CommandError::Proxy {
-                // Generic text only: proxy errors never carry secrets.
-                eprintln!("failed to restore previous proxy after core exit");
+                // Code only: proxy errors never carry secrets.
+                crate::logging::warn_code("proxy_restore_after_core_exit", "proxy");
             }
         }
     }
@@ -646,7 +695,10 @@ fn stop_child(child: &mut Option<Box<dyn CoreHandle>>) -> bool {
 
 fn remove_config(path: &Option<PathBuf>) {
     if let Some(path) = path {
-        let _ = std::fs::remove_file(path);
+        if let Err(error) = std::fs::remove_file(path) {
+            // Code only; the config path may embed a subscription link.
+            crate::logging::warn_code("remove_config", crate::logging::io_code(&error));
+        }
     }
 }
 
@@ -701,7 +753,10 @@ pub async fn refetch_loop(state: AppState) {
                 continue;
             }
             if let Ok(_permit) = state.permit() {
-                let _ = subscription::refresh_impl(&state, &sub.id).await;
+                if let Err(error) = subscription::refresh_impl(&state, &sub.id).await {
+                    crate::logging::debug_error("subscription_refetch", &error);
+                    crate::logging::warn_code("subscription_refetch", crate::logging::error_code(&error));
+                }
             }
         }
     }
@@ -715,22 +770,26 @@ pub async fn auto_test_loop(state: AppState) {
     ticker.tick().await;
     loop {
         ticker.tick().await;
-        let enabled = {
+        let Ok(settings) = ({
             let conn = state.inner.conn.lock().await;
             settings_repo::get(&conn)
-                .map(|settings| settings.auto_test_enabled)
-                .unwrap_or(false)
+        }) else {
+            continue;
         };
-        if enabled {
+        if settings.auto_test_enabled {
             if let Ok(_permit) = state.probe_permit() {
                 let cancel = state.start_probe();
-                let _ = probe::run_impl(
+                if let Err(error) = probe::run_impl(
                     &state,
                     true,
                     cancel,
-                    &crate::probe::cycle::TauriProgress,
+                    &probe::ReconnectProgress::new(state.clone(), settings),
                 )
-                .await;
+                .await
+                {
+                    crate::logging::debug_error("auto_test", &error);
+                    crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
+                }
                 state.finish_probe();
             }
         }
@@ -749,9 +808,27 @@ mod tests {
 
     use super::*;
     use crate::anti_dpi;
-    use crate::probe::cycle::{ProbeOutcome, ProbeProgress};
+
+    #[test]
+    fn default_proxy_reports_supported_backend_per_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = default_proxy(dir.path().join("proxy_previous.json"));
+        let current = proxy.current();
+        #[cfg(any(windows, target_os = "linux"))]
+        assert!(current.is_ok(), "expected a working backend, got {current:?}");
+        #[cfg(not(any(windows, target_os = "linux")))]
+        assert!(matches!(
+            current,
+            Err(crate::platform::proxy::ProxyError::Unsupported)
+        ));
+    }
+    use crate::probe::cycle::{
+        ProbeOutcome, ProbeProgress, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult,
+    };
     use crate::commands::connection::{connect_impl, select_connect_profile};
-    use crate::commands::probe::{apply_reconnect, candidates};
+    use crate::commands::probe::{
+        apply_reconnect, candidates, missing_server_target, switch_if_current_missing,
+    };
     use crate::platform::proxy::{
         override_string, proxy_string, InMemoryProxy, PreviousProxy, ProxyBackend, ProxyError,
     };
@@ -1183,6 +1260,7 @@ mod tests {
                 "anti_dpi_start",
                 "anti_dpi_status",
                 "anti_dpi_stop",
+                "app_version",
                 "connection_connect",
                 "connection_disconnect",
                 "connection_status",
@@ -1397,6 +1475,257 @@ mod tests {
             proxy_port: Some(port),
         };
         config_path
+    }
+
+    fn done_event(id: &str, latency: Option<u64>, services: &[(&str, bool)]) -> ProbeServerEvent {
+        ProbeServerEvent {
+            profile_id: id.to_string(),
+            status: ProbeServerStatus::Done,
+            latency_ms: latency,
+            service_results: services
+                .iter()
+                .map(|(service_profile_id, reachable)| ProbeServiceResult {
+                    service_profile_id: (*service_profile_id).to_string(),
+                    reachable: *reachable,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn absent_current_picks_best_done_server() {
+        let conn = conn_with_profiles();
+        let event = done_event("p-best", Some(10), &[]);
+        assert_eq!(
+            missing_server_target(&conn, Some("p-gone"), &event).expect("select target"),
+            Some("p-best".to_string())
+        );
+    }
+
+    #[test]
+    fn present_current_no_emergency_switch() {
+        let conn = conn_with_profiles();
+        let event = done_event("p-best", Some(10), &[]);
+        assert_eq!(
+            missing_server_target(&conn, Some("p-1"), &event).expect("select target"),
+            None
+        );
+        assert_eq!(
+            missing_server_target(&conn, None, &event).expect("select target"),
+            None
+        );
+    }
+
+    #[test]
+    fn failing_sample_no_emergency_switch() {
+        let conn = conn_with_profiles();
+
+        let mut failed = done_event("p-best", Some(10), &[]);
+        failed.status = ProbeServerStatus::Failed;
+        assert_eq!(
+            missing_server_target(&conn, Some("p-gone"), &failed).expect("select target"),
+            None
+        );
+
+        for latency in [None, Some(0)] {
+            let event = done_event("p-best", latency, &[]);
+            assert_eq!(
+                missing_server_target(&conn, Some("p-gone"), &event).expect("select target"),
+                None
+            );
+        }
+
+        service_profile_repo::insert(
+            &conn,
+            &ServiceProfile {
+                id: "svc-active".to_string(),
+                name: "active".to_string(),
+                test_urls: json!(["https://service.test"]).to_string(),
+                is_enabled: true,
+                ..Default::default()
+            },
+        )
+        .expect("insert service profile");
+
+        let missing_service = done_event("p-best", Some(10), &[]);
+        assert_eq!(
+            missing_server_target(&conn, Some("p-gone"), &missing_service).expect("select target"),
+            None
+        );
+        let unreachable_service = done_event("p-best", Some(10), &[("svc-active", false)]);
+        assert_eq!(
+            missing_server_target(&conn, Some("p-gone"), &unreachable_service).expect("select target"),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_target_uses_persisted_delay() {
+        let conn = conn_with_profiles();
+        profile_repo::set_result(&conn, "p-1", Some(5), true, Utc::now()).expect("seed result");
+        let event = done_event("p-best", Some(10), &[]);
+        assert_eq!(
+            missing_server_target(&conn, Some("p-gone"), &event).expect("select target"),
+            Some("p-1".to_string())
+        );
+    }
+
+    #[test]
+    fn missing_server_target_ignores_persisted_failed_service() {
+        let conn = conn_with_profiles();
+        service_profile_repo::insert(
+            &conn,
+            &ServiceProfile {
+                id: "svc-active".to_string(),
+                name: "active".to_string(),
+                test_urls: json!(["https://service.test"]).to_string(),
+                is_enabled: true,
+                ..Default::default()
+            },
+        )
+        .expect("insert service profile");
+        profile_repo::set_result(&conn, "p-1", Some(5), false, Utc::now()).expect("seed result");
+        profile_repo::upsert_service_result(&conn, "p-1", "svc-active", false, Utc::now())
+            .expect("seed failed service result");
+
+        let event = done_event("p-best", Some(10), &[("svc-active", true)]);
+        assert_eq!(
+            missing_server_target(&conn, Some("p-gone"), &event).expect("select target"),
+            Some("p-best".to_string()),
+            "a stale faster server failing an active service must not win"
+        );
+    }
+
+    #[tokio::test]
+    async fn absent_current_switches_without_disconnecting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let proxy = Arc::new(InMemoryProxy::new(original.clone()));
+        let restores = Arc::new(AtomicUsize::new(0));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(SharedProxy {
+                inner: proxy.clone(),
+                restores: restores.clone(),
+            }),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        // Connected to a server that is no longer in the imported profile list.
+        prepare_connected(&state, "p-gone", original, port, stopped.clone(), false).await;
+
+        switch_if_current_missing(&state, &settings, &done_event("p-best", Some(10), &[]))
+            .await
+            .expect("emergency switch");
+
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+            assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+            assert!(runtime.last_switch.is_none(), "cooldown must not be touched");
+        }
+        assert_eq!(
+            proxy.state(),
+            PreviousProxy::Manual {
+                server: proxy_string(port),
+                override_list: override_string(&[]),
+            },
+            "proxy ownership stays with the new core"
+        );
+        assert_eq!(
+            restores.load(Ordering::SeqCst),
+            0,
+            "switch must never restore the original proxy first"
+        );
+        assert!(stopped.load(Ordering::SeqCst), "old core must be stopped");
+    }
+
+    #[tokio::test]
+    async fn auto_reconnect_off_no_emergency_switch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = false;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-gone", original, port, stopped, false).await;
+
+        switch_if_current_missing(&state, &settings, &done_event("p-best", Some(10), &[]))
+            .await
+            .expect("gate skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-gone"));
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+    }
+
+    #[tokio::test]
+    async fn busy_connection_no_emergency_switch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-gone", original, port, stopped, false).await;
+
+        let _permit = state.connection_permit().expect("connection permit");
+        switch_if_current_missing(&state, &settings, &done_event("p-best", Some(10), &[]))
+            .await
+            .expect("busy tick skipped");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-gone"));
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
     }
 
     #[tokio::test]

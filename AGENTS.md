@@ -6,10 +6,19 @@ Cross-platform VPN client for the mglaroute ecosystem. Companion to `../mglarout
 
 Windows desktop MVP implemented. Subscription import by URL, service profiles,
 real delay + service probing, auto-sort, auto-reconnect with cooldown, system
-proxy connect/disconnect with crash + startup restore. Linux, Android and iOS
-deferred. Design: `docs/superpowers/specs/2026-11-24-mglaroute-vpn-client-design.md`.
+proxy connect/disconnect with crash + startup restore. Linux x86_64 desktop
+(AppImage) is supported too; Android and iOS deferred. Design:
+`docs/superpowers/specs/2026-11-24-mglaroute-vpn-client-design.md`.
 Plan: `docs/superpowers/plans/2026-11-24-mglaroute-vpn-client-mvp.md`.
 Manual pass: `docs/e2e-checklist.md`.
+
+Linux x86_64 support implemented on top of the Windows MVP: the system proxy is
+set through `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` for child processes
+plus `gsettings` (GNOME), orphan prevention uses `PR_SET_PDEATHSIG` on spawned
+cores and a `/proc` reaper that verifies the command line before killing, and
+anti-DPI stays `unsupported`. Design (status `accepted`):
+`docs/superpowers/specs/2026-12-04-linux-platform-support-design.md`. Plan:
+`docs/superpowers/plans/2026-12-04-linux-platform-support.md`.
 
 v2rayN-parity connect + probe pass implemented on top of the MVP: first-click
 connect from a fresh import (explicit row selection, cache-free fallback),
@@ -44,12 +53,12 @@ Manual device pass: `docs/e2e-checklist.md` → "Android (manual, real device)".
 
 ## Stack (fixed by operator)
 
-- pnpm workspace + Nx. Node 20+.
+- pnpm workspace + Nx. Node 22+.
 - Desktop: Tauri v2 (Rust), Vite, React 18, TypeScript strict.
 - UI: shadcn-style local Radix wrappers + Tailwind 3.
 - State: Zustand 5 with `persist` only for non-secret UI preferences; durable data lives in SQLite.
 - Rust side: `tauri` commands, `rusqlite` (SQLite), `reqwest`, `serde`, `tokio`. No extra web framework.
-- Target: desktop Windows now; Linux desktop later. Android later; iOS after Android.
+- Target: desktop Windows and Linux (x86_64) now. Android later; iOS after Android.
   All OS-specific behaviour behind Rust traits so mobile can reuse core logic.
 
 ## Layout
@@ -100,7 +109,9 @@ docs/superpowers/specs/   design docs
 
 ## Not in MVP (current limitations)
 
-- No TUN mode — per-user WinInet registry proxy only, no admin or driver.
+- No TUN mode — Windows: per-user WinInet registry proxy only, no admin or
+  driver. Linux: `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` env vars plus
+  `gsettings`, no admin or driver.
 - No functional anti-DPI. Engine binaries, licence notices and disabled stubs
   ship in builds; every `anti_dpi_*` command reports `unsupported`. Windows:
   winws2.exe + WinDivert driver (admin/UAC). Linux: nfqws2 built locally +
@@ -112,12 +123,25 @@ docs/superpowers/specs/   design docs
 - No `format=json` feed import — subscription text only.
 - RAS-entry proxy iteration skipped — no `RasEnumEntriesW`, no dial-up proxy
   restore.
+- Linux proxy limits: changes apply to child processes and new sessions;
+  non-GNOME desktops have no `gsettings`, so only env vars apply; the AppImage
+  tray needs `libayatana-appindicator3-1`; `no_proxy` uses hostname/CIDR form,
+  not WinInet wildcards.
 - Linux desktop and iOS deferred — Windows desktop; Android pass implemented
   but not accepted until real-device verification (see Status).
 - No `subscription-userinfo` traffic/expiry parsing (v2rayN has none).
 - No credential login to the server panel; client imports public subscription URLs only.
 
 ## Verification
+
+- Dev compile cost: `apps/desktop/src-tauri/Cargo.toml` sets `[profile.dev] debug = 0`
+  (full debuginfo made incremental rebuilds 33s vs ~5s here; line numbers in
+  dev backtraces are gone). Cold dev build is ~88s; the dominant unit is
+  Tauri's generated `windows v0.62.2` bindings (~34s of 12-core wall time).
+  `rust-lld.exe` measured no reliable win over MSVC `link.exe` once debuginfo
+  was off, so no `.cargo/config.toml` linker override is committed. Do NOT set
+  `codegen-units = 4` for dev: the Cargo dev default is 256 incremental units,
+  lowering it slows compilation. `cargo check` skips codegen/link for iteration.
 
 - GitHub Actions is the authoritative check on PRs into `main` (`.github/workflows/ci.yml`): jobs `test-js` (`pnpm test`) and `test-rust` (`cargo test` with the test-only `TAURI_CONFIG` override). Both must be green; local runs are optional.
 - `pnpm test` runs Nx projects plus `vitest run scripts` (sha256/asset suites);
@@ -129,8 +153,21 @@ docs/superpowers/specs/   design docs
   skips the sidecar check without a real binary. Append `-- --test-threads=1`:
   the process-global `EVENT_SINK` in `state.rs` makes a parallel run flaky
   (`connect_port_in_use_returns_distinct_error_without_faulted_event`).
-  With `MGLAROUTE_STARTUP_TRACE=1` the release exe prints fixed startup phase
-  timings to stderr; no subscription data is printed.
+  With `MGLAROUTE_STARTUP_TRACE=1` plus debug level (dev default or
+  `MGLAROUTE_LOG=debug`), fixed startup phase timings go to the log file — the
+  `runtime-ready` line is buffered until the plugin attaches. No stderr window,
+  no subscription data.
+- Logs use `tauri-plugin-log` with plugin defaults: file at
+  `%LOCALAPPDATA%\com.mglaroute.client\logs\mglaroute.log` (Tauri v2
+  `app_log_dir()` is LocalAppData, not Roaming), rotation
+  `KeepOne`, 40 KB cap. Default level `info` (`warn`/`error` included); dev
+  builds and `MGLAROUTE_LOG=debug` enable `debug`. Every warn/error line is
+  `op=<operation> code=<stable code>`; raw error text only at debug and only
+  secret-free typed errors. No subscription URL, token or raw config in logs.
+  Frontend `window.onerror`, `unhandledrejection` and React `ErrorBoundary`
+  report through `plugin:log|log` with a sanitized summary + at most 3
+  sanitized stack frames (no URL/query/credential assignment/absolute path).
+  SAFE_CODES unchanged.
 - `pnpm binaries:fetch` / `pnpm binaries:verify`: fetch/verify staged xray with
   `.dgst` sha256. `XRAY_BINARY_PATH` overrides the binary for dev. No real binary
   in this checkout — `binaries:verify` fails with `ENOENT ... xray.exe.sha256`;
@@ -160,6 +197,34 @@ docs/superpowers/specs/   design docs
   adds all four Android Rust targets and runs four `cargo check` commands with
   the test-only `TAURI_CONFIG` override — no binary downloads, no APK/AAB.
   Real-device pass is operator-only; see `docs/e2e-checklist.md`.
+- Linux build prerequisites: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
+  `libayatana-appindicator3-1`/`-dev`, `librsvg2-dev`. `pnpm installer:build:linux`
+  (→ `installer:build:linux:inner`) fetches via `binaries:fetch:linux` (xray +
+  geo assets only, no anti-DPI staging), verifies, then
+  `tauri build --bundles appimage`. `verifyBinaries` skips the `antiddpi/`
+  check when `platform !== "win32"`. `tauri.conf.json` is one file for every
+  target, so `build.rs` creates `binaries/antiddpi/.keep` on non-Windows —
+  otherwise `tauri-build` rejects the `binaries/antiddpi/**/*` resource glob
+  for matching nothing. `.github/workflows/ci.yml` runs `test-js`,
+  `test-rust` and `smoke-release` on `[windows-latest, ubuntu-22.04]`;
+  `release.yml` adds a `release-linux` job (ubuntu-22.04, AppImage,
+  `uploadUpdaterJson: false` so only the Windows job writes `latest.json`).
+  Linux icons (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`) are
+  generated from `icon.ico` by `scripts/make-icons.mjs`; both are listed in
+  `tauri.conf.json` `bundle.icon`.
+- Linux AppImage builds must run on Ubuntu 22.04, not on the dev container
+  (Debian 12). `pnpm installer:build:linux` → `scripts/appimage-build.sh`
+  → `docker build docker/appimage` → `scripts/appimage-build-inner.sh`.
+  Rationale: linuxdeploy bundles the host GTK/WebKit stack but leaves
+  `libharfbuzz.so.0` to the system (AppImage excludelist), so a Debian 12 build
+  links a pango whose `hb_ot_layout_get_horizontal_baseline_tag_for_script`
+  is missing from Ubuntu's harfbuzz and the AppImage dies with a symbol lookup
+  error. Ubuntu 22.04 is the oldest base that ships `libwebkit2gtk-4.1-dev`.
+  The inner script copies the freshly built AppImage to
+  `apps/desktop/src-tauri/target/release/bundle/appimage/` and smoke-boots the
+  extracted bundle under `xvfb-run` on the same 22.04 image, so an ABI break
+  fails the build instead of a user's machine. Set `DOCKER=podman` to use
+  podman; `--no-cache` only affects `docker build`.
 
 ## Contracts
 
@@ -187,6 +252,12 @@ docs/superpowers/specs/   design docs
   `GITHUB_TOKEN` from Actions. `tauri-action` uses `uploadUpdaterJson: true`,
   `updaterJsonPreferNsis: true` so `latest.json` points at NSIS
   (`windows-x86_64`). Private key stays in GitHub Secrets, never in the repo.
+- Proxy backend is chosen at compile time: `bootstrap` calls `default_proxy`
+  (`WindowsProxy` on Windows, `LinuxProxy` on Linux). Both share
+  `proxy_previous.json` and the `PreviousProxy` shape, so crash/startup restore
+  works the same way. `LinuxProxy` writes the four `*_proxy` env vars plus
+  `gsettings` (GNOME), and restores the captured `no_proxy` verbatim.
+  `LINUX_NO_PROXY` is the default bypass list (hostname/CIDR form).
 - Update commands: `update_check` (quiet `None` on failure), `update_install`
   (shared shutdown cleanup → proxy restore, xray stop, temp config removal,
   then download/install), `update_open_releases` (Rust `shell::open`, validates
@@ -196,6 +267,13 @@ docs/superpowers/specs/   design docs
   best-effort on Windows (updater may exit before the final event).
 - Update state (`update`, `updateInstalling`, `updateProgress`) is session-only
   in Zustand; no SQLite change, no persisted "skip this version".
+- Running client version: Tauri `app_version` returns
+  `app.package_info().version` (currently `0.2.2`). `AppShell` fetches it once
+  into session-only `clientVersion: string | null`; failure leaves it `null`
+  with no notice (no native error text in UI). Render sites: `v{version}` in the
+  `ServerRail` title row and `Current version {version}` in `UpdatePanel` on
+  both cards (update-found and no-update); the available release keeps its own
+  `Version {update.version}` line. No new contract schema or persisted value.
 - Subscription decode is cascading best-effort, like v2rayN `AddBatchServers`:
   whole-body base64 (standard + URL-safe) → plain lines. MVP URI schemes:
   `vmess://` (legacy base64 JSON), `vless://`, `ss://` (SIP002 + legacy), `trojan://`.
@@ -228,15 +306,39 @@ docs/superpowers/specs/   design docs
   (connect/disconnect/apply_reconnect), `probe_busy` (probe_run/auto-test),
   `mutation_busy` (subscriptions/settings/refetch). `probe_busy` never blocks
   Connect. Stop test keeps partial samples but skips the global re-sort.
+- Auto-reconnect never disconnects on its own: `ReconnectDecision` has only
+  `None` and `Switch { profile_id }`. With no passing candidate it returns
+  `None`, so the live proxy stays up. Deliberate teardown stays limited to
+  Disconnect, tray Exit and updater install.
+- Immediate absent-server switch: `ReconnectProgress` wraps probe progress and,
+  on each `probe-server` event with `status: done`, spawns
+  `switch_if_current_missing`. Under the connection permit, gated by
+  `auto_reconnect_enabled` and `Connected`, it switches when the current
+  `profile_id` is absent from present enabled profiles and the fresh sample has
+  positive latency and passes every enabled service profile. Target is the best
+  eligible server: persisted candidates with the freshly probed one overriding
+  its stored result. It reuses `connect_impl` (snapshot/guard/proxy ownership),
+  never `disconnect_impl`; no "Disconnect" state, no proxy restore, no
+  `last_switch` write (post-cycle `apply_reconnect` still owns that). Busy
+  permit, auto-reconnect off, present current or failing sample ⇒ no switch.
+- Absent connected server stays visible: when `connected` and the active id has
+  no profile row, `ConnectionPanel` shows the fixed label
+  `Connected server (not in list)` plus the backend `profileId`, never
+  `No active server`. No new data source or command.
 - No orphaned xray cores: every core joins a Windows Job Object
   (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with a PID sidecar next to its temp config;
   startup reaping kills only PIDs verified as xray with a matching config path.
   `%TEMP%\mglaroute-probe-*` config/sidecar files are removed on stop/exit.
+  Linux: every spawned core gets `PR_SET_PDEATHSIG(SIGKILL)` via `pre_exec`;
+  the same startup reaper reads `/proc/<pid>/cmdline` and kills only a PID whose
+  program is `xray` and whose `-c` argument names the sidecar's config file.
+  Zombies (`Z`/`X`) count as dead; `ESRCH` is ignored.
 - No console windows from spawned processes: `core::supervisor::apply_hidden_console`
   sets Windows `CREATE_NO_WINDOW` (`0x08000000`) on every child — xray cores and
   the `taskkill`/`tasklist`/`powershell` reaper helpers. GUI installs no longer
   flash a new console per core during connect or parallel probes; stdout/stderr
-  stay null so raw config never reaches a sink.
+  stay null so raw config never reaches a sink. `apply_parent_death_signal` is
+  the Linux counterpart: no console to hide, so it hooks the child's lifetime.
 - Server feed is a valid import source: `GET /api/feed?format=subscription` (raw text,
   4 URI schemes). Feed is public, no JWT. `format=json` (scan metadata) consumption
   deferred — MVP imports subscription text only.
@@ -245,6 +347,7 @@ docs/superpowers/specs/   design docs
   Tauri `externalBin` bundles them. `XRAY_BINARY_PATH` override for dev.
 - SQLite tables: `subscriptions`, `profiles`, `service_profiles`,
   `profile_service_results`, `settings`. Test results never stored inside profile row.
+  No migration for this pass: absent-server marking only flips `present = 0`.
 - Never put subscription URLs, credentials or raw config into logs — or into
   probe PID sidecars/events (sidecars hold only a verified PID and config path).
 
