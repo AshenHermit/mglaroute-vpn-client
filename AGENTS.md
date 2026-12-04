@@ -133,7 +133,8 @@ docs/superpowers/specs/   design docs
   `runtime-ready` line is buffered until the plugin attaches. No stderr window,
   no subscription data.
 - Logs use `tauri-plugin-log` with plugin defaults: file at
-  `%APPDATA%\com.mglaroute.client\logs\mglaroutine-client.log`, rotation
+  `%LOCALAPPDATA%\com.mglaroute.client\logs\mglaroute.log` (Tauri v2
+  `app_log_dir()` is LocalAppData, not Roaming), rotation
   `KeepOne`, 40 KB cap. Default level `info` (`warn`/`error` included); dev
   builds and `MGLAROUTE_LOG=debug` enable `debug`. Every warn/error line is
   `op=<operation> code=<stable code>`; raw error text only at debug and only
