@@ -112,8 +112,7 @@ describe("release config wiring", () => {
     );
     const inner = rootPackage.match(/"installer:build:linux:inner"\s*:\s*"([^"]+)"/)?.[1] ?? "";
     contains(inner, "binaries:fetch:linux");
-    contains(inner, "binaries:verify");
-    contains(inner, "tauri build --bundles appimage");
+    contains(inner, "scripts/appimage-build.sh");
   });
 
   it("publishes a linux appimage alongside the windows setup", () => {
