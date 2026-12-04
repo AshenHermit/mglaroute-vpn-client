@@ -7,13 +7,13 @@ changes untouched — only new files under packages/desync-engine and docs).
 
 ## Tasks
 
-- [ ] Task 1 — packet build/parse
-- [ ] Task 2 — TLS hello builder + ServerHello detector
-- [ ] Task 3 — Transport trait + Raw + Fake
-- [ ] Task 4 — Strategy #429 plan
-- [ ] Task 5 — TCP client FSM
-- [ ] Task 6 — engine glue + local handshake test
-- [ ] Task 7 — soak CLI
+- [x] Task 1 — packet build/parse
+- [x] Task 2 — TLS hello builder + ServerHello detector
+- [x] Task 3 — Transport trait + Raw + Fake
+- [x] Task 4 — Strategy #429 plan
+- [x] Task 5 — TCP client FSM
+- [x] Task 6 — engine glue + simulated handshake test
+- [x] Task 7 — soak CLI
 
 ## Rulings
 - Ruling: The raw-socket end-to-end test against a kernel peer CANNOT run in
