@@ -1,0 +1,14 @@
+# The AppImage build container only needs the repo on a bind mount at run time
+# (`-v "$repo:/work"`), so nothing is copied into the image. A .dockerignore
+# still keeps the build context small and avoids sending the dev container's
+# target/ and node_modules/ to the daemon.
+node_modules/
+**/node_modules/
+target/
+**/target/
+dist/
+**/dist/
+.worktrees/
+.superpowers/
+.git/
+apps/desktop/src-tauri/binaries/
