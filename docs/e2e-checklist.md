@@ -101,7 +101,8 @@ version. All steps are manual.
    Expected: active profile stays on the faster server while the cooldown has
    not elapsed; after the cooldown the best eligible server is selected. A
    current server that stops passing all active service profiles is replaced
-   regardless of cooldown; with no passing server the connection is dropped.
+   regardless of cooldown when a passing candidate exists; with no passing
+   server the connection stays up.
    The auto-test tick runs every 60 s.
 
 10. **Fresh import → Connect works without a test.** (binary, Windows, network)
@@ -198,6 +199,40 @@ version. All steps are manual.
     fallback when assets are missing). Rule edits are local to SQLite and survive
     a restart; no drag-and-drop, import/export, port/protocol/network/process
     fields, or DNS rules are present.
+19. **Remove the connected server from the feed → no drop, then probe
+    switch.** (binary, Windows, network)
+    Connect to a server (step 4), remove that server's link from the
+    subscription source, then **Refresh** on **Subscriptions**.
+    Expected: the card stays `Connected`, the working xray core keeps running,
+    the registry proxy is unchanged, and the card shows
+    `Connected server (not in list)` with that server's id — never
+    `No active server`, even though the row is gone from **Servers**.
+    With **Auto reconnect** off, click **Run test**: no switch while another
+    server passes. Turn **Auto reconnect** on, make all test URLs fail so no
+    server passes, and run **Run test**: the connection still stays up (no
+    `Disconnect` state, no proxy restore). Restore a passing URL, run **Run
+    test** again: the first `probe-server(done)` for a passing, eligible server
+    switches the connection immediately to the best eligible server without a
+    `Disconnected` state or proxy teardown. A present current server or a
+    failing sample does not trigger that switch. Separately confirm `v<version>`
+    beside the rail title and `Current version <version>` in **Settings →
+    Updates**; a failed version lookup shows no error notice.
+
+20. **Log file and sanitized failures.** (binary, Windows)
+    Start the app and add a subscription whose URL fails (for example
+    `https://user:token@127.0.0.1:1/sub`). Expected: a file appears at
+    `%APPDATA%\com.mglaroute.client\logs\mglaroutine-client.log` (rotation
+    `KeepOne`, about 40 KB cap, plugin defaults). The import reports only the
+    stable code in the UI. The file contains a `warn` line with
+    `op=subscription_add_refresh code=fetch` and no URL, user or token. No
+    stderr window is opened by the GUI process. With `MGLAROUTE_LOG=debug` the
+    log also contains a `debug` line for the typed error text, still without
+    the URL/token. Trigger a renderer crash (temporarily throw in an event
+    handler or remove a rendered component's required prop): expected an
+    `error` level log line with a sanitized summary (no URL/query/credential
+    assignment/absolute path) and at most three stack frames; a command failure line carries its
+    stable `code=<...>`. The app shows the fallback error card instead of a
+    blank window. Rotation size is plugin default, nothing custom to assert.
 
 ## Android (manual, real device — operator only)
 
