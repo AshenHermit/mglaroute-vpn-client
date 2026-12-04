@@ -8,6 +8,7 @@
 //! Success of the MVP is measured by receiving a valid TLS ServerHello from a
 //! real server through a TSPU. See `docs/superpowers/specs/` and the plan.
 
+pub mod engine;
 pub mod packet;
 pub mod tls;
 pub mod strategy;
