@@ -198,7 +198,7 @@ jobs:
       - name: Generate release notes
         run: |
           chmod +x scripts/generate-release-notes.sh
-          ./scripts/generate-release-notes.sh "${{ github.ref_name }}"
+          ./scripts/generate-release-notes.sh "${{ github.ref_name }}" "${{ github.repository }}"
 
       - name: Generate latest.json
         run: |
