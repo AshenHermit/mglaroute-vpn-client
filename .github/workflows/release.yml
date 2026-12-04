@@ -201,9 +201,10 @@ jobs:
           ./scripts/generate-release-notes.sh "${{ github.ref_name }}"
 
       - name: Generate latest.json
+        working-directory: dist
         run: |
-          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
-          node scripts/generate-latest-json.mjs "$version" "${{ github.ref_name }}" "${{ github.repository }}"
+          version=$(node -p "require('../apps/desktop/src-tauri/tauri.conf.json').version")
+          node ../scripts/generate-latest-json.mjs "$version" "${{ github.ref_name }}" "${{ github.repository }}"
 
       - name: Publish release
         env:
