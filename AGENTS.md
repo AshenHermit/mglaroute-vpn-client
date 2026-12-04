@@ -44,7 +44,7 @@ Open release page actions. Design (status `accepted`):
 
 ## Stack (fixed by operator)
 
-- pnpm workspace + Nx. Node 20+.
+- pnpm workspace + Nx. Node 22+.
 - Desktop: Tauri v2 (Rust), Vite, React 18, TypeScript strict.
 - UI: shadcn-style local Radix wrappers + Tailwind 3.
 - State: Zustand 5 with `persist` only for non-secret UI preferences; durable data lives in SQLite.
