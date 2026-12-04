@@ -15,9 +15,15 @@ describe("CI workflow hardening", () => {
     assert.doesNotMatch(workflow, /contents:\s*write/);
   });
 
-  it("bounds both jobs with an explicit timeout", () => {
+  it("bounds every job with an explicit timeout", () => {
     assert.match(workflow, /^\s{4}timeout-minutes:\s*15\s*$/m);
     assert.match(workflow, /^\s{4}timeout-minutes:\s*25\s*$/m);
-    assert.equal(workflow.match(/timeout-minutes:/g)?.length ?? 0, 2);
+    assert.match(workflow, /^\s{4}timeout-minutes:\s*30\s*$/m);
+    assert.equal(workflow.match(/timeout-minutes:/g)?.length ?? 0, 3);
+  });
+
+  it("runs a smoke job that boots the release binary", () => {
+    assert.match(workflow, /^ {2}smoke-release:\s*$/m);
+    assert.match(workflow, /scripts\/smoke-startup\.mjs/);
   });
 });
