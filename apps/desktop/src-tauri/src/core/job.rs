@@ -212,15 +212,30 @@ pub fn reap_orphans(temp_dir: &Path, cutoff: Option<SystemTime>) -> io::Result<u
         temp_dir,
         is_probe_process_alive,
         verify_probe_process,
-        |pid| {
-            let mut command = std::process::Command::new("taskkill");
-            command.args(["/PID", &pid.to_string(), "/T", "/F"]);
-            if let Err(error) = apply_hidden_console(&mut command).status() {
-                crate::logging::warn_code("hidden_console_apply", crate::logging::io_code(&error));
-            }
-        },
+        kill_probe_process,
         cutoff,
     )
+}
+
+/// Platform kill for a verified orphan: a full process tree on Windows, the
+/// single verified PID on Linux.
+fn kill_probe_process(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("taskkill");
+        command.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        if let Err(error) = apply_hidden_console(&mut command).status() {
+            crate::logging::warn_code("hidden_console_apply", crate::logging::io_code(&error));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        kill_process(pid);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+    }
 }
 
 /// `OpenProcess` returns `ERROR_INVALID_PARAMETER` for a PID that no longer
@@ -256,10 +271,73 @@ fn is_probe_process_alive(pid: u32) -> bool {
     !exited && !inactive
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn is_probe_process_alive(_pid: u32) -> bool {
-    // Non-Windows builds leave sidecars alone entirely.
+    // Unsupported targets leave sidecars alone entirely.
     true
+}
+
+/// A process exists and is not a zombie. A zombie still has a `/proc` entry,
+/// but its parent already reaped the exit status, so its PID is reusable.
+#[cfg(target_os = "linux")]
+fn is_probe_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // `pid (comm) state ...` — comm may contain spaces and parens, so take the
+    // state from after the last ')'.
+    let state = stat
+        .rfind(')')
+        .and_then(|end| stat[end + 1..].split_whitespace().next());
+    !matches!(state, Some("Z") | Some("X"))
+}
+
+/// `cmdline` is NUL-separated. Require an `xray` program and the sidecar's
+/// config file name immediately after a `-c` flag, so a recycled PID belonging
+/// to an unrelated process is never signalled.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_command_line_matches(cmdline: &str, config_name: &str) -> bool {
+    let args: Vec<&str> = cmdline.split('\0').filter(|arg| !arg.is_empty()).collect();
+    let Some(program) = args.first() else {
+        return false;
+    };
+    let is_xray = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "xray");
+    if !is_xray {
+        return false;
+    }
+    args.windows(2)
+        .any(|pair| pair[0] == "-c" && Path::new(pair[1]).file_name() == Some(std::ffi::OsStr::new(config_name)))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_probe_process(pid: u32, config_path: &Path) -> bool {
+    let Some(config_name) = config_path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let cmdline = String::from_utf8_lossy(&bytes);
+    linux_command_line_matches(&cmdline, config_name)
+}
+
+/// `SIGKILL` a verified orphan. A PID that already exited is not an error.
+#[cfg(target_os = "linux")]
+fn kill_process(pid: u32) {
+    // SAFETY: `kill` takes a pid and a signal number; nothing is dereferenced.
+    let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            crate::logging::warn_code("reap_kill", crate::logging::io_code(&error));
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -312,7 +390,7 @@ fn verify_probe_process(pid: u32, config_path: &Path) -> bool {
     text.contains(config_name)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn verify_probe_process(_pid: u32, _config_path: &Path) -> bool {
     false
 }

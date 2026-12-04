@@ -2184,6 +2184,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures",
+ "libc",
  "log",
  "reqwest 0.12.28",
  "rusqlite",

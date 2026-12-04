@@ -6,10 +6,19 @@ Cross-platform VPN client for the mglaroute ecosystem. Companion to `../mglarout
 
 Windows desktop MVP implemented. Subscription import by URL, service profiles,
 real delay + service probing, auto-sort, auto-reconnect with cooldown, system
-proxy connect/disconnect with crash + startup restore. Linux, Android and iOS
-deferred. Design: `docs/superpowers/specs/2026-11-24-mglaroute-vpn-client-design.md`.
+proxy connect/disconnect with crash + startup restore. Linux x86_64 desktop
+(AppImage) is supported too; Android and iOS deferred. Design:
+`docs/superpowers/specs/2026-11-24-mglaroute-vpn-client-design.md`.
 Plan: `docs/superpowers/plans/2026-11-24-mglaroute-vpn-client-mvp.md`.
 Manual pass: `docs/e2e-checklist.md`.
+
+Linux x86_64 support implemented on top of the Windows MVP: the system proxy is
+set through `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` for child processes
+plus `gsettings` (GNOME), orphan prevention uses `PR_SET_PDEATHSIG` on spawned
+cores and a `/proc` reaper that verifies the command line before killing, and
+anti-DPI stays `unsupported`. Design (status `accepted`):
+`docs/superpowers/specs/2026-12-04-linux-platform-support-design.md`. Plan:
+`docs/superpowers/plans/2026-12-04-linux-platform-support.md`.
 
 v2rayN-parity connect + probe pass implemented on top of the MVP: first-click
 connect from a fresh import (explicit row selection, cache-free fallback),
@@ -40,7 +49,7 @@ Open release page actions. Design (status `accepted`):
 - UI: shadcn-style local Radix wrappers + Tailwind 3.
 - State: Zustand 5 with `persist` only for non-secret UI preferences; durable data lives in SQLite.
 - Rust side: `tauri` commands, `rusqlite` (SQLite), `reqwest`, `serde`, `tokio`. No extra web framework.
-- Target: desktop Windows now; Linux desktop later. Android later; iOS after Android.
+- Target: desktop Windows and Linux (x86_64) now. Android later; iOS after Android.
   All OS-specific behaviour behind Rust traits so mobile can reuse core logic.
 
 ## Layout
@@ -91,7 +100,9 @@ docs/superpowers/specs/   design docs
 
 ## Not in MVP (current limitations)
 
-- No TUN mode — per-user WinInet registry proxy only, no admin or driver.
+- No TUN mode — Windows: per-user WinInet registry proxy only, no admin or
+  driver. Linux: `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` env vars plus
+  `gsettings`, no admin or driver.
 - No functional anti-DPI. Engine binaries, licence notices and disabled stubs
   ship in builds; every `anti_dpi_*` command reports `unsupported`. Windows:
   winws2.exe + WinDivert driver (admin/UAC). Linux: nfqws2 built locally +
@@ -103,7 +114,11 @@ docs/superpowers/specs/   design docs
 - No `format=json` feed import — subscription text only.
 - RAS-entry proxy iteration skipped — no `RasEnumEntriesW`, no dial-up proxy
   restore.
-- Linux desktop, Android and iOS deferred — Windows desktop only.
+- Linux proxy limits: changes apply to child processes and new sessions;
+  non-GNOME desktops have no `gsettings`, so only env vars apply; the AppImage
+  tray needs `libayatana-appindicator3-1`; `no_proxy` uses hostname/CIDR form,
+  not WinInet wildcards.
+- Android and iOS deferred — Windows and Linux desktop only.
 - No `subscription-userinfo` traffic/expiry parsing (v2rayN has none).
 - No credential login to the server panel; client imports public subscription URLs only.
 
@@ -162,6 +177,34 @@ docs/superpowers/specs/   design docs
   `pnpm vitest run scripts/release-config.test.mjs scripts/set-version.test.mjs`
   checks the release wiring (scripts, CLI dep, workflow inputs, updater config,
   version sync).
+- Linux build prerequisites: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
+  `libayatana-appindicator3-1`/`-dev`, `librsvg2-dev`. `pnpm installer:build:linux`
+  (→ `installer:build:linux:inner`) fetches via `binaries:fetch:linux` (xray +
+  geo assets only, no anti-DPI staging), verifies, then
+  `tauri build --bundles appimage`. `verifyBinaries` skips the `antiddpi/`
+  check when `platform !== "win32"`. `tauri.conf.json` is one file for every
+  target, so `build.rs` creates `binaries/antiddpi/.keep` on non-Windows —
+  otherwise `tauri-build` rejects the `binaries/antiddpi/**/*` resource glob
+  for matching nothing. `.github/workflows/ci.yml` runs `test-js`,
+  `test-rust` and `smoke-release` on `[windows-latest, ubuntu-22.04]`;
+  `release.yml` adds a `release-linux` job (ubuntu-22.04, AppImage,
+  `uploadUpdaterJson: false` so only the Windows job writes `latest.json`).
+  Linux icons (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`) are
+  generated from `icon.ico` by `scripts/make-icons.mjs`; both are listed in
+  `tauri.conf.json` `bundle.icon`.
+- Linux AppImage builds must run on Ubuntu 22.04, not on the dev container
+  (Debian 12). `pnpm installer:build:linux` → `scripts/appimage-build.sh`
+  → `docker build docker/appimage` → `scripts/appimage-build-inner.sh`.
+  Rationale: linuxdeploy bundles the host GTK/WebKit stack but leaves
+  `libharfbuzz.so.0` to the system (AppImage excludelist), so a Debian 12 build
+  links a pango whose `hb_ot_layout_get_horizontal_baseline_tag_for_script`
+  is missing from Ubuntu's harfbuzz and the AppImage dies with a symbol lookup
+  error. Ubuntu 22.04 is the oldest base that ships `libwebkit2gtk-4.1-dev`.
+  The inner script copies the freshly built AppImage to
+  `apps/desktop/src-tauri/target/release/bundle/appimage/` and smoke-boots the
+  extracted bundle under `xvfb-run` on the same 22.04 image, so an ABI break
+  fails the build instead of a user's machine. Set `DOCKER=podman` to use
+  podman; `--no-cache` only affects `docker build`.
 
 ## Contracts
 
@@ -178,6 +221,12 @@ docs/superpowers/specs/   design docs
   `GITHUB_TOKEN` from Actions. `tauri-action` uses `uploadUpdaterJson: true`,
   `updaterJsonPreferNsis: true` so `latest.json` points at NSIS
   (`windows-x86_64`). Private key stays in GitHub Secrets, never in the repo.
+- Proxy backend is chosen at compile time: `bootstrap` calls `default_proxy`
+  (`WindowsProxy` on Windows, `LinuxProxy` on Linux). Both share
+  `proxy_previous.json` and the `PreviousProxy` shape, so crash/startup restore
+  works the same way. `LinuxProxy` writes the four `*_proxy` env vars plus
+  `gsettings` (GNOME), and restores the captured `no_proxy` verbatim.
+  `LINUX_NO_PROXY` is the default bypass list (hostname/CIDR form).
 - Update commands: `update_check` (quiet `None` on failure), `update_install`
   (shared shutdown cleanup → proxy restore, xray stop, temp config removal,
   then download/install), `update_open_releases` (Rust `shell::open`, validates
@@ -249,11 +298,16 @@ docs/superpowers/specs/   design docs
   (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with a PID sidecar next to its temp config;
   startup reaping kills only PIDs verified as xray with a matching config path.
   `%TEMP%\mglaroute-probe-*` config/sidecar files are removed on stop/exit.
+  Linux: every spawned core gets `PR_SET_PDEATHSIG(SIGKILL)` via `pre_exec`;
+  the same startup reaper reads `/proc/<pid>/cmdline` and kills only a PID whose
+  program is `xray` and whose `-c` argument names the sidecar's config file.
+  Zombies (`Z`/`X`) count as dead; `ESRCH` is ignored.
 - No console windows from spawned processes: `core::supervisor::apply_hidden_console`
   sets Windows `CREATE_NO_WINDOW` (`0x08000000`) on every child — xray cores and
   the `taskkill`/`tasklist`/`powershell` reaper helpers. GUI installs no longer
   flash a new console per core during connect or parallel probes; stdout/stderr
-  stay null so raw config never reaches a sink.
+  stay null so raw config never reaches a sink. `apply_parent_death_signal` is
+  the Linux counterpart: no console to hide, so it hooks the child's lifetime.
 - Server feed is a valid import source: `GET /api/feed?format=subscription` (raw text,
   4 URI schemes). Feed is public, no JWT. `format=json` (scan metadata) consumption
   deferred — MVP imports subscription text only.

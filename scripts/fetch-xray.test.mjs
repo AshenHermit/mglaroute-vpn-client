@@ -189,4 +189,28 @@ describe("verifyBinaries", () => {
       rmSync(ctx.dir, { recursive: true, force: true });
     }
   });
+
+  it("does_not_require_anti_dpi_assets_on_linux", () => {
+    const ctx = fixture();
+    try {
+      const antiDir = join(ctx.dir, "antiddpi");
+      rmSync(antiDir, { recursive: true, force: true });
+      rmSync(join(ctx.dir, "xray.exe"));
+      rmSync(join(ctx.dir, "xray-x86_64-pc-windows-msvc.exe"));
+      // Linux triple: xray + xray-<triple>. Same stubbed payload, sha is reused.
+      writeFileSync(join(ctx.dir, "xray"), "bundled-payload");
+      writeFileSync(join(ctx.dir, "xray-x86_64-unknown-linux-gnu"), "bundled-payload");
+      writeFileSync(join(ctx.dir, "xray.sha256"), `sha256:${sha256Hex("bundled-payload")}\n`);
+      const io = captureConsole();
+      try {
+        expect(() =>
+          verifyBinaries({ binDir: ctx.dir, platform: "linux", arch: "x64" }),
+        ).not.toThrow();
+      } finally {
+        io.restore();
+      }
+    } finally {
+      rmSync(ctx.dir, { recursive: true, force: true });
+    }
+  });
 });

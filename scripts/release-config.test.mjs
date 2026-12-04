@@ -104,4 +104,25 @@ describe("release config wiring", () => {
     assert.match(tauriConfig, /"pubkey"\s*:\s*"[A-Za-z0-9+/=]+"/);
     assert.ok(!tauriConfig.includes("PUBLIC_KEY_PLACEHOLDER"));
   });
+
+  it("provides a linux appimage installer chain", () => {
+    assert.equal(
+      rootPackage.match(/"installer:build:linux"\s*:\s*"([^"]+)"/)?.[1] ?? "",
+      "dotenv -e .env -- pnpm run installer:build:linux:inner",
+    );
+    const inner = rootPackage.match(/"installer:build:linux:inner"\s*:\s*"([^"]+)"/)?.[1] ?? "";
+    contains(inner, "binaries:fetch:linux");
+    contains(inner, "scripts/appimage-build.sh");
+  });
+
+  it("publishes a linux appimage alongside the windows setup", () => {
+    assert.match(workflow, /^ {2}release-linux:\s*$/m);
+    assert.match(workflow, /runs-on:\s*ubuntu-22\.04/);
+    assert.match(workflow, /--bundles appimage/);
+    assert.match(workflow, /libwebkit2gtk-4\.1-dev/);
+    assert.match(workflow, /uploadUpdaterJson:\s*true/);
+    // The windows job keeps its NSIS contract.
+    contains(workflow, "windows-latest");
+    contains(workflow, "updaterJsonPreferNsis: true");
+  });
 });
