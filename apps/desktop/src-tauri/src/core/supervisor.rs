@@ -58,6 +58,29 @@ pub(crate) fn apply_hidden_console(command: &mut Command) -> &mut Command {
     command
 }
 
+/// On Linux, ask the kernel to SIGKILL the child when this process dies.
+///
+/// This replaces the Windows Job Object `KILL_ON_JOB_CLOSE` guarantee: without
+/// it a crashed or force-killed client leaves xray holding the loopback port
+/// and, for a probe core, its temporary config. No-op off Linux.
+pub(crate) fn apply_parent_death_signal(command: &mut Command) -> &mut Command {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the closure runs between fork and exec and only calls
+        // `prctl`, which is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    command
+}
+
 /// Build a xray invocation for one snapshot. stdout/stderr go to null so raw
 /// config (which holds credentials) never reaches a log sink.
 pub fn build_command(snapshot: &ConfigSnapshot) -> Result<Command> {
@@ -65,6 +88,7 @@ pub fn build_command(snapshot: &ConfigSnapshot) -> Result<Command> {
     command.arg("run").arg("-c").arg(&snapshot.config_path);
     command.stdout(Stdio::null()).stderr(Stdio::null());
     apply_hidden_console(&mut command);
+    apply_parent_death_signal(&mut command);
     Ok(command)
 }
 
@@ -284,9 +308,25 @@ mod tests {
         assert_eq!(hidden_console_creation_flags(), 0, "no-op off Windows");
     }
 
+    /// The parent-death hook is a `pre_exec` closure, so the only observable
+    /// proof is that a child spawned through it starts and runs normally.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn wait_for_port_success() {
-        let listener =
+    fn spawned_child_with_parent_death_signal_runs() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        apply_parent_death_signal(&mut command);
+        let mut child = command.spawn().expect("spawn with pre_exec hook");
+        let status_path = format!("/proc/{}/status", child.id());
+        let status = std::fs::read_to_string(&status_path).expect("proc status");
+        assert!(status.contains("State:"), "unexpected status: {status}");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn wait_for_port_success() {        let listener =
             TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("ephemeral listener");
         let port = listener.local_addr().expect("local addr").port();
 
