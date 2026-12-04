@@ -42,6 +42,7 @@ describe("CI workflow hardening", () => {
   });
 
   it("runs the smoke binary path per platform", () => {
-    assert.match(workflow, /matrix\.os == 'windows-latest' && '\.exe' \|\| ''/);
+    assert.match(workflow, /xvfb-run -a node scripts\/smoke-startup\.mjs/);
+    assert.match(workflow, /mglaroute-client\.exe/);
   });
 });
