@@ -7,7 +7,7 @@ fn fake_transport_roundtrips_sent_bytes_into_outbox() {
     let pkt = vec![1u8, 2, 3, 4, 5];
     t.send(&pkt).unwrap();
     let seen = t.take_outbox();
-    assert_eq!(seen, pkt);
+    assert_eq!(seen, vec![pkt]);
 }
 
 #[test]

@@ -34,7 +34,7 @@ pub struct FakeTransport {
 
 struct FakeState {
     inbox: std::collections::VecDeque<Vec<u8>>,
-    outbox: Vec<u8>,
+    outbox: Vec<Vec<u8>>,
 }
 
 impl FakeTransport {
@@ -51,7 +51,7 @@ impl FakeTransport {
     }
 
     /// Test hook: read everything sent so far and clear the outbox.
-    pub fn take_outbox(&self) -> Vec<u8> {
+    pub fn take_outbox(&self) -> Vec<Vec<u8>> {
         let mut s = self.state.lock().unwrap();
         std::mem::take(&mut s.outbox)
     }
@@ -64,7 +64,7 @@ impl FakeTransport {
 
 impl Transport for FakeTransport {
     fn send(&self, packet: &[u8]) -> io::Result<()> {
-        self.state.lock().unwrap().outbox.extend_from_slice(packet);
+        self.state.lock().unwrap().outbox.push(packet.to_vec());
         Ok(())
     }
 
