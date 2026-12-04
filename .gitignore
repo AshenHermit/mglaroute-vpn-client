@@ -4,6 +4,7 @@ target/
 .worktrees/
 .superpowers/
 apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/gen/android/app/src/main/assets/binaries/
 apps/desktop/src-tauri/gen/schemas/
 .nx/
 coverage/
@@ -13,3 +14,4 @@ coverage/
 .DS_Store
 .opencode/index
 ~
+logcat_full.txt
