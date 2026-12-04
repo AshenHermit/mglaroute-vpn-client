@@ -162,7 +162,7 @@ fi
 prs=""
 while IFS= read -r pr_num; do
   [ -z "$pr_num" ] && continue
-  title=$(gh pr view "$pr_num" --json title --jq .title 2>/dev/null || echo "")
+  title=$(gh pr view "$pr_num" --json title --jq .title 2>/dev/null < /dev/null || echo "")
   if [ -n "$base_url" ]; then
     if [ -n "$title" ]; then
       prs+="- #$pr_num: $title ([#$pr_num]($base_url/pull/$pr_num))"$'\n'
