@@ -15,6 +15,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -85,6 +87,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -159,6 +163,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -175,6 +181,17 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Prepare status files
+        run: |
+          shopt -s nullglob
+          status=(dist/build-status-*.txt)
+          if [ ${#status[@]} -gt 0 ]; then
+            cp "${status[@]}" .
+          else
+            echo "no build-status files to prepare"
+          fi
+
 
       - name: List gathered artifacts
         run: ls -R dist
