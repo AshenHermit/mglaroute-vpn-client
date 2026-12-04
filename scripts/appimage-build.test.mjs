@@ -56,9 +56,19 @@ describe("appimage build container", () => {
     }
   });
 
-  it("ships executable shell scripts", () => {    for (const script of ["scripts/appimage-build.sh", "scripts/appimage-build-inner.sh"]) {
+  it("ships executable shell scripts", () => {
+    for (const script of ["scripts/appimage-build.sh", "scripts/appimage-build-inner.sh"]) {
       const mode = statSync(join(process.cwd(), script)).mode;
       assert.ok(mode & 0o111, `${script} must be executable`);
     }
+  });
+
+  it("pins unix line endings for the build scripts", () => {
+    // Windows runners lose the executable bit; eol=lf keeps the scripts usable
+    // in bash and documents the intent next to the mode check above.
+    const attrs = read(".gitattributes");
+    assert.match(attrs, /^\*\.sh text eol=lf$/m);
+    assert.match(attrs, /^scripts\/appimage-build\.sh text eol=lf$/m);
+    assert.match(attrs, /^scripts\/appimage-build-inner\.sh text eol=lf$/m);
   });
 });
