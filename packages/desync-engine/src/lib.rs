@@ -10,6 +10,7 @@
 
 pub mod packet;
 pub mod tls;
+pub mod transport;
 
 pub use packet::{
     build_ipv4_tcp, parse_ipv4_tcp, IpPacket, ParsedTcp, TcpOptions, TCP_ACK, TCP_FIN, TCP_PSH,
