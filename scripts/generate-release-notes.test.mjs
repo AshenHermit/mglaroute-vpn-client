@@ -26,10 +26,33 @@ function makeRepo() {
 
 function generate(dir, tag, ...extra) {
   const script = join(process.cwd(), "scripts", "generate-release-notes.sh");
-  execFileSync("bash", [script, tag, ...extra], { cwd: dir });
+  const { env } = extra.length && typeof extra[extra.length - 1] === "object"
+    ? extra.pop()
+    : { env: process.env };
+  execFileSync("bash", [script, tag, ...extra], { cwd: dir, env });
   return readFileSync(join(dir, "release-notes.md"), "utf8");
 }
 
+// Creates a stub `gh` on PATH that echoes a fixed PR title for `pr view`.
+function stubGh(titleByNumber) {
+  const bin = mkdtempSync(join(tmpdir(), "gh-stub-"));
+  writeFileSync(join(bin, "titles.json"), JSON.stringify(titleByNumber));
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/usr/bin/env bash
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  node -e "const fs=require('fs');const m=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));process.stdout.write(m[process.argv[2]]||'')" "$GH_TITLES" "$3"
+  exit 0
+fi
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  return {
+    bin,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_TITLES: join(bin, "titles.json") },
+  };
+}
 describe("generate-release-notes.sh", () => {
   it("groups commits by Conventional Commit type with clickable links", () => {
     const dir = makeRepo();
@@ -64,5 +87,58 @@ describe("generate-release-notes.sh", () => {
     assert.match(notes, /## Build Status/);
     assert.match(notes, /Windows: windows ok v1\.1\.0/);
     assert.match(notes, /Linux: \[MISSING\]/);
+  });
+
+  it("renders test/ci/build commits under Chores & Internals", () => {
+    const dir = makeRepo();
+    const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+    git("commit", "--allow-empty", "-q", "-m", "test: cover it");
+    git("commit", "--allow-empty", "-q", "-m", "ci: tweak workflow");
+    git("tag", "v1.2.0");
+    const notes = generate(dir, "v1.2.0", "AshenHermit/mglaroute-vpn-client");
+    assert.match(notes, /### Chores & Internals/);
+    assert.match(notes, /test: cover it/);
+    assert.match(notes, /ci: tweak workflow/);
+  });
+
+  it("lists merged pull requests with their titles", () => {
+    const dir = makeRepo();
+    const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+    git("checkout", "-q", "-b", "feature");
+    git("commit", "--allow-empty", "-q", "-m", "feat: pr work");
+    git("checkout", "-q", "master");
+    try { git("checkout", "-q", "main"); } catch { /* already main/master */ }
+    git("merge", "--no-ff", "-q", "feature", "-m", "Merge pull request #42 from AshenHermit/feature");
+    git("tag", "v1.2.0");
+    const { env } = stubGh({ 42: "Add the shiny feature" });
+    const notes = generate(dir, "v1.2.0", "AshenHermit/mglaroute-vpn-client", { env });
+    assert.match(notes, /### Pull Requests/);
+    assert.match(notes, /- #42: Add the shiny feature \(\[#42\]\(https:\/\/github\.com\/AshenHermit\/mglaroute-vpn-client\/pull\/42\)\)/);
+  });
+
+  it("falls back to a bare PR reference when gh has no title", () => {
+    const dir = makeRepo();
+    const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+    git("checkout", "-q", "-b", "feature");
+    git("commit", "--allow-empty", "-q", "-m", "feat: pr work");
+    git("checkout", "-q", "master");
+    try { git("checkout", "-q", "main"); } catch { /* already main/master */ }
+    git("merge", "--no-ff", "-q", "feature", "-m", "Merge pull request #43 from AshenHermit/feature");
+    git("tag", "v1.2.0");
+    const { env } = stubGh({});
+    const notes = generate(dir, "v1.2.0", "AshenHermit/mglaroute-vpn-client", { env });
+    assert.match(notes, /- #43 \(\[#43\]\(https:\/\/github\.com\/AshenHermit\/mglaroute-vpn-client\/pull\/43\)\)/);
+  });
+
+  it("supports an explicit end ref for range previews", () => {
+    const dir = makeRepo();
+    const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+    const branch = git("rev-parse", "--abbrev-ref", "HEAD").trim();
+    git("commit", "--allow-empty", "-q", "-m", "feat: after tag");
+    const notes = generate(dir, "v1.1.0", "AshenHermit/mglaroute-vpn-client", branch);
+    assert.match(notes, /## Release v1\.1\.0 → /);
+    assert.match(notes, /feat: after tag/);
+    // Explicit end ref compares tag..end_ref (not previous tag..end_ref).
+    assert.match(notes, /Comparing \[v1\.1\.0\.\.\./);
   });
 });
