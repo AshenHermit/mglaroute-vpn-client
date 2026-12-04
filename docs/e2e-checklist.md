@@ -218,6 +218,22 @@ version. All steps are manual.
     beside the rail title and `Current version <version>` in **Settings →
     Updates**; a failed version lookup shows no error notice.
 
+20. **Log file and sanitized failures.** (binary, Windows)
+    Start the app and add a subscription whose URL fails (for example
+    `https://user:token@127.0.0.1:1/sub`). Expected: a file appears at
+    `%APPDATA%\com.mglaroute.client\logs\mglaroutine-client.log` (rotation
+    `KeepOne`, about 40 KB cap, plugin defaults). The import reports only the
+    stable code in the UI. The file contains a `warn` line with
+    `op=subscription_add_refresh code=fetch` and no URL, user or token. No
+    stderr window is opened by the GUI process. With `MGLAROUTE_LOG=debug` the
+    log also contains a `debug` line for the typed error text, still without
+    the URL/token. Trigger a renderer crash (temporarily throw in an event
+    handler or remove a rendered component's required prop): expected an
+    `error` level log line with a sanitized summary (no URL/query/credential
+    assignment/absolute path) and at most three stack frames; a command failure line carries its
+    stable `code=<...>`. The app shows the fallback error card instead of a
+    blank window. Rotation size is plugin default, nothing custom to assert.
+
 ## Not covered by this checklist
 
 TUN, functional anti-DPI, Clash YAML / sing-box / v2ray JSON full-config import,

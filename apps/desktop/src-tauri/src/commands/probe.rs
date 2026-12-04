@@ -266,7 +266,13 @@ impl ProbeProgress for ReconnectProgress {
             let settings = self.settings.clone();
             let event = event.clone();
             tokio::spawn(async move {
-                let _ = switch_if_current_missing(&state, &settings, &event).await;
+                if let Err(error) = switch_if_current_missing(&state, &settings, &event).await {
+                    crate::logging::debug_error("switch_if_current_missing", &error);
+                    crate::logging::warn_code(
+                        "switch_if_current_missing",
+                        crate::logging::error_code(&error),
+                    );
+                }
             });
         }
     }
@@ -355,8 +361,12 @@ async fn run_impl_inner(
             let conn = state.inner.conn.lock().await;
             candidates(&conn)?
         };
-        let _ = super::probe::apply_reconnect(state, &settings, &reconnect_candidates, Utc::now())
-            .await;
+        if let Err(error) =
+            super::probe::apply_reconnect(state, &settings, &reconnect_candidates, Utc::now()).await
+        {
+            crate::logging::debug_error("apply_reconnect", &error);
+            crate::logging::warn_code("apply_reconnect", crate::logging::error_code(&error));
+        }
     }
 
     Ok(outcome)
