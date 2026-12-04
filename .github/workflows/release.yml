@@ -213,6 +213,8 @@ jobs:
           fi
 
       - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x scripts/generate-release-notes.sh
           ./scripts/generate-release-notes.sh "${{ github.ref_name }}" "${{ github.repository }}"
