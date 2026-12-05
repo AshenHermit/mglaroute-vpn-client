@@ -138,4 +138,12 @@ describe("release config wiring", () => {
     contains(workflow, "binaries:fetch:android");
     contains(workflow, "dist/*.apk");
   });
+
+  it("runs the Android Gradle rust task against the CLI entrypoint", () => {
+    const buildTask = read(
+      "apps/desktop/src-tauri/gen/android/buildSrc/src/main/java/com/mglaroute/client/kotlin/BuildTask.kt",
+    );
+    contains(buildTask, "node_modules/@tauri-apps/cli/tauri.js");
+    assert.match(buildTask, /nodeExecutable\(\), cliScript\.path/);
+  });
 });
