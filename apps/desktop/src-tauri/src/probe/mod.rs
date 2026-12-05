@@ -53,7 +53,12 @@ pub(crate) mod test_support {
                             "204 No Content"
                         };
                         let response = format!("HTTP/1.1 {}\r\nContent-Length: 0\r\n\r\n", status);
-                        let _ = stream.write_all(response.as_bytes());
+                        if let Err(error) = stream.write_all(response.as_bytes()) {
+                            crate::logging::warn_code(
+                                "probe_response_write",
+                                crate::logging::io_code(&error),
+                            );
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));

@@ -1,5 +1,6 @@
-import { ProfileSchema, SubscriptionSchema } from "@mglaroute/contracts";
+import { PlatformInfoSchema, ProfileSchema, SubscriptionSchema } from "@mglaroute/contracts";
 import { useEffect, useState } from "react";
+import { z } from "zod";
 import { ConnectionPanel } from "../features/connection-panel/ConnectionPanel";
 import { invoke } from "../lib/invoke";
 import Servers from "../pages/Servers";
@@ -19,11 +20,22 @@ export function AppShell() {
   const setSubscriptions = useAppStore((store) => store.setSubscriptions);
   const setProfiles = useAppStore((store) => store.setProfiles);
   const setNotice = useAppStore((store) => store.setNotice);
+  const setClientVersion = useAppStore((store) => store.setClientVersion);
   const [view, setView] = useState<"servers" | "settings">("servers");
   const [bottomTab, setBottomTab] = useState<BottomTab>("connect");
+  // Session-only: no persisted platform state. Default desktop until the
+  // one-shot native call resolves, so older hosts keep their desktop surfaces.
+  const [mobile, setMobile] = useState(false);
 
   useEffect(() => {
     let active = true;
+    void invoke("platform_info", PlatformInfoSchema)
+      .then((info) => {
+        if (active) setMobile(info.mobile);
+      })
+      .catch(() => {
+        // Unknown command on older native builds: keep desktop surfaces.
+      });
     void invoke("subscription_list", SubscriptionSchema.array())
       .then((rows) => {
         if (active) setSubscriptions(rows);
@@ -39,10 +51,17 @@ export function AppShell() {
         // Error text may carry link data; show only a fixed, safe message.
         if (active) setNotice("Could not load servers");
       });
+    void invoke("app_version", z.string())
+      .then((version) => {
+        if (active) setClientVersion(version);
+      })
+      .catch(() => {
+        // No notice: native error text must never reach the UI.
+      });
     return () => {
       active = false;
     };
-  }, [setSubscriptions, setProfiles, setNotice]);
+  }, [setSubscriptions, setProfiles, setNotice, setClientVersion]);
 
   // Portrait nav tracks the last tap, not scroll position. `scrollIntoView` is
   // optional so jsdom (and any WebView without it) never throws on a nav tap.
@@ -78,6 +97,7 @@ export function AppShell() {
         className="order-2 min-w-0 shrink-0 border-b border-border sm:col-start-1 sm:row-span-2 sm:row-start-1 sm:min-h-0 sm:w-[72px] sm:overflow-y-auto sm:overscroll-contain sm:border-b-0 sm:border-r lg:order-1 lg:w-auto lg:row-span-1"
       >
         <ServerRail
+          mobile={mobile}
           onOpenSettings={onOpenSettings}
           onOpenServers={onOpenServers}
         />
@@ -87,14 +107,14 @@ export function AppShell() {
         data-testid="center-zone"
         className="@container order-3 min-h-0 min-w-0 shrink-0 overflow-y-auto p-4 pb-[calc(72px+env(safe-area-inset-bottom))] sm:col-start-2 sm:row-start-2 sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain sm:pb-4 lg:order-2 lg:row-start-1 lg:p-6 lg:pb-6"
       >
-        {view === "settings" ? <Settings /> : <Servers />}
+        {view === "settings" ? <Settings mobile={mobile} /> : <Servers />}
       </main>
 
       <section
         data-testid="right-zone"
         className="order-1 min-w-0 shrink-0 overflow-y-auto overscroll-contain border-t border-border p-4 pb-[calc(72px+env(safe-area-inset-bottom))] sm:col-start-2 sm:row-start-1 sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain sm:border-l sm:border-t-0 sm:pb-4 lg:order-3 lg:col-start-3"
       >
-        <ConnectionPanel />
+        <ConnectionPanel mobile={mobile} />
       </section>
 
       <BottomNav

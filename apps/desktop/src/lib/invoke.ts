@@ -23,11 +23,13 @@ const SAFE_CODES = [
 export type CommandErrorCode = (typeof SAFE_CODES)[number];
 
 export class CommandInvocationError extends Error {
+  readonly command: string;
   readonly code: CommandErrorCode | null;
 
   constructor(command: string, code: CommandErrorCode | null) {
     super(`Tauri command "${command}" failed`);
     this.name = "CommandInvocationError";
+    this.command = command;
     this.code = code;
   }
 }

@@ -1,0 +1,11 @@
+# Shell scripts must stay executable in every clone. Git on Windows has no
+# executable bit, so without this a checkout there yields mode 100644 and the
+# "ships executable shell scripts" test (and the AppImage build) fails.
+*.sh text eol=lf
+scripts/appimage-build.sh text eol=lf
+scripts/appimage-build-inner.sh text eol=lf
+# Generated assets and binaries are never text.
+*.png binary
+*.ico binary
+*.dat binary
+*.sha256 text eol=lf

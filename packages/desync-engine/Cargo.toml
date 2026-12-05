@@ -1,0 +1,29 @@
+[package]
+name = "desync-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Userspace TCP desync engine (bare TLS handshake MVP)"
+license = "AGPL-3.0-only"
+
+[lib]
+name = "desync_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "soak"
+path = "src/bin/soak.rs"
+
+[[bin]]
+name = "soak_tun"
+path = "src/bin/soak_tun.rs"
+
+[dependencies]
+libc = "0.2"
+thiserror = "2"
+mglaroute-anti-dpi = { path = "../anti-dpi" }
+
+[dev-dependencies]
+
+[profile.release]
+debug = 0

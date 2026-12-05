@@ -1,8 +1,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem};
+#[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime, WindowEvent};
+#[cfg(desktop)]
+use tauri::Manager;
+use tauri::{AppHandle, Runtime, WindowEvent};
 
 use crate::commands::AppState;
 
@@ -48,6 +52,7 @@ pub(crate) fn abort_shutdown() {
     SHUTTING_DOWN.store(false, Ordering::SeqCst);
 }
 
+#[cfg(desktop)]
 pub(crate) fn setup_tray<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
     let open = MenuItem::with_id(&app_handle, "open", "Open", true, None::<&str>)?;
@@ -112,7 +117,9 @@ pub(crate) fn hide_on_close<R: Runtime>(window: &tauri::Window<R>, event: &Windo
 /// Stop the core, restore the captured proxy, drop the temp config.
 /// The Job Object and proxy_previous.json cover a crash or a failed restore.
 pub(crate) async fn cleanup(state: &AppState) {
-    let _ = crate::commands::connection::disconnect_impl(state).await;
+    if let Err(error) = crate::commands::connection::disconnect_impl(state).await {
+        crate::logging::warn_code("shutdown_cleanup", crate::logging::error_code(&error));
+    }
 }
 
 pub(crate) async fn shutdown<R: Runtime>(app: AppHandle<R>, state: AppState) {
@@ -201,8 +208,12 @@ mod tests {
             "cleanup must disconnect before a terminal action"
         );
         assert!(
-            body.contains("let _ ="),
-            "cleanup failure must not block the terminal action and must not be logged"
+            body.contains("warn_code"),
+            "cleanup failure must be warn-logged by code before the terminal action"
+        );
+        assert!(
+            !body.contains("return Err") && !body.contains('?'),
+            "cleanup failure must not block the terminal action"
         );
     }
 

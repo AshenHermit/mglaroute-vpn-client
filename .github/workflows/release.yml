@@ -8,10 +8,15 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-windows:
     runs-on: windows-latest
+    # Build only. Release publishing happens in `publish-release`, so a failure
+    # here must not block the other platform from building.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -19,14 +24,14 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
 
       - run: pnpm install --frozen-lockfile
 
-      # Fail before building/publishing if the tag and the packaged version drift.
+      # Fail before building if the tag and the packaged version drift.
       - name: Guard tag matches tauri.conf.json version
         shell: pwsh
         env:
@@ -44,20 +49,300 @@ jobs:
 
       - run: pnpm binaries:verify
 
-      - uses: tauri-apps/tauri-action@v1
+      # Build only — no release is created here. `publish-release` gathers the
+      # bundle and publishes it after both platforms have finished.
+      - name: Build
+        working-directory: apps/desktop
+        run: pnpm tauri build --bundles nsis
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Write build status
+        shell: pwsh
+        run: |
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          "windows ok v$version" | Out-File -FilePath build-status-windows.txt -Encoding utf8
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
         with:
-          projectPath: apps/desktop
-          tagName: v__VERSION__
-          releaseName: mglaroute v__VERSION__
-          generateReleaseNotes: true
-          releaseDraft: false
-          prerelease: false
-          args: --bundles nsis
-          updaterJsonPreferNsis: true
-          uploadUpdaterJson: true
-          uploadUpdaterSignatures: true
-          uploadWorkflowArtifacts: true
+          name: windows-bundles
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/nsis/*
+          if-no-files-found: error
+
+      - name: Upload build status
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-status
+          path: build-status-windows.txt
+          if-no-files-found: error
+
+  # Same tag, same GitHub release: the AppImage is published next to the NSIS
+  # setup. Build only here; `publish-release` owns latest.json so the two
+  # platforms never race on that asset.
+  build-linux:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - run: pnpm install --frozen-lockfile
+
+      # Fail before building if the tag and the packaged version drift.
+      - name: Guard tag matches tauri.conf.json version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          expected="v$version"
+          if [ "$RELEASE_TAG" != "$expected" ]; then
+            echo "Release tag '$RELEASE_TAG' does not match tauri.conf.json version $version (expected '$expected')" >&2
+            exit 1
+          fi
+
+      # No anti-DPI payload on Linux: xray + geo assets only.
+      - run: pnpm binaries:fetch:linux
+        env:
+          XRAY_VERSION: ${{ vars.XRAY_VERSION }}
+
+      - run: pnpm binaries:verify
+
+      # Build only — see the Windows job for rationale.
+      - name: Build
+        working-directory: apps/desktop
+        run: pnpm tauri build --bundles appimage
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Write build status
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          echo "linux ok v$version" > build-status-linux.txt
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-bundles
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/appimage/*
+          if-no-files-found: error
+
+      - name: Upload build status
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-status
+          path: build-status-linux.txt
+          if-no-files-found: error
+
+  build-android:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+          link-to-sdk: true
+
+      - name: Put NDK LLVM bin on PATH
+        run: |
+          NDK_PATH="${{ steps.setup-ndk.outputs.ndk-path }}"
+          echo "NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          echo "CC_aarch64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++" >> "$GITHUB_ENV"
+          echo "CC_armv7_linux_androideabi=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang" >> "$GITHUB_ENV"
+          echo "CXX_armv7_linux_androideabi=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang++" >> "$GITHUB_ENV"
+          echo "CC_i686_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/i686-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_i686_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/i686-linux-android24-clang++" >> "$GITHUB_ENV"
+          echo "CC_x86_64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_x86_64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang++" >> "$GITHUB_ENV"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Guard tag matches tauri.conf.json version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          expected="v$version"
+          if [ "$RELEASE_TAG" != "$expected" ]; then
+            echo "Release tag '$RELEASE_TAG' does not match tauri.conf.json version $version (expected '$expected')" >&2
+            exit 1
+          fi
+
+      - name: Setup signing
+        run: |
+          ANDROID_DIR="apps/desktop/src-tauri/gen/android"
+          echo "${{ secrets.ANDROID_KEYSTORE_PROPERTIES }}" > "$ANDROID_DIR/keystore.properties"
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$ANDROID_DIR/app/mglaroute-release.jks"
+
+      - name: Stage Android xray binaries
+        run: pnpm binaries:fetch:android && pnpm binaries:verify:android
+        env:
+          XRAY_VERSION: ${{ vars.XRAY_VERSION }}
+
+      - name: Build
+        working-directory: apps/desktop
+        run: pnpm tauri android build --ci --apk --target aarch64 --target x86_64
+
+      - name: Write build status
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          echo "android ok v$version" > build-status-android.txt
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-bundles
+          path: |
+            apps/desktop/src-tauri/gen/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload build status
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-status
+          path: build-status-android.txt
+          if-no-files-found: error
+
+  publish-release:
+    # The build jobs are allowed to fail (continue-on-error), so let this job
+    # run regardless and decide what is actually publishable from the artifacts.
+    needs: [build-windows, build-linux, build-android]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Pull every bundle/status artifact produced by the build jobs. Missing
+      # artifacts (e.g. a platform that failed to build) simply don't download.
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Prepare status files
+        run: |
+          shopt -s nullglob
+          status=(dist/build-status-*.txt)
+          if [ ${#status[@]} -gt 0 ]; then
+            cp "${status[@]}" .
+          else
+            echo "no build-status files to prepare"
+          fi
+
+
+      - name: List gathered artifacts
+        run: ls -R dist
+
+      - name: Collect build status
+        run: |
+          echo "## Build status" >> "$GITHUB_STEP_SUMMARY"
+          if compgen -G "dist/*status*.txt" >/dev/null; then
+            cat dist/*status*.txt >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "no build-status files gathered" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Guard publishable artifacts exist
+        run: |
+          if ! compgen -G "dist/*.exe" >/dev/null && ! compgen -G "dist/*.AppImage" >/dev/null && ! compgen -G "dist/*.apk" >/dev/null; then
+            echo "No publishable bundles were gathered; refusing to publish an empty release." >&2
+            exit 1
+          fi
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x scripts/generate-release-notes.sh
+          ./scripts/generate-release-notes.sh "${{ github.ref_name }}" "${{ github.repository }}"
+
+      - name: Generate latest.json
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          node scripts/generate-latest-json.mjs "$version" "${{ github.ref_name }}" "${{ github.repository }}" dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag="${{ github.ref_name }}"
+
+          # Bundle assets only (skip status files). Linux ships the updater
+          # .AppImage.tar.gz *and* the raw .AppImage so both the installer link
+          # and the in-app updater work.
+          assets=(
+            dist/*_x64-setup.exe dist/*_x64-setup.exe.sig
+            dist/*_amd64.AppImage dist/*_amd64.AppImage.sig
+            dist/*_amd64.AppImage.tar.gz dist/*_amd64.AppImage.tar.gz.sig
+            dist/*.apk
+            dist/latest.json
+          )
+
+          echo "Publishing assets:"; printf '  %s\n' "${assets[@]}"
+          gh release create "$tag" \
+            --title "mglaroute $tag" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "${assets[@]}"
