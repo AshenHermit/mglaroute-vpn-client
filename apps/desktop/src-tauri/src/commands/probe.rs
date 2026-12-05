@@ -332,6 +332,27 @@ async fn run_impl_inner(
         )
     };
 
+    // Android: APK resources are assets, not filesystem paths. Stage geo dat
+    // into the app dir and resolve the executable nativeLibraryDir for
+    // `libxray.so`; a probe can run before any Connect, so it stages here too.
+    let asset_dir = state
+        .inner
+        .asset_dir
+        .clone()
+        .unwrap_or_else(|| state.inner.config_dir.join("binaries"));
+    let binaries_dir = match state.inner.vpn.stage_assets(&asset_dir) {
+        Ok(Some(native_lib_dir)) => {
+            state.inner.launcher.set_binaries_dir(Some(native_lib_dir.clone()));
+            Some(native_lib_dir)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            crate::logging::debug_error("probe_stage_assets", &error);
+            return Err(crate::platform::vpn::map_vpn_error(error));
+        }
+    };
+    let geo_dir = Some(asset_dir);
+
     let samples = probe_cycle_detached(
         &profiles,
         &services,
@@ -339,6 +360,9 @@ async fn run_impl_inner(
         &XrayProbeTransport,
         progress,
         cancel.clone(),
+        state.inner.temp_dir.as_deref(),
+        binaries_dir.as_deref(),
+        geo_dir.as_deref(),
     )
     .await?;
     let cancelled = *cancel.borrow();

@@ -42,6 +42,15 @@ binaries, then `tauri build --bundles nsis`), tag-triggered
 Open release page actions. Design (status `accepted`):
 `docs/superpowers/specs/2026-11-26-release-updater-design.md`.
 
+Android VpnService TUN pass implemented but **not accepted**: real system VPN
+via Android `VpnService` + Xray native `tun` inbound, Kotlin/Rust VPN plugin,
+Android xray sidecars, gated desktop-only UI. CI compile gate `check-android`
+runs `cargo check` for all four Android targets. Design (status `proposed` —
+becomes `accepted` only after the operator device checklist passes on a real
+API 34+ device):
+`docs/superpowers/specs/2026-11-28-android-vpnservice-tun-design.md`.
+Manual device pass: `docs/e2e-checklist.md` → "Android (manual, real device)".
+
 ## Stack (fixed by operator)
 
 - pnpm workspace + Nx. Node 22+.
@@ -118,7 +127,8 @@ docs/superpowers/specs/   design docs
   non-GNOME desktops have no `gsettings`, so only env vars apply; the AppImage
   tray needs `libayatana-appindicator3-1`; `no_proxy` uses hostname/CIDR form,
   not WinInet wildcards.
-- Android and iOS deferred — Windows and Linux desktop only.
+- Linux desktop and iOS deferred — Windows desktop; Android pass implemented
+  but not accepted until real-device verification (see Status).
 - No `subscription-userinfo` traffic/expiry parsing (v2rayN has none).
 - No credential login to the server panel; client imports public subscription URLs only.
 
@@ -177,6 +187,23 @@ docs/superpowers/specs/   design docs
   `pnpm vitest run scripts/release-config.test.mjs scripts/set-version.test.mjs`
   checks the release wiring (scripts, CLI dep, workflow inputs, updater config,
   version sync).
+- Android: `pnpm binaries:fetch:android` / `pnpm binaries:verify:android`
+  stage + verify the two published `Xray-android-*` assets as
+  `xray-aarch64-linux-android` and `xray-x86_64-linux-android` (geo assets come
+  from the verified arm64 zip). Signed AAB:
+  `pnpm --filter @mglaroute/desktop exec tauri android build --aab --target aarch64 --target x86_64`
+  (needs a gitignored keystore; independent of `installer:build`, no CI build).
+  `check-android` in CI installs JDK 17 + Android SDK/NDK (LLVM bin on PATH),
+  adds all four Android Rust targets and runs four `cargo check` commands with
+  the test-only `TAURI_CONFIG` override — no binary downloads, no APK/AAB.
+  Release tags also run a `build-android` job that stages xray via
+  `binaries:fetch:android`/`verify:android`, injects the signing keystore from
+  `ANDROID_KEYSTORE_PROPERTIES` + `ANDROID_KEYSTORE_BASE64`, builds a universal
+  signed APK (`tauri android build --ci --apk --target aarch64 --target x86_64`)
+  and publishes it via `publish-release`; the
+  build remains `continue-on-error` so a broken Android job cannot block other
+  publishable bundles. Real-device pass is operator-only; see
+  `docs/e2e-checklist.md`.
 - Linux build prerequisites: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
   `libayatana-appindicator3-1`/`-dev`, `librsvg2-dev`. `pnpm installer:build:linux`
   (→ `installer:build:linux:inner`) fetches via `binaries:fetch:linux` (xray +
@@ -208,6 +235,22 @@ docs/superpowers/specs/   design docs
 
 ## Contracts
 
+- Android asset + probe paths: geo `*.dat` are APK assets; Kotlin
+  `MglarouteVpnPlugin.stageAssets()` copies them into `filesDir/binaries`.
+  xray itself is packaged as `<abi>/libxray.so` (jniLibs, extracted by the
+  loader into `nativeLibraryDir`) because Android 10+ W^X forbids `execve` from
+  app storage. `stage_assets` returns `nativeLibraryDir`; Rust injects it into
+  `XrayLauncher` and resolves `libxray.so` there (legacy staged ABI sidecar is
+  a fallback), while `XRAY_LOCATION_ASSET` still points at `filesDir/binaries`.
+  `dns_servers` must return a `JSArray`, not a Kotlin `List`: Tauri serializes a
+  raw `List` as a JSON string and Rust rejects it as `InterfaceUnavailable`.
+  The Android TUN config deliberately omits `autoOutboundsInterface`:
+  `net.InterfaceByName()` uses netlink and fails without `NET_ADMIN`; uplink
+  loop protection is `Builder.addDisallowedApplication`. Probe config/PID
+  sidecars use the app data dir injected at bootstrap; Windows keeps system
+  temp. Kotlin stops any foreground VPN session on every post-establish or
+  early `start` failure, and the service returns `START_NOT_STICKY` so a
+  process death cannot resurrect a notification with no TUN fd.
 - Desktop tray lifecycle: `CloseRequested` hides the window (process stays
   alive); tray left-click / `Open` shows and focuses `main`; tray `Exit` runs
   `disconnect_impl` then `app.exit(0)` behind an idempotent shutdown gate.

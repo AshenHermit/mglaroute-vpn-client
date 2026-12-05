@@ -155,10 +155,107 @@ jobs:
           path: build-status-linux.txt
           if-no-files-found: error
 
+  build-android:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+          link-to-sdk: true
+
+      - name: Put NDK LLVM bin on PATH
+        run: |
+          NDK_PATH="${{ steps.setup-ndk.outputs.ndk-path }}"
+          echo "NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          echo "CC_aarch64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++" >> "$GITHUB_ENV"
+          echo "CC_armv7_linux_androideabi=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang" >> "$GITHUB_ENV"
+          echo "CXX_armv7_linux_androideabi=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang++" >> "$GITHUB_ENV"
+          echo "CC_i686_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/i686-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_i686_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/i686-linux-android24-clang++" >> "$GITHUB_ENV"
+          echo "CC_x86_64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_x86_64_linux_android=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang++" >> "$GITHUB_ENV"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Guard tag matches tauri.conf.json version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          expected="v$version"
+          if [ "$RELEASE_TAG" != "$expected" ]; then
+            echo "Release tag '$RELEASE_TAG' does not match tauri.conf.json version $version (expected '$expected')" >&2
+            exit 1
+          fi
+
+      - name: Setup signing
+        run: |
+          ANDROID_DIR="apps/desktop/src-tauri/gen/android"
+          echo "${{ secrets.ANDROID_KEYSTORE_PROPERTIES }}" > "$ANDROID_DIR/keystore.properties"
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$ANDROID_DIR/app/mglaroute-release.jks"
+
+      - name: Stage Android xray binaries
+        run: pnpm binaries:fetch:android && pnpm binaries:verify:android
+        env:
+          XRAY_VERSION: ${{ vars.XRAY_VERSION }}
+
+      - name: Build
+        working-directory: apps/desktop
+        run: pnpm tauri android build --ci --apk --target aarch64 --target x86_64
+
+      - name: Write build status
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          echo "android ok v$version" > build-status-android.txt
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-bundles
+          path: |
+            apps/desktop/src-tauri/gen/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload build status
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-status
+          path: build-status-android.txt
+          if-no-files-found: error
+
   publish-release:
     # The build jobs are allowed to fail (continue-on-error), so let this job
     # run regardless and decide what is actually publishable from the artifacts.
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-android]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     steps:
@@ -207,7 +304,7 @@ jobs:
 
       - name: Guard publishable artifacts exist
         run: |
-          if ! compgen -G "dist/*.exe" >/dev/null && ! compgen -G "dist/*.AppImage" >/dev/null; then
+          if ! compgen -G "dist/*.exe" >/dev/null && ! compgen -G "dist/*.AppImage" >/dev/null && ! compgen -G "dist/*.apk" >/dev/null; then
             echo "No publishable bundles were gathered; refusing to publish an empty release." >&2
             exit 1
           fi
@@ -239,6 +336,7 @@ jobs:
             dist/*_x64-setup.exe dist/*_x64-setup.exe.sig
             dist/*_amd64.AppImage dist/*_amd64.AppImage.sig
             dist/*_amd64.AppImage.tar.gz dist/*_amd64.AppImage.tar.gz.sig
+            dist/*.apk
             dist/latest.json
           )
 

@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
 
-use crate::core::config::build_probe_config;
+use crate::core::config::build_probe_config_with_asset_dir;
 use crate::core::job::JobHandle;
 use crate::core::snapshot::ConfigSnapshot;
-use crate::core::supervisor::{wait_for_port, ChildGuard};
+use crate::core::supervisor::{spawn_with_dir, wait_for_port};
 use crate::probe::temp::ProbeTempFiles;
 use crate::probe::{check_service_profile, measure_delay};
 use crate::storage::models::{Profile, ServiceProfile, Settings};
@@ -91,6 +91,17 @@ pub struct ProbeSample {
 pub struct ProbeContext<'a> {
     pub cancel: &'a watch::Receiver<bool>,
     pub job: &'a JobHandle,
+    /// Probe config/PID base. `None` uses the system temp dir (Windows);
+    /// Android injects the app cache dir at bootstrap.
+    pub temp_dir: Option<&'a std::path::Path>,
+    /// Executable xray dir. Without it the Android resolver falls back to a
+    /// build-machine path that does not exist on device, so every probe fails
+    /// before the core listens. Android: the nativeLibraryDir holding
+    /// `libxray.so`.
+    pub binaries_dir: Option<&'a std::path::Path>,
+    /// Geo `*.dat` dir for `XRAY_LOCATION_ASSET`. Android: filesDir/binaries.
+    /// Falls back to `binaries_dir` when unset (desktop keeps them together).
+    pub asset_dir: Option<&'a std::path::Path>,
 }
 
 pub type ProbeFutureOne<'a> = Pin<Box<dyn Future<Output = Result<Option<ProbeSample>>> + Send + 'a>>;
@@ -139,12 +150,18 @@ pub async fn probe_cycle_detached(
     transport: &dyn ProbeTransport,
     progress: &dyn ProbeProgress,
     cancel: watch::Receiver<bool>,
+    temp_dir: Option<&std::path::Path>,
+    binaries_dir: Option<&std::path::Path>,
+    asset_dir: Option<&std::path::Path>,
 ) -> Result<Vec<ProbeSample>> {
     let total = profiles.len();
     let job = JobHandle::create()?;
     let ctx = ProbeContext {
         cancel: &cancel,
         job: &job,
+        temp_dir,
+        binaries_dir,
+        asset_dir,
     };
     let limit = settings.test_concurrency.clamp(1, 20) as usize;
     let mut samples = Vec::with_capacity(total);
@@ -303,8 +320,18 @@ pub async fn run_probe_cycle_with(
     let profiles = profile_repo::list_present_enabled(conn)?;
     let services = service_profile_repo::list_enabled(conn)?;
     let (_tx, rx) = watch::channel(false);
-    let samples =
-        probe_cycle_detached(&profiles, &services, settings, transport, progress, rx).await?;
+    let samples = probe_cycle_detached(
+        &profiles,
+        &services,
+        settings,
+        transport,
+        progress,
+        rx,
+        None,
+        None,
+        None,
+    )
+    .await?;
     persist_probe_samples(
         conn,
         &samples,
@@ -401,7 +428,10 @@ async fn probe_profile_with_core(
     }
     match probe_core_once(profile, services, settings, ctx).await {
         Ok(sample) => Ok(sample),
-        Err(_) => Ok(Some(failed_sample(profile, services))),
+        Err(error) => {
+            crate::logging::debug_error("probe_profile_with_core", &error);
+            Ok(Some(failed_sample(profile, services)))
+        }
     }
 }
 
@@ -465,9 +495,11 @@ async fn probe_core_once(
     ctx: ProbeContext<'_>,
 ) -> Result<Option<ProbeSample>> {
     let (listener, port) = reserve_port()?;
-    let config = build_probe_config(profile, port)?;
+    let asset_dir = ctx.asset_dir.or(ctx.binaries_dir);
+    let config = build_probe_config_with_asset_dir(profile, port, asset_dir)?;
 
-    let files = ProbeTempFiles::new()?;
+    let system_temp = std::env::temp_dir();
+    let files = ProbeTempFiles::new_in(ctx.temp_dir.unwrap_or(system_temp.as_path()))?;
     let config_json = serde_json::to_string(&config)?;
     if let Err(error) = std::fs::write(&files.config_path, config_json) {
         files.cleanup();
@@ -485,7 +517,7 @@ async fn probe_core_once(
     drop(listener);
     // The cycle's job owns this core tree; the command builder null-redirects
     // stdout/stderr so config bytes never reach a log.
-    let mut guard = match ChildGuard::spawn(&snapshot, Some(ctx.job)) {
+    let mut guard = match spawn_with_dir(&snapshot, Some(ctx.job), None, ctx.binaries_dir) {
         Ok(guard) => guard,
         Err(error) => {
             files.cleanup();
@@ -632,7 +664,11 @@ mod tests {
                 if *ctx.cancel.borrow() {
                     return Ok(None);
                 }
-                let files = ProbeTempFiles::new().expect("temp files");
+                let system_temp = std::env::temp_dir();
+                let files = ProbeTempFiles::new_in(
+                    ctx.temp_dir.unwrap_or(system_temp.as_path()),
+                )
+                .expect("temp files");
                 std::fs::write(&files.config_path, "{}").expect("write config");
                 files.write_pid(4242).expect("write pid");
                 self.started
@@ -830,6 +866,9 @@ mod tests {
             &transport,
             &SilentProgress,
             rx,
+            None,
+            None,
+            None,
         )
         .await
         .expect("probe cycle");
@@ -881,6 +920,9 @@ mod tests {
             &FailingTransport,
             &progress,
             rx,
+            None,
+            None,
+            None,
         )
         .await
         .expect("a failing profile must not abort the cycle");
@@ -931,6 +973,9 @@ mod tests {
             &transport,
             &progress,
             rx,
+            None,
+            None,
+            None,
         )
         .await
         .expect("probe cycle");
@@ -1009,6 +1054,9 @@ mod tests {
             &CountingTransport::new(),
             &progress,
             rx,
+            None,
+            None,
+            None,
         )
         .await
         .expect("probe cycle");
