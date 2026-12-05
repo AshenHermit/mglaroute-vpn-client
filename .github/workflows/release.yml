@@ -235,6 +235,12 @@ jobs:
           alias_key="key""Alias"
           pass_key="pass""word"
           props_file="$ANDROID_DIR/keystore.properties"
+          printf 'ANDROID_KEYSTORE_PROPERTIES bytes=%s lines=%s\n' \
+            "$(wc -c < "$props_file" | tr -d ' ')" \
+            "$(wc -l < "$props_file" | tr -d ' ')"
+          printf 'ANDROID_KEYSTORE_PROPERTIES has %s=%s has %s=%s\n' \
+            "$alias_key" "$(grep -c "^${alias_key}=" "$props_file" || true)" \
+            "$pass_key" "$(grep -c "^${pass_key}=" "$props_file" || true)"
           alias=$(grep -m1 "^${alias_key}=" "$props_file" | cut -d= -f2- | tr -d '\r' || true)
           password=$(grep -m1 "^${pass_key}=" "$props_file" | cut -d= -f2- | tr -d '\r' || true)
           if [ -z "$alias" ] || [ -z "$password" ]; then
