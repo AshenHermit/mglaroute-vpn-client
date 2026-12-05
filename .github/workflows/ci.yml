@@ -138,6 +138,10 @@ jobs:
           link-to-sdk: true
       # cc-rs needs the NDK clang wrappers on PATH for Android targets;
       # a plain rustup target add is not enough.
+      - name: Debug NDK Path
+        run: |
+          ls -F "${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin" | head -n 20
+          echo "PATH: $PATH"
       - name: Put NDK LLVM bin on PATH
         run: |
           echo "NDK_HOME=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
