@@ -137,6 +137,9 @@ describe("release config wiring", () => {
     contains(workflow, "keystore.properties");
     contains(workflow, "binaries:fetch:android");
     contains(workflow, "dist/*.apk");
+    contains(workflow, "printf '%s' \"$ANDROID_KEYSTORE_BASE64\" | base64 --decode");
+    contains(workflow, "keytool -list -v");
+    assert.match(workflow, /-storetype PKCS12/);
   });
 
   it("runs the Android Gradle rust task against the CLI entrypoint", () => {
