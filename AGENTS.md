@@ -196,7 +196,14 @@ docs/superpowers/specs/   design docs
   `check-android` in CI installs JDK 17 + Android SDK/NDK (LLVM bin on PATH),
   adds all four Android Rust targets and runs four `cargo check` commands with
   the test-only `TAURI_CONFIG` override — no binary downloads, no APK/AAB.
-  Real-device pass is operator-only; see `docs/e2e-checklist.md`.
+  Release tags also run a `build-android` job that stages xray via
+  `binaries:fetch:android`/`verify:android`, injects the signing keystore from
+  `ANDROID_KEYSTORE_PROPERTIES` + `ANDROID_KEYSTORE_BASE64`, builds a universal
+  signed APK (`tauri android build --ci --apk --target aarch64 --target x86_64`)
+  and publishes it via `publish-release`; the
+  build remains `continue-on-error` so a broken Android job cannot block other
+  publishable bundles. Real-device pass is operator-only; see
+  `docs/e2e-checklist.md`.
 - Linux build prerequisites: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
   `libayatana-appindicator3-1`/`-dev`, `librsvg2-dev`. `pnpm installer:build:linux`
   (→ `installer:build:linux:inner`) fetches via `binaries:fetch:linux` (xray +
