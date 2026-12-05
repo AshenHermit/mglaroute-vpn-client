@@ -229,13 +229,14 @@ jobs:
 
           # Fail fast with a clear error if the injected keystore/password pair
           # is invalid instead of waiting for the 6-minute APK assemble step.
-          # Build the property keys at runtime so GitHub's secret masking cannot
-          # rewrite a literal `password=...` in the logged script.
+          # Build property keys at runtime so GitHub secret masking cannot
+          # rewrite literals in the logged script. `|| true` keeps the fail-fast
+          # message below useful if a key is absent.
           alias_key="key""Alias"
           pass_key="pass""word"
           props_file="$ANDROID_DIR/keystore.properties"
-          alias=$(grep -m1 "^${alias_key}=" "$props_file" | cut -d= -f2- | tr -d '\r')
-          password=$(grep -m1 "^${pass_key}=" "$props_file" | cut -d= -f2- | tr -d '\r')
+          alias=$(grep -m1 "^${alias_key}=" "$props_file" | cut -d= -f2- | tr -d '\r' || true)
+          password=$(grep -m1 "^${pass_key}=" "$props_file" | cut -d= -f2- | tr -d '\r' || true)
           if [ -z "$alias" ] || [ -z "$password" ]; then
             echo "ANDROID_KEYSTORE_PROPERTIES must define keyAlias and password" >&2
             exit 1

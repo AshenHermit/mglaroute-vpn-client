@@ -140,6 +140,7 @@ describe("release config wiring", () => {
     contains(workflow, "printf '%s' \"$ANDROID_KEYSTORE_BASE64\" | base64 --decode");
     contains(workflow, 'alias_key="key""Alias"');
     contains(workflow, 'pass_key="pass""word"');
+    contains(workflow, 'cut -d= -f2- | tr -d \'\\r\' || true');
     contains(workflow, "-keypass \"$password\"");
     contains(workflow, "keytool -list -v");
     assert.match(workflow, /-storetype PKCS12/);
