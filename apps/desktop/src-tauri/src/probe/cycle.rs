@@ -94,10 +94,14 @@ pub struct ProbeContext<'a> {
     /// Probe config/PID base. `None` uses the system temp dir (Windows);
     /// Android injects the app cache dir at bootstrap.
     pub temp_dir: Option<&'a std::path::Path>,
-    /// Staged xray binaries dir. Without it the Android resolver falls back to
-    /// a build-machine path that does not exist on device, so every probe
-    /// fails before the core listens.
+    /// Executable xray dir. Without it the Android resolver falls back to a
+    /// build-machine path that does not exist on device, so every probe fails
+    /// before the core listens. Android: the nativeLibraryDir holding
+    /// `libxray.so`.
     pub binaries_dir: Option<&'a std::path::Path>,
+    /// Geo `*.dat` dir for `XRAY_LOCATION_ASSET`. Android: filesDir/binaries.
+    /// Falls back to `binaries_dir` when unset (desktop keeps them together).
+    pub asset_dir: Option<&'a std::path::Path>,
 }
 
 pub type ProbeFutureOne<'a> = Pin<Box<dyn Future<Output = Result<Option<ProbeSample>>> + Send + 'a>>;
@@ -148,6 +152,7 @@ pub async fn probe_cycle_detached(
     cancel: watch::Receiver<bool>,
     temp_dir: Option<&std::path::Path>,
     binaries_dir: Option<&std::path::Path>,
+    asset_dir: Option<&std::path::Path>,
 ) -> Result<Vec<ProbeSample>> {
     let total = profiles.len();
     let job = JobHandle::create()?;
@@ -156,6 +161,7 @@ pub async fn probe_cycle_detached(
         job: &job,
         temp_dir,
         binaries_dir,
+        asset_dir,
     };
     let limit = settings.test_concurrency.clamp(1, 20) as usize;
     let mut samples = Vec::with_capacity(total);
@@ -323,6 +329,7 @@ pub async fn run_probe_cycle_with(
         rx,
         None,
         None,
+        None,
     )
     .await?;
     persist_probe_samples(
@@ -421,7 +428,10 @@ async fn probe_profile_with_core(
     }
     match probe_core_once(profile, services, settings, ctx).await {
         Ok(sample) => Ok(sample),
-        Err(_) => Ok(Some(failed_sample(profile, services))),
+        Err(error) => {
+            crate::logging::debug_error("probe_profile_with_core", &error);
+            Ok(Some(failed_sample(profile, services)))
+        }
     }
 }
 
@@ -485,7 +495,8 @@ async fn probe_core_once(
     ctx: ProbeContext<'_>,
 ) -> Result<Option<ProbeSample>> {
     let (listener, port) = reserve_port()?;
-    let config = build_probe_config_with_asset_dir(profile, port, ctx.binaries_dir)?;
+    let asset_dir = ctx.asset_dir.or(ctx.binaries_dir);
+    let config = build_probe_config_with_asset_dir(profile, port, asset_dir)?;
 
     let system_temp = std::env::temp_dir();
     let files = ProbeTempFiles::new_in(ctx.temp_dir.unwrap_or(system_temp.as_path()))?;
@@ -857,6 +868,7 @@ mod tests {
             rx,
             None,
             None,
+            None,
         )
         .await
         .expect("probe cycle");
@@ -910,6 +922,7 @@ mod tests {
             rx,
             None,
             None,
+            None,
         )
         .await
         .expect("a failing profile must not abort the cycle");
@@ -960,6 +973,7 @@ mod tests {
             &transport,
             &progress,
             rx,
+            None,
             None,
             None,
         )
@@ -1040,6 +1054,7 @@ mod tests {
             &CountingTransport::new(),
             &progress,
             rx,
+            None,
             None,
             None,
         )

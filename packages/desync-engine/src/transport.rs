@@ -240,6 +240,111 @@ impl Transport for RawIpTransport {
     }
 }
 
+/// TUN-backed transport for Android VpnService. Wraps a file descriptor
+/// obtained from `VpnService.Builder.establish()`. The fd delivers raw IPv4
+/// packets via `read()` and accepts them via `write()` — no `IP_HDRINCL` or
+/// `CAP_NET_RAW` needed.
+///
+/// Works on any Unix target with a TUN fd (Linux, Android).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub struct TunTransport {
+    fd: i32,
+    local_ip: [u8; 4],
+    local_port: u16,
+    peer_ip: [u8; 4],
+    peer_port: u16,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl TunTransport {
+    /// Wrap an already-opened TUN file descriptor. The caller (Kotlin
+    /// VpnService) is responsible for keeping the fd alive and closing it
+    /// after this transport is dropped.
+    ///
+    /// `local_ip` is the address assigned to the TUN interface via
+    /// `Builder.addAddress()`. `local_port` is chosen by the engine.
+    pub fn new(fd: i32, local_ip: [u8; 4], local_port: u16, peer_ip: [u8; 4], peer_port: u16) -> Self {
+        Self { fd, local_ip, local_port, peer_ip, peer_port }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Transport for TunTransport {
+    fn send(&self, packet: &[u8]) -> io::Result<()> {
+        // TUN fd expects raw IP packets (no length prefix, no PI header when
+        // IFF_NO_PI is set). write() sends one packet.
+        let n = unsafe { libc::write(self.fd, packet.as_ptr() as *const libc::c_void, packet.len()) };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if (n as usize) != packet.len() {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "short write to TUN fd"));
+        }
+        Ok(())
+    }
+
+    fn recv(&self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        let deadline = Instant::now() + timeout;
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            let ms = remaining.as_millis().min(i32::MAX as u128) as i32;
+            let mut pfd = libc::pollfd {
+                fd: self.fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let pr = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if pr < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if pr == 0 {
+                return Ok(None);
+            }
+            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if n == 0 {
+                return Ok(None);
+            }
+            let pkt = &buf[..n as usize];
+            // Filter: only accept IPv4 TCP packets matching our 4-tuple.
+            if let Some(tcp) = parse_ipv4_tcp(pkt) {
+                if tcp.src == self.peer_ip
+                    && tcp.dst == self.local_ip
+                    && tcp.src_port == self.peer_port
+                    && tcp.dst_port == self.local_port
+                {
+                    return Ok(Some(pkt.to_vec()));
+                }
+            }
+            // Not our packet — drop and retry until timeout.
+        }
+    }
+
+    fn local_ip(&self) -> [u8; 4] {
+        self.local_ip
+    }
+    fn local_port(&self) -> u16 {
+        self.local_port
+    }
+    fn peer(&self) -> ([u8; 4], u16) {
+        (self.peer_ip, self.peer_port)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn discover_local_ip(peer_ip: [u8; 4]) -> io::Result<[u8; 4]> {
     use std::net::{SocketAddr, UdpSocket};

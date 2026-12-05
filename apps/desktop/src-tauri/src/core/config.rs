@@ -232,7 +232,14 @@ fn stream_settings(profile: &Profile, protocol: &str, raw: &Map<String, Value>) 
     let sni = get("sni");
     let fp = get("fp");
     let mut tls = Map::new();
-    if let Some(value) = sni.clone() {
+    // Fall back to the ws/gRPC `host` as SNI when none is given. Servers behind
+    // an IP address present a cert for the hostname; without serverName xray
+    // would verify against the raw IP and fail ("no IP SANs" / handshake error).
+    let tls_server_name = sni
+        .clone()
+        .or_else(|| get("host"))
+        .filter(|value| !value.is_empty());
+    if let Some(value) = tls_server_name.clone() {
         set_string(&mut tls, "serverName", value);
     }
     if let Some(value) = fp.clone() {
@@ -323,9 +330,16 @@ fn stream_settings(profile: &Profile, protocol: &str, raw: &Map<String, Value>) 
 fn build_outbound(profile: &Profile, tag: &str) -> Result<Value> {
     let protocol = protocol_of(profile);
     let raw = raw_object(profile)?;
+    // xray v26 renamed the outbound protocol `ss` to `shadowsocks`; the legacy
+    // id now fails to build ("unknown config id: ss"). Keep the internal `ss`
+    // branch for credentials/stream handling but emit the current name.
+    let xray_protocol = match protocol.as_str() {
+        "ss" => "shadowsocks",
+        other => other,
+    };
     Ok(json!({
         "tag": tag,
-        "protocol": protocol,
+        "protocol": xray_protocol,
         "settings": outbound_settings(profile, &protocol, &raw)?,
         "streamSettings": stream_settings(profile, &protocol, &raw),
         "mux": {"enabled": false},
@@ -349,15 +363,18 @@ fn routing(rules: Vec<Value>) -> Value {
 }
 
 /// Xray TUN inbound owned by Android `VpnService`. Routes and addresses stay
-/// on the Kotlin side; Xray only binds its own sockets to the physical link.
-fn tun_inbound(interface_name: &str) -> Value {
+/// on the Kotlin side. We deliberately do NOT set `autoOutboundsInterface`:
+/// on Android Xray resolves that name with `net.InterfaceByName()`, which uses
+/// netlink and fails with `permission denied` for an unprivileged app. Our own
+/// package is excluded from the VPN via `addDisallowedApplication`, so outbound
+/// sockets already bypass the TUN and reach the physical network directly.
+fn tun_inbound(_interface_name: &str) -> Value {
     json!({
         "tag": "tun-in",
         "protocol": "tun",
         "settings": {
             "name": "mglaroute-tun",
             "mtu": 1500,
-            "autoOutboundsInterface": interface_name,
         },
     })
 }
@@ -826,6 +843,7 @@ mod tests {
         );
 
         let sip002 = proxy_outbound(&ss_profile(true));
+        assert_eq!(sip002["protocol"], "shadowsocks");
         assert_eq!(sip002["settings"]["servers"][0]["method"], "aes-256-gcm");
         assert_eq!(sip002["settings"]["servers"][0]["password"], "sip-secret");
 
@@ -1134,10 +1152,14 @@ mod tests {
     }
 
     #[test]
-    fn android_config_sets_interface_name_and_mtu() {
+    fn android_config_does_not_bind_outbounds_to_physical_interface() {
         let config = android_config(&[]);
         let settings = &config["inbounds"][0]["settings"];
-        assert_eq!(settings["autoOutboundsInterface"], "wlan0");
+        assert!(
+            settings.get("autoOutboundsInterface").is_none(),
+            "Android must not ask xray to enumerate/bind to a physical interface: \
+             net.InterfaceByName() uses netlink and fails without NET_ADMIN"
+        );
         assert_eq!(settings["name"], "mglaroute-tun");
         assert_eq!(settings["mtu"], 1500);
         assert!(settings.get("gateway").is_none(), "no gateway owned by VpnService");

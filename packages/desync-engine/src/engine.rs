@@ -77,12 +77,27 @@ pub fn run_raw(ep: &Endpoint, strategy: &Strategy, timeout: Duration) -> io::Res
 }
 
 /// Not available on non-Linux targets (Android uses a TUN transport instead).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn run_raw(_ep: &Endpoint, _strategy: &Strategy, _timeout: Duration) -> io::Result<Outcome> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "raw transport is Linux-only; use a TUN transport on Android",
     ))
+}
+
+/// Convenience: open a TUN transport from an fd and run the handshake.
+/// Used by the soak_tun binary on Android/Linux.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn run_tun(
+    tun_fd: i32,
+    local_ip: [u8; 4],
+    ep: &Endpoint,
+    strategy: &Strategy,
+    timeout: Duration,
+) -> io::Result<Outcome> {
+    use crate::transport::TunTransport;
+    let t = TunTransport::new(tun_fd, local_ip, local_port_for(ep), ep.ip, ep.port);
+    handshake(&t, ep, strategy, timeout)
 }
 
 fn now_ts() -> u32 {

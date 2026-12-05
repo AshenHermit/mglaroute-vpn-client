@@ -70,6 +70,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
     }
+    // Extract jniLibs (incl. libxray.so) to the executable nativeLibraryDir:
+    // Android 10+ blocks execve from app storage (W^X), so xray must run there.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
     buildFeatures {
         buildConfig = true
     }
@@ -84,6 +91,29 @@ kotlin {
 rust {
     rootDirRel = "../../../"
 }
+
+// Android 10+ blocks execve from app storage (W^X), so xray cannot run from
+// filesDir. Package the staged xray binary as a jniLib (`libxray.so`); with
+// android:extractNativeLibs=true the loader extracts it into the executable
+// nativeLibraryDir, where execve is allowed. The Rust launcher resolves
+// `libxray.so` there (see core::supervisor). Geo *.dat stay in filesDir/binaries.
+val xraySrcDir = file("../../../binaries")
+val xrayJniMap = mapOf(
+    "arm64-v8a" to "xray-aarch64-linux-android",
+    "x86_64" to "xray-x86_64-linux-android",
+)
+val stageXrayJniLibs by tasks.registering(Copy::class) {
+    into("src/main/jniLibs")
+    xrayJniMap.forEach { (abi, source) ->
+        from(xraySrcDir.resolve(source)) {
+            into(abi)
+            rename { "libxray.so" }
+        }
+    }
+}
+tasks.matching { it.name == "mergeJniLibFolders" || it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
+    .configureEach { dependsOn(stageXrayJniLibs) }
+
 
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")

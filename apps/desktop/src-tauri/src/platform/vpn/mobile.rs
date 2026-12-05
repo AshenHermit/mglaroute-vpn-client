@@ -5,6 +5,8 @@
 #[cfg(mobile)]
 use serde::{Deserialize, Serialize};
 #[cfg(mobile)]
+use std::path::PathBuf;
+#[cfg(mobile)]
 use tauri::plugin::mobile::PluginInvokeError;
 #[cfg(mobile)]
 use tauri::plugin::PluginHandle;
@@ -80,6 +82,16 @@ struct StageAssetsPayload<'a> {
     target_dir: &'a str,
 }
 
+/// Returned by the Kotlin `stage_assets` command. `nativeLibDir` is the app's
+/// executable native library directory where `libxray.so` was extracted.
+#[cfg(mobile)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StageAssetsResponse {
+    #[serde(default)]
+    native_lib_dir: Option<String>,
+}
+
 /// Adapter from a Tauri mobile plugin handle to the platform VPN contract.
 /// The handle is the only state: sessions live in the Kotlin `VpnService`.
 #[cfg(mobile)]
@@ -118,13 +130,15 @@ pub fn map_vpn_error(error: VpnError) -> crate::commands::CommandError {
 
 #[cfg(mobile)]
 impl VpnBackend for MglarouteVpnBackend {
-    fn stage_assets(&self, target_dir: &std::path::Path) -> Result<(), VpnError> {
+    fn stage_assets(&self, target_dir: &std::path::Path) -> Result<Option<PathBuf>, VpnError> {
         let target = target_dir.to_string_lossy().into_owned();
-        self.0
-            .run_mobile_plugin::<()>("stage_assets", StageAssetsPayload {
+        let response: StageAssetsResponse = self
+            .0
+            .run_mobile_plugin("stage_assets", StageAssetsPayload {
                 target_dir: &target,
             })
-            .map_err(|error| map_plugin_error(error, VpnError::StartFailed))
+            .map_err(|error| map_plugin_error(error, VpnError::StartFailed))?;
+        Ok(response.native_lib_dir.map(PathBuf::from))
     }
 
     fn prepare(&self) -> Result<bool, VpnError> {
@@ -263,17 +277,22 @@ mod tests {
             "fun stage_assets",
             "stageAssets(File(activity.filesDir, \"binaries\"))",
             "activity.assets.open(asset)",
-            "setExecutable(true, false)",
-            "binaries/xray-aarch64-linux-android",
-            "binaries/xray-x86_64-linux-android",
             "binaries/geoip.dat",
             "binaries/geosite.dat",
+            // xray is a jniLib now: exec from app storage is blocked (W^X), so
+            // the plugin returns the executable nativeLibraryDir instead.
+            "nativeLibraryDir",
+            "response.put(\"nativeLibDir\"",
         ] {
             assert!(
                 plugin.contains(required),
-                "Kotlin plugin must stage APK binaries/geo assets: missing {required}"
+                "Kotlin plugin must stage geo assets and return nativeLibDir: missing {required}"
             );
         }
+        assert!(
+            !plugin.contains("binaries/xray-aarch64-linux-android"),
+            "xray must not be staged as an APK asset any more"
+        );
         let load = plugin.find("override fun load").expect("plugin load");
         let prepare = plugin.find("fun prepare").expect("plugin prepare");
         let staged = plugin

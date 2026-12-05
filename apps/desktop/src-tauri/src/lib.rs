@@ -162,11 +162,14 @@ pub fn run() {
             // XRAY_LOCATION_ASSET must both use that real directory.
             #[cfg(mobile)]
             let asset_dir = Some(dir.join("binaries"));
-            // Android probes must write configs/PID sidecars into the app cache
-            // dir; the system temp dir is not app-writable there. Windows keeps
-            // its existing system-temp behaviour (None).
+            // Android probes must write configs/PID sidecars into app-private
+            // INTERNAL storage (`app_data_dir()`, i.e. /data/user/0/<pkg>/files).
+            // The Tauri `cache_dir()` on Android resolves to external emulated
+            // storage (`/storage/emulated/0/Android/data/<pkg>/cache`), where the
+            // spawned xray child cannot reliably open the config/stderr, so the
+            // core never binds its port. Windows keeps system-temp (None).
             #[cfg(mobile)]
-            let temp_dir = app.path().cache_dir().ok();
+            let temp_dir = Some(dir.clone());
             #[cfg(not(mobile))]
             let temp_dir = None;
             #[cfg(mobile)]

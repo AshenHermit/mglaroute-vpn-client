@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.BIND_VPN_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -9,6 +10,10 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- extractNativeLibs is enabled via build.gradle.kts
+         (packagingOptions.jniLibs.useLegacyPackaging = true) so jniLibs such as
+         libxray.so are extracted to the executable nativeLibraryDir; Android 10+
+         blocks execve from app storage (W^X). -->
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"

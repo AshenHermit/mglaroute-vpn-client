@@ -10,6 +10,15 @@ Date: 2026-11-28
 > on device, record the failure here and switch to approach B (go-tun2socks AAR)
 > as a new brainstorming/design cycle, not as an in-place patch to this plan.
 
+> Device correction (2026-12-05): the `autoOutboundsInterface` requirement below
+> was wrong for an unprivileged Android app. Xray's Android
+> `findOutboundInterface` calls `net.InterfaceByName()`, which uses netlink and
+> fails with `permission denied` without `NET_ADMIN`; including the setting made
+> every Connect fail before xray started. The generated TUN config now omits it.
+> Uplink loop protection comes solely from `Builder.addDisallowedApplication`
+> excluding this app from the VPN. Verified on a Pixel 9a (API 35): xray starts,
+> `tun-in -> proxy-out` carries traffic, and the UI shows Connected.
+
 ## Intent
 
 The client is a Windows-desktop MVP today. All portable logic (subscription
@@ -57,7 +66,8 @@ Android.
 - A "connected" state where Android routes exist but xray never receives TUN
   packets (fd handoff silently failed).
 - An uplink loop: Xray's own connection to the remote node goes back into the
-  same TUN and stalls. Must be prevented by `autoOutboundsInterface`.
+  same TUN and stalls. Prevented by `Builder.addDisallowedApplication`, not by
+  `autoOutboundsInterface` (see device correction above).
 - DNS leaks: system DNS queries escaping via the physical link instead of the
   tunnel.
 - Excluded apps binding directly to the TUN (`SO_BINDTODEVICE`) and learning the

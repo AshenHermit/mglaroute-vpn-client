@@ -92,7 +92,7 @@ git commit -m "feat(android): add mobile entry point and config overlay"
 
 Add tests to `config.rs`:
 - `android_config_has_exactly_one_tun_inbound`: config inbounds length 1, `protocol == "tun"`, `tag == "tun-in"`, no `listen`/`port`.
-- `android_config_sets_interface_name_and_mtu`: `inbounds[0].settings.autoOutboundsInterface == "wlan0"`, `name == "mglaroute-tun"`, `mtu == 1500`, no `gateway`, no `autoSystemRoutingTable`.
+- `android_config_does_not_bind_outbounds_to_physical_interface`: `inbounds[0].settings` has no `autoOutboundsInterface` (Android netlink permission denial), `name == "mglaroute-tun"`, `mtu == 1500`, no `gateway`, no `autoSystemRoutingTable`.
 - `android_unknown_owner_rule_is_first`: `routing.rules[0] == {"type":"field","process":["-1"],"outboundTag":"block"}`.
 - `android_dns_rule_precedes_user_rules`: after the first rule, find `inboundTag == ["tun-in"] && port == 53 && outboundTag == "dns-out"`; its index must be lower than any rule created from a supplied user rule.
 - `android_config_has_ip_literal_dns_upstreams`: `dns.tag == "dns-out"`, `dns.servers` contains the two supplied literals and no hostname; `outbounds` contains `{"tag":"dns-out","protocol":"dns","settings":{...}}`.

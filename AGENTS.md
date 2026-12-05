@@ -228,14 +228,19 @@ docs/superpowers/specs/   design docs
 
 ## Contracts
 
-- Android asset + probe paths: Tauri mobile `resources` are APK assets, not
-  filesystem paths. `tauri.android.conf.json` bundles the two ABI-named xray
-  binaries plus geo dat files; Kotlin `MglarouteVpnPlugin.load()` copies them
-  from `assets/` to its files dir and marks xray executable; Rust calls
-  `stage_assets` before each Android connect with the same app-data binaries
-  dir. `XrayLauncher` resolves xray and sets `XRAY_LOCATION_ASSET` from that same
-  injected app binaries dir — never `current_exe().parent()`. Probe config/PID
-  sidecars use the app cache dir injected at bootstrap; Windows keeps system
+- Android asset + probe paths: geo `*.dat` are APK assets; Kotlin
+  `MglarouteVpnPlugin.stageAssets()` copies them into `filesDir/binaries`.
+  xray itself is packaged as `<abi>/libxray.so` (jniLibs, extracted by the
+  loader into `nativeLibraryDir`) because Android 10+ W^X forbids `execve` from
+  app storage. `stage_assets` returns `nativeLibraryDir`; Rust injects it into
+  `XrayLauncher` and resolves `libxray.so` there (legacy staged ABI sidecar is
+  a fallback), while `XRAY_LOCATION_ASSET` still points at `filesDir/binaries`.
+  `dns_servers` must return a `JSArray`, not a Kotlin `List`: Tauri serializes a
+  raw `List` as a JSON string and Rust rejects it as `InterfaceUnavailable`.
+  The Android TUN config deliberately omits `autoOutboundsInterface`:
+  `net.InterfaceByName()` uses netlink and fails without `NET_ADMIN`; uplink
+  loop protection is `Builder.addDisallowedApplication`. Probe config/PID
+  sidecars use the app data dir injected at bootstrap; Windows keeps system
   temp. Kotlin stops any foreground VPN session on every post-establish or
   early `start` failure, and the service returns `START_NOT_STICKY` so a
   process death cannot resurrect a notification with no TUN fd.
