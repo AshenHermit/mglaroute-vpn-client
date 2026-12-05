@@ -127,7 +127,10 @@ jobs:
         with:
           java-version: "17"
           distribution: temurin
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
+        with:
+          # v3 defaults to the removed `tools` package and sdkmanager exits 1.
+          packages: "platform-tools"
       - uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:

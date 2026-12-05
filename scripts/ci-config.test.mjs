@@ -31,7 +31,8 @@ describe("Android CI compile gate", () => {
   });
 
   it("sets up the Android SDK and NDK with the LLVM bin on PATH", () => {
-    assert.match(workflow, /uses:\s*android-actions\/setup-android@v3/);
+    assert.match(workflow, /uses:\s*android-actions\/setup-android@v4/);
+    assert.match(workflow, /packages:\s*["']?platform-tools["']?/);
     assert.match(workflow, /uses:\s*nttld\/setup-ndk@v1/);
     assert.match(workflow, /ndk-version:/);
     assert.match(workflow, /toolchains\/llvm\/prebuilt\/linux-x86_64\/bin/);
