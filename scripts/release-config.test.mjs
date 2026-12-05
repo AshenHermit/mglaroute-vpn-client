@@ -126,4 +126,16 @@ describe("release config wiring", () => {
     contains(workflow, "windows-latest");
     assert.match(workflow, /--bundles nsis/);
   });
+
+  it("builds and publishes a signed universal android apk", () => {
+    assert.match(workflow, /^ {2}build-android:\s*$/m);
+    assert.match(workflow, /runs-on:\s*ubuntu-latest/);
+    assert.match(workflow, /java-version:\s*"17"/);
+    assert.match(workflow, /tauri android build --ci --apk --target aarch64 --target x86_64/);
+    contains(workflow, "ANDROID_KEYSTORE_PROPERTIES");
+    contains(workflow, "ANDROID_KEYSTORE_BASE64");
+    contains(workflow, "keystore.properties");
+    contains(workflow, "binaries:fetch:android");
+    contains(workflow, "dist/*.apk");
+  });
 });

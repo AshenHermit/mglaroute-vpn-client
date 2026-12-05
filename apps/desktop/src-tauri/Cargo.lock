@@ -2178,6 +2178,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mglaroute-anti-dpi"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "mglaroute-client"
 version = "0.2.5"
 dependencies = [
@@ -2186,6 +2195,7 @@ dependencies = [
  "futures",
  "libc",
  "log",
+ "mglaroute-anti-dpi",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
