@@ -49,7 +49,7 @@
 - Consumes: `OnlineServicesService.getEnabled(): Promise<OnlineService[]>` from `../online-services/online-services.service` (already exported by `OnlineServicesModule`).
 - Produces: `FeedServiceEntry = { id: string; name: string }`; `FeedService.listPublicServices(): Promise<FeedServiceEntry[]>`; `GET /api/feed/services` returning a raw JSON array (no envelope).
 
-- [ ] **Step 1: Write failing service tests**
+- [x] **Step 1: Write failing service tests**
 
 In `backend/src/feed/feed.service.spec.ts`, change `setup()` so its 4th constructor arg is a mock `onlineServicesService = { getEnabled: jest.fn().mockResolvedValue([]) }`, return it from `setup()`, and append:
 
@@ -72,7 +72,7 @@ describe('FeedService.listPublicServices', () => {
 });
 ```
 
-- [ ] **Step 2: Run failing service test**
+- [x] **Step 2: Run failing service test**
 
 Run (from server worktree root):
 
@@ -82,7 +82,7 @@ pnpm --filter mglaroute-vpn-server-backend exec jest --runInBand feed.service.sp
 
 Expected: FAIL because `listPublicServices` does not exist and `setup()` supplies no 4th arg.
 
-- [ ] **Step 3: Write failing controller test**
+- [x] **Step 3: Write failing controller test**
 
 Create `backend/src/feed/feed.controller.spec.ts`:
 
@@ -108,7 +108,7 @@ describe('FeedController.getServices', () => {
 });
 ```
 
-- [ ] **Step 4: Run failing controller test**
+- [x] **Step 4: Run failing controller test**
 
 ```powershell
 pnpm --filter mglaroute-vpn-server-backend exec jest --runInBand feed.controller.spec
@@ -116,7 +116,7 @@ pnpm --filter mglaroute-vpn-server-backend exec jest --runInBand feed.controller
 
 Expected: FAIL because `getServices` does not exist.
 
-- [ ] **Step 5: Implement the endpoint**
+- [x] **Step 5: Implement the endpoint**
 
 In `backend/src/feed/feed.service.ts`:
 - add `import { OnlineServicesService } from '../online-services/online-services.service';`;
@@ -147,7 +147,7 @@ In server-worktree `README.md`, add after the `/api/feed` row in the API table:
 
 Do not edit the server main worktree.
 
-- [ ] **Step 6: Run server feed tests**
+- [x] **Step 6: Run server feed tests**
 
 ```powershell
 pnpm --filter mglaroute-vpn-server-backend exec jest --runInBand feed.service.spec feed.controller.spec
@@ -155,7 +155,7 @@ pnpm --filter mglaroute-vpn-server-backend exec jest --runInBand feed.service.sp
 
 Expected: PASS, 2 new service tests + 1 controller test, all existing feed tests still pass.
 
-- [ ] **Step 7: Commit server worktree**
+- [x] **Step 7: Commit server worktree**
 
 ```powershell
 git -C "D:/Users/hermit/vpn/worktrees-server/feed-services-endpoint" add backend/src/feed/feed.service.ts backend/src/feed/feed.service.spec.ts backend/src/feed/feed.controller.ts backend/src/feed/feed.controller.spec.ts backend/src/feed/feed.module.ts README.md
@@ -172,7 +172,7 @@ git -C "D:/Users/hermit/vpn/worktrees-server/feed-services-endpoint" commit -m "
 - Consumes: Zod 4.6.7 from `zod`; `index.ts` already does `export * from "./schemas"`.
 - Produces: `FeedServiceSchema`, `FeedServiceListSchema`, `FeedService` (`z.infer<typeof FeedServiceSchema>`).
 
-- [ ] **Step 1: Write failing contract test**
+- [x] **Step 1: Write failing contract test**
 
 In `packages/contracts/src/schemas.test.ts`, add `FeedServiceListSchema` and `FeedServiceSchema` to the existing import from `./index`, then append inside `describe("contract schemas")`:
 
@@ -194,7 +194,7 @@ In `packages/contracts/src/schemas.test.ts`, add `FeedServiceListSchema` and `Fe
   });
 ```
 
-- [ ] **Step 2: Run failing contract test**
+- [x] **Step 2: Run failing contract test**
 
 ```powershell
 pnpm --filter @mglaroute/contracts exec vitest run src/schemas.test.ts
@@ -202,7 +202,7 @@ pnpm --filter @mglaroute/contracts exec vitest run src/schemas.test.ts
 
 Expected: FAIL on missing exports.
 
-- [ ] **Step 3: Add schemas**
+- [x] **Step 3: Add schemas**
 
 In `packages/contracts/src/schemas.ts`, after `SubscriptionSchema`/`Subscription`:
 
@@ -216,7 +216,7 @@ export type FeedService = z.infer<typeof FeedServiceSchema>;
 export const FeedServiceListSchema = z.array(FeedServiceSchema);
 ```
 
-- [ ] **Step 4: Run contract test**
+- [x] **Step 4: Run contract test**
 
 ```powershell
 pnpm --filter @mglaroute/contracts exec vitest run src/schemas.test.ts
@@ -224,7 +224,7 @@ pnpm --filter @mglaroute/contracts exec vitest run src/schemas.test.ts
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add packages/contracts/src/schemas.ts packages/contracts/src/schemas.test.ts
@@ -243,7 +243,7 @@ git commit -m "feat: add feed service contracts"
 - Consumes: `build_client()`, `fetch_subscription()` from `crate::subscription::fetch`; `CommandError` from `super`; `serde_json`, `reqwest`, `tokio` already in `Cargo.toml`.
 - Produces: `feed_services` Tauri command returning `Vec<FeedServicePayload>` (`{id,name}`); `FEED_SERVICES_URL` const; testable helper `fetch_feed_services(client: &reqwest::Client, url: &str) -> Result<Vec<FeedServicePayload>, CommandError>`; `apply_subscription_patch` in `subscription.rs`.
 
-- [ ] **Step 1: Write failing Rust tests**
+- [x] **Step 1: Write failing Rust tests**
 
 In `commands/subscription.rs`, append a `#[cfg(test)] mod tests` with:
 
@@ -347,7 +347,7 @@ mod tests {
 
 In `commands/mod.rs`, add `"feed_services"` between `"connection_disconnect"` and `"probe_cancel"` in the expected sorted vector in `command_names_registered`.
 
-- [ ] **Step 2: Run failing Rust tests**
+- [x] **Step 2: Run failing Rust tests**
 
 ```powershell
 $env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'; cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib feed::tests -- --test-threads=1
@@ -359,7 +359,7 @@ $env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'; cargo test --m
 
 Expected: FAIL — `commands/feed.rs` is not a module and `apply_subscription_patch` does not exist.
 
-- [ ] **Step 3: Implement `commands/feed.rs` above the test module**
+- [x] **Step 3: Implement `commands/feed.rs` above the test module**
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -397,7 +397,7 @@ pub async fn feed_services(
 }
 ```
 
-- [ ] **Step 4: Extract and use `apply_subscription_patch`**
+- [x] **Step 4: Extract and use `apply_subscription_patch`**
 
 In `commands/subscription.rs`, replace the inline `if let Some(...)` mutation block in `subscription_update` with a call to a new private function with this exact signature:
 
@@ -413,13 +413,13 @@ fn apply_subscription_patch(
 
 The function body applies only `Some` fields (same order/logic as today). In the command, after fetching `value`, call `let value = apply_subscription_patch(value, name, url, enabled, auto_refetch_minutes);` before `subscription_repo::update`. Validation and permit order stay unchanged.
 
-- [ ] **Step 5: Register the command**
+- [x] **Step 5: Register the command**
 
 In `commands/mod.rs`: add `pub mod feed;` next to the other `pub mod` lines and `pub use feed::feed_services;` next to the other `pub use` lines.
 
 In `lib.rs`: add `feed_services,` after `connection_disconnect,` inside `command_list!`.
 
-- [ ] **Step 6: Run Rust tests**
+- [x] **Step 6: Run Rust tests**
 
 ```powershell
 $env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'; cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- --test-threads=1
@@ -427,7 +427,7 @@ $env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'; cargo test --m
 
 Expected: PASS, including `feed::tests` (3 tests), `update_patch_preserves_omitted_fields`, and `command_names_registered`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add apps/desktop/src-tauri/src/commands/feed.rs apps/desktop/src-tauri/src/commands/mod.rs apps/desktop/src-tauri/src/commands/subscription.rs apps/desktop/src-tauri/src/lib.rs
@@ -444,7 +444,7 @@ git commit -m "feat: add public feed services Tauri command"
 - Consumes: `Subscription`, `FeedService`, `FeedServiceListSchema`, `SubscriptionSchema` from `@mglaroute/contracts`; `invoke` from `../../lib/invoke`; `Dialog` from `../../components/ui/dialog`; `Tabs`, `TabsList`, `TabsTrigger`, `TabsContents`, `TabsContent` from `../../components/ui/tabs`; `Input`, `Button`, `Switch` wrappers; `useAppStore` notice setter.
 - Produces: `SubscriptionDialogProps = { open: boolean; mode: "add" | "edit"; subscription: Subscription | null; onClose: () => void; onSaved: (saved: Subscription) => void }` and `SubscriptionDialog`. Task 5 renders it conditionally only when open so state resets per open.
 
-- [ ] **Step 1: Write failing dialog tests**
+- [x] **Step 1: Write failing dialog tests**
 
 Create `subscription-dialog.test.tsx` with the shared mock and fixtures:
 
@@ -594,7 +594,7 @@ Test 5 — edit requires a name:
 
 Import `waitFor` from `@testing-library/react` in the test file.
 
-- [ ] **Step 2: Run failing dialog test**
+- [x] **Step 2: Run failing dialog test**
 
 ```powershell
 pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/subscription-dialog.test.tsx
@@ -602,7 +602,7 @@ pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/
 
 Expected: FAIL — `SubscriptionDialog.tsx` does not exist.
 
-- [ ] **Step 3: Implement `SubscriptionDialog.tsx`**
+- [x] **Step 3: Implement `SubscriptionDialog.tsx`**
 
 Component contract:
 - `const [name, setName] = useState(subscription?.name ?? "")`;
@@ -649,7 +649,7 @@ Rendering:
 - Save button label `Add subscription` (add) or `Save changes` (edit). On click: trim `url`; if empty set notice `"Subscription URL is required"` and stop. If edit and `name.trim()` empty, set notice `"Name is required"` and stop. For add, args are `name.trim() ? { url: trimmed, name: name.trim() } : { url: trimmed }`; invoke `subscription_add`. For edit, invoke `subscription_update` with exactly `{ id: subscription!.id, name: name.trim(), url: trimmed }`. Catch any error → `setNotice(mode === "add" ? "Could not add subscription" : "Could not update subscription")`; do not call `onSaved`. Success → `onSaved(result)`.
 - Import `setNotice` via `useAppStore((store) => store.setNotice)`.
 
-- [ ] **Step 4: Run dialog test**
+- [x] **Step 4: Run dialog test**
 
 ```powershell
 pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/subscription-dialog.test.tsx
@@ -657,7 +657,7 @@ pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/
 
 Expected: PASS, 5 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add apps/desktop/src/features/subscription-list/SubscriptionDialog.tsx apps/desktop/src/features/subscription-list/subscription-dialog.test.tsx
@@ -674,7 +674,7 @@ git commit -m "feat: add subscription dialog with mglaroute feed builder"
 - Consumes: `SubscriptionDialog` props from Task 4; existing `subscription_list`, `subscription_refresh`, `subscription_remove`, `subscription_update` invoke shapes; `SubscriptionSchema`, `RefreshResultSchema`.
 - Produces: `SubscriptionList` with page header button `Add subscription`, one `Card` per subscription, and no inline add form.
 
-- [ ] **Step 1: Rewrite failing list tests**
+- [x] **Step 1: Rewrite failing list tests**
 
 Replace the inline-form assertions in `subscription-list.test.tsx` with modal/card assertions. Keep `errored`, the `vi.mock("../../lib/invoke", ...)`, `beforeEach`, and the error-code table unchanged. Add `waitFor` to the testing-library import if absent. Replace the first test and the container-query test with:
 
@@ -731,7 +731,7 @@ Replace the inline-form assertions in `subscription-list.test.tsx` with modal/ca
 
 In `subscription_enable_and_interval_wired`, delete the final inline-add block (lines that change `getByPlaceholderText(/example\.com\/subscription/i)` and click `Add subscription`); keep switch and interval assertions. Keep `maps refresh error ...` unchanged. Delete `uses container queries ...` entirely.
 
-- [ ] **Step 2: Run failing list test**
+- [x] **Step 2: Run failing list test**
 
 ```powershell
 pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/subscription-list.test.tsx
@@ -739,7 +739,7 @@ pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/
 
 Expected: FAIL — no dialog, no Edit button, still one card around the list.
 
-- [ ] **Step 3: Implement card layout + dialog wiring**
+- [x] **Step 3: Implement card layout + dialog wiring**
 
 In `SubscriptionList.tsx`:
 - remove `url` and `name` local state and the inline add form/`add()` function;
@@ -767,7 +767,7 @@ In `SubscriptionList.tsx`:
 
 Do not change any invoke args for enable/interval/refresh/remove.
 
-- [ ] **Step 4: Run list test**
+- [x] **Step 4: Run list test**
 
 ```powershell
 pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/subscription-list.test.tsx
@@ -775,7 +775,7 @@ pnpm --filter @mglaroute/desktop exec vitest run src/features/subscription-list/
 
 Expected: PASS, including badge, enable/interval, refresh-error table, add dialog, and card layout tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add apps/desktop/src/features/subscription-list/SubscriptionList.tsx apps/desktop/src/features/subscription-list/subscription-list.test.tsx
@@ -791,7 +791,7 @@ git commit -m "feat: render subscriptions as cards with modal add and edit"
 - Consumes: behavior delivered in Tasks 1–5.
 - Produces: accurate client status/verification notes; both worktrees green.
 
-- [ ] **Step 1: Update client AGENTS.md**
+- [x] **Step 1: Update client AGENTS.md**
 
 Add a short paragraph after the release/updater status entry:
 
@@ -806,7 +806,7 @@ render as separate cards. URL edits do not auto-refetch. Design (status
 Plan: `docs/superpowers/plans/2026-11-28-subscription-manager-feed.md`.
 ```
 
-- [ ] **Step 2: Run full client JS suite**
+- [x] **Step 2: Run full client JS suite**
 
 ```powershell
 $env:NX_DAEMON='false'; pnpm test
@@ -814,7 +814,7 @@ $env:NX_DAEMON='false'; pnpm test
 
 Expected: PASS (baseline was 162 tests; count grows by new dialog/contract tests). `Cannot switch to pnpm@9` and zod annotation warnings are pre-existing.
 
-- [ ] **Step 3: Run full Rust suite**
+- [x] **Step 3: Run full Rust suite**
 
 ```powershell
 $env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'; cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --test-threads=1
@@ -822,7 +822,7 @@ $env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'; cargo test --m
 
 Expected: PASS, including `feed_services` command-surface assertion.
 
-- [ ] **Step 4: Run full server backend suite**
+- [x] **Step 4: Run full server backend suite**
 
 ```powershell
 pnpm --filter mglaroute-vpn-server-backend exec jest --runInBand
@@ -830,7 +830,7 @@ pnpm --filter mglaroute-vpn-server-backend exec jest --runInBand
 
 Expected: PASS (baseline was 108 tests in 17 suites; grows by new feed tests).
 
-- [ ] **Step 5: Commit docs**
+- [x] **Step 5: Commit docs**
 
 ```powershell
 git add AGENTS.md

@@ -185,7 +185,7 @@ describe("SubscriptionDialog", () => {
 
   it("ignores repeated save clicks while a save is in flight", async () => {
     let resolveAdd: ((value: Subscription) => void) | null = null;
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command) => {
       if (command === "subscription_add") {
         return await new Promise<Subscription>((resolve) => {
           resolveAdd = resolve;
