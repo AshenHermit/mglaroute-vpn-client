@@ -8,3 +8,5 @@
 /app/mglaroute-release.jks
 *.jks
 *.keystore
+*.base64
+gen_jks.ps1

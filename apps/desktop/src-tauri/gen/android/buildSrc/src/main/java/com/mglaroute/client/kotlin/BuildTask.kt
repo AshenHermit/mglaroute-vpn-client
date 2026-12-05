@@ -34,14 +34,23 @@ abstract class BuildTask : DefaultTask() {
     fun assemble() {
         // Gradle's ExecOperations resolves the command through PATH; no
         // extension guessing or absolute machine-specific path is needed.
-        runTauriCli(nodeExecutable())
+        // Pass an explicit path to the CLI entrypoint: `node tauri ...` would
+        // resolve `tauri` relative to the working directory and break in CI
+        // where src-tauri/tauri is not present.
+        val projectDirPath = projectDir ?: throw GradleException("projectDir cannot be null")
+        val rootDir = File(projectDirPath, rootDirRel ?: throw GradleException("rootDirRel cannot be null"))
+        val cliScript = File(rootDir, "../node_modules/@tauri-apps/cli/tauri.js").canonicalFile
+        if (!cliScript.isFile) {
+            throw GradleException("Tauri CLI not found at ${cliScript.path}; run pnpm install")
+        }
+        runTauriCli(nodeExecutable(), cliScript.path)
     }
 
-    fun runTauriCli(executable: String) {
+    fun runTauriCli(executable: String, cliScript: String) {
         val rootDirRel = rootDirRel ?: throw GradleException("rootDirRel cannot be null")
         val target = target ?: throw GradleException("target cannot be null")
         val release = release ?: throw GradleException("release cannot be null")
-        val args = listOf("tauri", "android", "android-studio-script");
+        val args = listOf(cliScript, "android", "android-studio-script");
 
         execOperations.exec {
             workingDir(File(projectDir, rootDirRel))
