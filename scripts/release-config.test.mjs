@@ -132,10 +132,28 @@ describe("release config wiring", () => {
     assert.match(workflow, /runs-on:\s*ubuntu-latest/);
     assert.match(workflow, /java-version:\s*"17"/);
     assert.match(workflow, /tauri android build --ci --apk --target aarch64 --target x86_64/);
-    contains(workflow, "ANDROID_KEYSTORE_PROPERTIES");
+    contains(workflow, "ANDROID_KEY_ALIAS");
+    contains(workflow, "ANDROID_KEYSTORE_PASSWORD");
     contains(workflow, "ANDROID_KEYSTORE_BASE64");
     contains(workflow, "keystore.properties");
     contains(workflow, "binaries:fetch:android");
+    contains(workflow, "app/build/outputs/apk/universal/release/*.apk");
     contains(workflow, "dist/*.apk");
+    contains(workflow, "printf '%s' \"$ANDROID_KEYSTORE_BASE64\" | base64 --decode");
+    contains(workflow, "printf 'keyAlias=%s\\n' \"$ANDROID_KEY_ALIAS\"");
+    contains(workflow, "printf 'password=%s\\n' \"$ANDROID_KEYSTORE_PASSWORD\"");
+    contains(workflow, "-storepass \"$ANDROID_KEYSTORE_PASSWORD\"");
+    contains(workflow, "-keypass \"$ANDROID_KEYSTORE_PASSWORD\"");
+    contains(workflow, "-alias \"$ANDROID_KEY_ALIAS\"");
+    contains(workflow, "keytool -list -v");
+    assert.match(workflow, /-storetype PKCS12/);
+  });
+
+  it("runs the Android Gradle rust task against the CLI entrypoint", () => {
+    const buildTask = read(
+      "apps/desktop/src-tauri/gen/android/buildSrc/src/main/java/com/mglaroute/client/kotlin/BuildTask.kt",
+    );
+    contains(buildTask, "node_modules/@tauri-apps/cli/tauri.js");
+    assert.match(buildTask, /nodeExecutable\(\), cliScript\.path/);
   });
 });

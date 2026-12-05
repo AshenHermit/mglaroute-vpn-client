@@ -87,6 +87,7 @@ describe("generate-release-notes.sh", () => {
     assert.match(notes, /## Build Status/);
     assert.match(notes, /Windows: windows ok v1\.1\.0/);
     assert.match(notes, /Linux: \[MISSING\]/);
+    assert.match(notes, /Android: \[MISSING\]/);
   });
 
   it("renders test/ci/build commits under Chores & Internals", () => {

@@ -218,10 +218,34 @@ jobs:
           fi
 
       - name: Setup signing
+        env:
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           ANDROID_DIR="apps/desktop/src-tauri/gen/android"
-          echo "${{ secrets.ANDROID_KEYSTORE_PROPERTIES }}" > "$ANDROID_DIR/keystore.properties"
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$ANDROID_DIR/app/mglaroute-release.jks"
+          if [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Android signing secrets are missing: ANDROID_KEY_ALIAS, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEYSTORE_BASE64" >&2
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_DIR/app/mglaroute-release.jks"
+
+          # Rewrite the properties file with an absolute storeFile so the
+          # Gradle `file(...)` resolution cannot depend on the module cwd.
+          keystore_path=$(realpath "$ANDROID_DIR/app/mglaroute-release.jks")
+          {
+            printf 'storeFile=%s\n' "$keystore_path"
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'password=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+          } > "$ANDROID_DIR/keystore.properties"
+
+          keytool -list -v \
+            -keystore "$keystore_path" \
+            -storetype PKCS12 \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -keypass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null
 
       - name: Stage Android xray binaries
         run: pnpm binaries:fetch:android && pnpm binaries:verify:android
@@ -242,7 +266,7 @@ jobs:
         with:
           name: android-bundles
           path: |
-            apps/desktop/src-tauri/gen/android/app/build/outputs/apk/release/*.apk
+            apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
           if-no-files-found: error
 
       - name: Upload build status
