@@ -219,57 +219,33 @@ jobs:
 
       - name: Setup signing
         env:
-          ANDROID_KEYSTORE_PROPERTIES: ${{ secrets.ANDROID_KEYSTORE_PROPERTIES }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           ANDROID_DIR="apps/desktop/src-tauri/gen/android"
-          printf '%s\n' "$ANDROID_KEYSTORE_PROPERTIES" > "$ANDROID_DIR/keystore.properties"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_DIR/app/mglaroute-release.jks"
-
-          # Fail fast with a clear error if the injected keystore/password pair
-          # is invalid instead of waiting for the 6-minute APK assemble step.
-          # Build property keys at runtime so GitHub secret masking cannot
-          # rewrite literals in the logged script. Accept both the legacy
-          # single-password properties and the standard Android pair
-          # (storePassword/keyPassword). Values are read by line number with
-          # `sed`, so a masked log cannot break the parser.
-          alias_key="key""Alias"
-          pass_key="pass""word"
-          store_key="store""Password"
-          keypair_key="key""Password"
-          props_file="$ANDROID_DIR/keystore.properties"
-          read_prop() {
-            sed -n "s/^$1=//p" "$props_file" | head -n 1 | tr -d '\r'
-          }
-          alias=$(read_prop "$alias_key")
-          password=$(read_prop "$pass_key")
-          if [ -z "$password" ]; then
-            password=$(read_prop "$keypair_key")
-          fi
-          if [ -z "$password" ]; then
-            password=$(read_prop "$store_key")
-          fi
-          if [ -z "$alias" ] || [ -z "$password" ]; then
-            echo "ANDROID_KEYSTORE_PROPERTIES must define an alias and a password" >&2
+          if [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Android signing secrets are missing: ANDROID_KEY_ALIAS, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEYSTORE_BASE64" >&2
             exit 1
           fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_DIR/app/mglaroute-release.jks"
 
           # Rewrite the properties file with an absolute storeFile so the
           # Gradle `file(...)` resolution cannot depend on the module cwd.
           keystore_path=$(realpath "$ANDROID_DIR/app/mglaroute-release.jks")
           {
             printf 'storeFile=%s\n' "$keystore_path"
-            printf '%s=%s\n' "$alias_key" "$alias"
-            printf '%s=%s\n' "$pass_key" "$password"
-          } > "$props_file"
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'password=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+          } > "$ANDROID_DIR/keystore.properties"
 
           keytool -list -v \
             -keystore "$keystore_path" \
             -storetype PKCS12 \
-            -storepass "$password" \
-            -keypass "$password" \
-            -alias "$alias" >/dev/null
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -keypass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null
 
       - name: Stage Android xray binaries
         run: pnpm binaries:fetch:android && pnpm binaries:verify:android
