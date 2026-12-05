@@ -266,7 +266,7 @@ jobs:
         with:
           name: android-bundles
           path: |
-            apps/desktop/src-tauri/gen/android/app/build/outputs/apk/release/*.apk
+            apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
           if-no-files-found: error
 
       - name: Upload build status

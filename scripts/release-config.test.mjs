@@ -137,6 +137,7 @@ describe("release config wiring", () => {
     contains(workflow, "ANDROID_KEYSTORE_BASE64");
     contains(workflow, "keystore.properties");
     contains(workflow, "binaries:fetch:android");
+    contains(workflow, "app/build/outputs/apk/universal/release/*.apk");
     contains(workflow, "dist/*.apk");
     contains(workflow, "printf '%s' \"$ANDROID_KEYSTORE_BASE64\" | base64 --decode");
     contains(workflow, "printf 'keyAlias=%s\\n' \"$ANDROID_KEY_ALIAS\"");
