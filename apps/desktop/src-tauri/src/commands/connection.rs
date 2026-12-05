@@ -107,11 +107,16 @@ async fn connect_impl_android(
         .asset_dir
         .clone()
         .unwrap_or_else(|| state.inner.config_dir.join("binaries"));
-    state
+    let native_lib_dir = state
         .inner
         .vpn
         .stage_assets(&asset_dir)
         .map_err(map_vpn_error)?;
+    // Android 10+ forbids execve from app storage, so xray runs from the
+    // executable nativeLibraryDir where the build extracted `libxray.so`.
+    if let Some(dir) = native_lib_dir {
+        state.inner.launcher.set_binaries_dir(Some(dir));
+    }
 
     // 1. Permission first: the system dialog may still be pending.
     let granted = state.inner.vpn.prepare().map_err(map_vpn_error)?;
@@ -126,12 +131,9 @@ async fn connect_impl_android(
         return Err(CommandError::VpnInterfaceUnavailable);
     }
 
-    // 3. Physical interface name for `autoOutboundsInterface`.
-    let interface_name = state
-        .inner
-        .vpn
-        .physical_interface()
-        .map_err(map_vpn_error)?;
+    // 3. Physical interface name is part of the Android start request; the
+    //    generated xray config must NOT bind outbounds to it (see tun_inbound).
+    let interface_name = state.inner.vpn.physical_interface().map_err(map_vpn_error)?;
 
     // 4. Take over the slot before any OS state is created.
     let stopped = {

@@ -4,3 +4,7 @@
 /tauri.build.gradle.kts
 /proguard-tauri.pro
 /tauri.properties
+# Release signing material is never committed.
+/app/mglaroute-release.jks
+*.jks
+*.keystore

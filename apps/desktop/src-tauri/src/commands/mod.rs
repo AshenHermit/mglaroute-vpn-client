@@ -178,6 +178,10 @@ pub trait CoreLauncher: Send + Sync {
     ) -> std::result::Result<Box<dyn CoreHandle>, String> {
         self.launch(snapshot)
     }
+
+    /// Android: install the executable native lib dir once the Kotlin plugin has
+    /// extracted `libxray.so`. Desktop keeps the default no-op.
+    fn set_binaries_dir(&self, _dir: Option<PathBuf>) {}
 }
 
 /// Parent-side close for a TUN fd that never reached a launcher (for example,
@@ -215,15 +219,34 @@ impl CoreHandle for XrayCoreHandle {
 /// shared job owns every connection core started through this launcher.
 pub struct XrayLauncher {
     job: Arc<JobHandle>,
-    /// App-writable binaries dir. On Android this is the real app files/cache
-    /// dir populated from APK assets; desktop passes `None` and keeps the
-    /// existing `binary_path(None)` order.
-    binaries_dir: Option<PathBuf>,
+    /// Executable dir holding xray. On Android this is the app's
+    /// `nativeLibraryDir` (where `libxray.so` is extracted); desktop passes
+    /// `None` and keeps the existing `binary_path(None)` order. Held behind a
+    /// lock so the Android connect path can install the native lib dir once the
+    /// Kotlin plugin has staged/extracted it (bootstrap runs before the plugin).
+    binaries_dir: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl XrayLauncher {
     pub fn new(job: Arc<JobHandle>, binaries_dir: Option<PathBuf>) -> Self {
-        Self { job, binaries_dir }
+        Self {
+            job,
+            binaries_dir: std::sync::Mutex::new(binaries_dir),
+        }
+    }
+
+    /// Install/override the Android native lib dir (idempotent).
+    #[allow(dead_code)]
+    pub fn set_binaries_dir_inner(&self, dir: Option<PathBuf>) {
+        if let Ok(mut guard) = self.binaries_dir.lock() {
+            if dir.is_some() {
+                *guard = dir;
+            }
+        }
+    }
+
+    fn binaries_dir_snapshot(&self) -> Option<PathBuf> {
+        self.binaries_dir.lock().ok().and_then(|guard| guard.clone())
     }
 
     fn resolved_binary(&self) -> PathBuf {
@@ -231,11 +254,12 @@ impl XrayLauncher {
             .ok()
             .and_then(|path| path.parent().map(Path::to_path_buf));
         let env_path = std::env::var_os(crate::core::supervisor::BINARY_PATH_ENV);
+        let binaries_dir = self.binaries_dir_snapshot();
         binary_path_with_resource_dir(
             exe_dir.as_deref(),
             None,
             env_path.as_deref(),
-            self.binaries_dir.as_deref(),
+            binaries_dir.as_deref(),
         )
     }
 }
@@ -245,11 +269,12 @@ impl CoreLauncher for XrayLauncher {
         if !self.resolved_binary().exists() {
             return Err("core binary unavailable".to_string());
         }
+        let binaries_dir = self.binaries_dir_snapshot();
         crate::core::supervisor::spawn_with_dir(
             snapshot,
             Some(&self.job),
             None,
-            self.binaries_dir.as_deref(),
+            binaries_dir.as_deref(),
         )
         .map(|child| Box::new(XrayCoreHandle(child)) as Box<dyn CoreHandle>)
         .map_err(|_| "failed to start core".to_string())
@@ -264,14 +289,19 @@ impl CoreLauncher for XrayLauncher {
             crate::core::supervisor::close_tun_fd(tun_fd);
             return Err("core binary unavailable".to_string());
         }
+        let binaries_dir = self.binaries_dir_snapshot();
         crate::core::supervisor::spawn_with_dir(
             snapshot,
             Some(&self.job),
             Some(tun_fd),
-            self.binaries_dir.as_deref(),
+            binaries_dir.as_deref(),
         )
         .map(|child| Box::new(XrayCoreHandle(child)) as Box<dyn CoreHandle>)
         .map_err(|_| "failed to start core".to_string())
+    }
+
+    fn set_binaries_dir(&self, dir: Option<PathBuf>) {
+        self.set_binaries_dir_inner(dir);
     }
 }
 

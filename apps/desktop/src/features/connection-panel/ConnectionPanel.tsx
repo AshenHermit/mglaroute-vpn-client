@@ -48,7 +48,7 @@ function latencyLabel(profile: Profile | null): string {
     : "—";
 }
 
-export function ConnectionPanel() {
+export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
   const state = useConnectionStore((store) => store.state);
   const setState = useConnectionStore((store) => store.setState);
   const setNotice = useAppStore((store) => store.setNotice);
@@ -215,7 +215,9 @@ export function ConnectionPanel() {
             </p>
           )}
           <p className="mt-auto text-xs text-muted-foreground">
-            System proxy only. TUN and anti-DPI are unavailable in this build.
+            {mobile
+              ? "System-wide VPN (TUN). Anti-DPI is unavailable in this build."
+              : "System proxy only. TUN and anti-DPI are unavailable in this build."}
           </p>
         </div>
       </CardContent>

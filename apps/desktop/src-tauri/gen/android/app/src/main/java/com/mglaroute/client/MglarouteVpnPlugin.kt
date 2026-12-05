@@ -21,6 +21,7 @@ import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
@@ -89,8 +90,17 @@ class MglarouteVpnPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("invalid asset staging request", "asset_staging_failed")
             return
         }
-        if (stageAssets(File(args.targetDir))) invoke.resolve()
-        else invoke.reject("cannot stage bundled binaries", "asset_staging_failed")
+        if (!stageAssets(File(args.targetDir))) {
+            invoke.reject("cannot stage bundled binaries", "asset_staging_failed")
+            return
+        }
+        // Geo *.dat stay in filesDir/binaries (XRAY_LOCATION_ASSET). xray
+        // itself must run from the executable nativeLibraryDir: Android 10+
+        // blocks execve from app storage (W^X). The build packages the binary
+        // as jniLibs/<abi>/libxray.so, extracted here by the loader.
+        val response = JSObject()
+        response.put("nativeLibDir", activity.applicationInfo.nativeLibraryDir)
+        invoke.resolve(response)
     }
 
     /** Copy APK assets into a real app-writable dir; xray gets +x. */
@@ -108,9 +118,6 @@ class MglarouteVpnPlugin(private val activity: Activity) : Plugin(activity) {
                             output.write(buffer, 0, read)
                         }
                     }
-                }
-                if (asset.contains("xray-") && !destination.setExecutable(true, false)) {
-                    return false
                 }
             }
             true
@@ -219,7 +226,7 @@ class MglarouteVpnPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         val response = JSObject()
-        response.put("dnsServers", servers)
+        response.put("dnsServers", JSArray(servers))
         invoke.resolve(response)
     }
 
@@ -271,8 +278,6 @@ class MglarouteVpnPlugin(private val activity: Activity) : Plugin(activity) {
     private companion object {
         const val NOTIFICATION_REQUEST_CODE = 4102
         val STAGED_ASSETS = listOf(
-            "binaries/xray-aarch64-linux-android",
-            "binaries/xray-x86_64-linux-android",
             "binaries/geoip.dat",
             "binaries/geosite.dat",
         )

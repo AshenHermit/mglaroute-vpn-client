@@ -18,10 +18,22 @@ pub async fn measure_delay(proxy_url: &str, ping_url: &str, timeout: Duration) -
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let started = Instant::now();
-        if client.get(ping_url).send().await.is_ok() {
-            let elapsed_ms = started.elapsed().as_millis();
-            if elapsed_ms > 0 {
-                samples.push(elapsed_ms as u64);
+        match client.get(ping_url).send().await {
+            Ok(_) => {
+                let elapsed_ms = started.elapsed().as_millis();
+                if elapsed_ms > 0 {
+                    samples.push(elapsed_ms as u64);
+                }
+            }
+            Err(error) => {
+                let mut chain = error.to_string();
+                let mut src = std::error::Error::source(&error);
+                while let Some(cause) = src {
+                    chain.push_str(" | ");
+                    chain.push_str(&cause.to_string());
+                    src = cause.source();
+                }
+                crate::logging::debug_error("measure_delay_reqwest", &chain);
             }
         }
     }

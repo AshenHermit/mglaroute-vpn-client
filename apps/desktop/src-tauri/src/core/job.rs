@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::SystemTime;
 
+#[cfg(not(target_os = "android"))]
 use crate::core::supervisor::apply_hidden_console;
 
 /// Owns a Windows Job Object. Dropping the last handle terminates every

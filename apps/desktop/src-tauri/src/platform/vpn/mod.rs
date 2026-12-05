@@ -4,6 +4,8 @@
 
 pub mod mobile;
 
+use std::path::PathBuf;
+
 /// Parameters for one `VpnService` session, derived from the shared config
 /// snapshot. Addresses and routes are CIDR strings; DNS is a plain address;
 /// `disallowed_packages` are packages excluded from the VPN.
@@ -44,8 +46,8 @@ pub trait VpnBackend: Send + Sync {
     /// test doubles are no-ops; the Android plugin stages APK resources here
     /// before any xray launch. `target_dir` comes from the Rust app-data path,
     /// so the two sides cannot disagree about the filesystem location.
-    fn stage_assets(&self, _target_dir: &std::path::Path) -> Result<(), VpnError> {
-        Ok(())
+    fn stage_assets(&self, _target_dir: &std::path::Path) -> Result<Option<PathBuf>, VpnError> {
+        Ok(None)
     }
     /// Ask for the platform VPN permission. `Ok(false)` means the user declined
     /// or the platform cannot grant it; no session may be started then.
@@ -161,13 +163,13 @@ impl FakeVpnBackend {
 }
 
 impl VpnBackend for FakeVpnBackend {
-    fn stage_assets(&self, target_dir: &std::path::Path) -> Result<(), VpnError> {
+    fn stage_assets(&self, target_dir: &std::path::Path) -> Result<Option<PathBuf>, VpnError> {
         self.record("stage_assets");
         *self
             .staged_dir
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(target_dir.to_path_buf());
-        Ok(())
+        Ok(None)
     }
 
     fn prepare(&self) -> Result<bool, VpnError> {

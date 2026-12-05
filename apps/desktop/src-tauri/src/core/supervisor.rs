@@ -11,7 +11,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::core::job::JobHandle;
-#[cfg(target_os = "linux")]
 use crate::core::snapshot::ConfigSnapshot;
 
 pub const BINARY_PATH_ENV: &str = "XRAY_BINARY_PATH";
@@ -125,6 +124,13 @@ pub(crate) fn resolve_binary_in(
     android_arch: Option<&str>,
 ) -> PathBuf {
     if let (Some(arch), Some(dir)) = (android_arch, binaries_dir) {
+        // Preferred: xray packaged as a jniLib (`libxray.so`) and extracted to
+        // the executable nativeLibraryDir (Android 10+ W^X forbids exec from
+        // app storage). Fall back to the legacy staged ABI-named sidecar.
+        let jni_candidate = dir.join("libxray.so");
+        if jni_candidate.exists() {
+            return jni_candidate;
+        }
         let candidate = dir.join(android_binary_name(arch));
         if candidate.exists() {
             return candidate;
@@ -238,6 +244,29 @@ pub fn build_command_with_dir(
 
     command.arg("run").arg("-c").arg(&snapshot.config_path);
     command.stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(target_os = "android")]
+    {
+        let log_path = snapshot
+            .config_path
+            .parent()
+            .map(|p| p.join("xray-stderr.log"))
+            .unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp/xray-stderr.log"));
+        crate::logging::debug_error("xray_stderr_path", &log_path.display());
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            Ok(log) => match log.try_clone() {
+                Ok(dup) => {
+                    command.stdout(Stdio::from(log));
+                    command.stderr(Stdio::from(dup));
+                }
+                Err(e) => crate::logging::debug_error("xray_stderr_dup", &e),
+            },
+            Err(e) => crate::logging::debug_error("xray_stderr_open", &e),
+        }
+    }
     if let Some(fd) = tun_fd {
         CommandEnv::with_tun_fd(fd).apply(&mut command);
         // Android detaches the TUN fd in the VpnService and Rust inherits it.
