@@ -3,6 +3,7 @@ pub mod bypass;
 pub mod commands;
 pub mod core;
 pub mod lifecycle;
+pub mod logging;
 pub mod platform;
 pub mod probe;
 pub mod reconnect;
@@ -12,7 +13,9 @@ pub mod storage;
 pub mod subscription;
 pub mod update;
 
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
+#[cfg(desktop)]
+use std::time::SystemTime;
 
 use tauri::Manager;
 
@@ -33,6 +36,7 @@ macro_rules! command_list {
 }
 
 command_list!(
+    app_version,
     subscription_add,
     subscription_list,
     subscription_update,
@@ -47,10 +51,21 @@ command_list!(
     probe_run,
     probe_cancel,
     profile_list,
+    routing_profile_list,
+    routing_profile_create,
+    routing_profile_update,
+    routing_profile_activate,
+    routing_profile_remove,
+    routing_rule_list,
+    routing_rule_create,
+    routing_rule_update,
+    routing_rule_remove,
+    routing_rule_reorder,
     connection_status,
     connection_connect,
     connection_disconnect,
     feed_services,
+    platform_info,
     anti_dpi_status,
     anti_dpi_start,
     anti_dpi_stop,
@@ -63,41 +78,126 @@ fn startup_phase_line(started: Instant, phase: &'static str) -> String {
     format!("startup {phase} {}ms", started.elapsed().as_millis())
 }
 
+/// Capture the first phase before the plugin logger exists; emit it from setup
+/// so the line is not dropped by a logger that has not attached yet.
+fn pre_init_startup_trace(started: Instant, enabled: bool) -> Option<String> {
+    enabled.then(|| startup_phase_line(started, "runtime-ready"))
+}
+
 fn trace_startup_phase(started: Instant, phase: &'static str) {
     if std::env::var_os("MGLAROUTE_STARTUP_TRACE").is_some() {
-        eprintln!("{}", startup_phase_line(started, phase));
+        log::debug!("{}", startup_phase_line(started, phase));
     }
 }
 
+fn log_level() -> log::LevelFilter {
+    if std::env::var("MGLAROUTE_LOG").is_ok_and(|value| value == "debug")
+        || cfg!(debug_assertions)
+    {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = Instant::now();
+    #[cfg(desktop)]
     let cutoff = SystemTime::now();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("build tokio runtime");
     let handle = runtime.handle().clone();
-    trace_startup_phase(started, "runtime-ready");
+    let pre_init_trace = pre_init_startup_trace(
+        started,
+        std::env::var_os("MGLAROUTE_STARTUP_TRACE").is_some(),
+    );
 
-    tauri::Builder::default()
+    #[cfg(mobile)]
+    let vpn_plugin =
+        tauri::plugin::Builder::<tauri::Wry, ()>::new(platform::vpn::mobile::VPN_PLUGIN_NAME)
+        .setup(|app, api| {
+            #[cfg(target_os = "android")]
+            {
+                let plugin_handle = api.register_android_plugin(
+                    platform::vpn::mobile::VPN_PLUGIN_PACKAGE,
+                    platform::vpn::mobile::VPN_PLUGIN_CLASS,
+                )?;
+                app.manage(platform::vpn::mobile::MglarouteVpnBackend::new(
+                    plugin_handle,
+                ));
+            }
+            Ok(())
+        })
+        .build();
+
+    #[cfg(mobile)]
+    let builder = tauri::Builder::default().plugin(vpn_plugin);
+    #[cfg(not(mobile))]
+    let builder = tauri::Builder::default();
+
+    builder
+        .plugin(tauri_plugin_log::Builder::default().level(log_level()).build())
         .on_window_event(lifecycle::hide_on_close)
         .setup(move |app| {
+            if let Some(line) = pre_init_trace {
+                log::debug!("{line}");
+            }
             let dir = app
                 .path()
                 .app_data_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             // Startup restore happens before either scheduler loop is spawned.
             // No auto-connect: proxy state is restored, the operator connects.
-            let state = commands::bootstrap(&dir)?;
+            #[cfg(desktop)]
+            let asset_dir = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|path| path.join("binaries"));
+            // On mobile Tauri `resources` live in the APK as `asset://...`
+            // virtual paths, not a filesystem resource dir. The Kotlin plugin
+            // stages them into `filesDir/binaries` in load(); the launcher and
+            // XRAY_LOCATION_ASSET must both use that real directory.
+            #[cfg(mobile)]
+            let asset_dir = Some(dir.join("binaries"));
+            // Android probes must write configs/PID sidecars into app-private
+            // INTERNAL storage (`app_data_dir()`, i.e. /data/user/0/<pkg>/files).
+            // The Tauri `cache_dir()` on Android resolves to external emulated
+            // storage (`/storage/emulated/0/Android/data/<pkg>/cache`), where the
+            // spawned xray child cannot reliably open the config/stderr, so the
+            // core never binds its port. Windows keeps system-temp (None).
+            #[cfg(mobile)]
+            let temp_dir = Some(dir.clone());
+            #[cfg(not(mobile))]
+            let temp_dir = None;
+            #[cfg(mobile)]
+            let vpn: Box<dyn platform::vpn::VpnBackend> = {
+                let managed = app
+                    .try_state::<platform::vpn::mobile::MglarouteVpnBackend>()
+                    .expect("VPN plugin backend must be managed before app setup");
+                Box::new(managed.inner().clone())
+            };
+            #[cfg(not(mobile))]
+            let vpn: Box<dyn platform::vpn::VpnBackend> = Box::new(platform::vpn::NoopVpnBackend);
+            let state = commands::bootstrap(&dir, asset_dir, temp_dir, vpn)?;
             trace_startup_phase(started, "bootstrap");
             app.manage(state.clone());
 
-            // Stale sidecars predate this launch; anything written after the
-            // cutoff belongs to a probe started by the now-responsive UI.
-            let temp_dir = std::env::temp_dir();
-            handle.spawn_blocking(move || {
-                let _ = crate::core::job::reap_orphans(&temp_dir, Some(cutoff));
-            });
+            #[cfg(desktop)]
+            {
+                // Stale sidecars predate this launch; anything written after the
+                // cutoff belongs to a probe started by the now-responsive UI.
+                let temp_dir = std::env::temp_dir();
+                handle.spawn_blocking(move || {
+                    if let Err(error) = crate::core::job::reap_orphans(&temp_dir, Some(cutoff)) {
+                        // No path or PID: either can identify a user's config.
+                        logging::warn_code("reap_orphans", logging::io_code(&error));
+                    }
+                });
+            }
 
             state::install_tauri_sink(app.handle().clone());
             handle.spawn(commands::refetch_loop(state.clone()));
@@ -110,7 +210,10 @@ pub fn run() {
                 app.handle().plugin(tauri_plugin_shell::init())?;
             }
             trace_startup_phase(started, "plugins");
-            lifecycle::setup_tray(app)?;
+            #[cfg(desktop)]
+            {
+                lifecycle::setup_tray(app)?;
+            }
             trace_startup_phase(started, "tray");
             trace_startup_phase(started, "setup-done");
             Ok(())
@@ -122,7 +225,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::startup_phase_line;
+    use super::{pre_init_startup_trace, startup_phase_line};
 
     #[test]
     fn startup_phase_line_contains_only_fixed_label_and_elapsed_ms() {
@@ -130,6 +233,78 @@ mod tests {
         assert!(line.starts_with("startup bootstrap "), "{line}");
         assert!(line.ends_with("ms"), "{line}");
         assert!(!line.contains('/'), "{line}");
+    }
+
+    #[test]
+    fn android_config_overlay_removes_desktop_only_bundles() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tauri.android.conf.json"
+        );
+        let text = std::fs::read_to_string(path)
+            .expect("src-tauri/tauri.android.conf.json must exist");
+        let value: serde_json::Value =
+            serde_json::from_str(&text).expect("valid Android overlay JSON");
+        // RFC 7396 merge patch: null means "delete this member" once the
+        // overlay is applied to tauri.conf.json.
+        assert!(
+            value
+                .get("plugins")
+                .and_then(|plugins| plugins.get("updater"))
+                .is_none_or(serde_json::Value::is_null),
+            "Android overlay must remove plugins.updater"
+        );
+        assert_eq!(
+            value
+                .get("bundle")
+                .and_then(|bundle| bundle.get("resources"))
+                .and_then(|resources| resources.as_array()),
+            Some(
+                &vec![
+                    serde_json::Value::String("binaries/xray-aarch64-linux-android".into()),
+                    serde_json::Value::String("binaries/xray-x86_64-linux-android".into()),
+                    serde_json::Value::String("binaries/geoip.dat".into()),
+                    serde_json::Value::String("binaries/geosite.dat".into()),
+                ]
+            ),
+            "Android bundle resources must contain only the two xray sidecars and geo dat files"
+        );
+        assert_eq!(
+            value
+                .get("bundle")
+                .and_then(|bundle| bundle.get("createUpdaterArtifacts"))
+                .and_then(|flag| flag.as_bool()),
+            Some(false),
+            "Android must not create updater artifacts"
+        );
+        assert_eq!(
+            value
+                .get("bundle")
+                .and_then(|bundle| bundle.get("android"))
+                .and_then(|android| android.get("minSdkVersion"))
+                .and_then(|sdk| sdk.as_u64()),
+            Some(26),
+            "Android minSdkVersion must be 26"
+        );
+        assert_eq!(
+            value
+                .get("bundle")
+                .and_then(|bundle| bundle.get("android"))
+                .and_then(|android| android.get("versionCode"))
+                .and_then(|code| code.as_u64()),
+            Some(2003),
+            "Android versionCode must be 2003"
+        );
+    }
+
+    #[test]
+    fn pre_init_startup_trace_is_buffered() {
+        let started = std::time::Instant::now();
+        let buffered = pre_init_startup_trace(started, true)
+            .expect("enabled trace must be buffered before the logger attaches");
+        assert!(buffered.starts_with("startup runtime-ready "), "{buffered}");
+        assert!(buffered.ends_with("ms"), "{buffered}");
+        assert!(pre_init_startup_trace(started, false).is_none());
     }
 
     #[test]

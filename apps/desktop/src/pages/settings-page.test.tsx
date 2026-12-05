@@ -23,6 +23,9 @@ vi.mock("../features/service-profile-editor/ServiceProfileEditor", () => ({
 vi.mock("../features/settings-form/SettingsForm", () => ({
   SettingsForm: () => <div data-testid="settings-marker" />,
 }));
+vi.mock("../features/routing-editor/RoutingEditor", () => ({
+  RoutingEditor: () => <div data-testid="routing-marker" />,
+}));
 
 import { invoke } from "../lib/invoke";
 import { useAppStore } from "../stores/app.store";
@@ -31,9 +34,19 @@ import { AppShell } from "../app-shell/AppShell";
 const mockedInvoke = vi.mocked(invoke);
 
 const settingsTabsVisible = () =>
-  ["Subscriptions", "Service profiles", "Settings", "Updates"].every((name) =>
+  ["Subscriptions", "Service profiles", "Routing", "Settings", "Updates"].every((name) =>
     Boolean(screen.queryByRole("tab", { name })),
   );
+
+const desktopTabsVisible = () =>
+  ["Subscriptions", "Service profiles", "Routing", "Settings"].every((name) =>
+    Boolean(screen.queryByRole("tab", { name })),
+  );
+
+const openSettings = () => {
+  render(<AppShell />);
+  fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+};
 
 describe("Settings page navigation", () => {
   afterEach(cleanup);
@@ -41,6 +54,7 @@ describe("Settings page navigation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockedInvoke.mockImplementation(async (command) => {
+      if (command === "platform_info") return { mobile: false } as never;
       if (command === "subscription_list") return [] as never;
       if (command === "profile_list") return [] as never;
       if (command === "anti_dpi_status") return { status: "unsupported" } as never;
@@ -64,6 +78,17 @@ describe("Settings page navigation", () => {
     expect(screen.getByTestId("bottom-nav")).toBeTruthy();
   });
 
+  it("shows a five-column Routing tab and renders its editor", () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+
+    expect(screen.getByRole("tablist").className).toContain("grid-cols-5");
+    expect(screen.getByRole("tablist").className).not.toContain("grid-cols-4");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Routing" }));
+    expect(screen.getByTestId("routing-marker")).toBeTruthy();
+  });
+
   it("opens the same settings page from the bottom-nav More tab", () => {
     render(<AppShell />);
 
@@ -85,5 +110,40 @@ describe("Settings page navigation", () => {
 
     expect(screen.getByTestId("servers-marker")).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Subscriptions" })).toBeNull();
+  });
+
+  it("keeps the Updates tab and UpdatePanel on desktop", async () => {
+    openSettings();
+
+    expect(await screen.findByRole("tab", { name: "Updates" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Updates" }));
+    expect(screen.getByTestId("update-panel")).toBeTruthy();
+    expect(
+      mockedInvoke.mock.calls.filter(([command]) => command === "platform_info"),
+    ).toHaveLength(1);
+    expect(
+      mockedInvoke.mock.calls.filter(([command]) => command === "anti_dpi_status"),
+    ).toHaveLength(1);
+  });
+
+  it("hides the Updates tab and UpdatePanel on mobile", async () => {
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "platform_info") return { mobile: true } as never;
+      if (command === "subscription_list") return [] as never;
+      if (command === "profile_list") return [] as never;
+      if (command === "anti_dpi_status") return { status: "unsupported" } as never;
+      return undefined as never;
+    });
+
+    openSettings();
+
+    expect(desktopTabsVisible()).toBe(true);
+    expect(await screen.findByTestId("anti-dpi-status")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Updates" })).toBeNull();
+    expect(screen.queryByTestId("update-panel")).toBeNull();
+    expect(screen.queryByRole("button", { name: /anti-dpi/i })).toBeNull();
+    expect(
+      mockedInvoke.mock.calls.filter(([command]) => command === "platform_info"),
+    ).toHaveLength(1);
   });
 });

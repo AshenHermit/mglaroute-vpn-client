@@ -164,11 +164,12 @@ pub(crate) async fn refresh_impl(
     id: &str,
 ) -> Result<RefreshResultPayload, CommandError> {
     let outcome = refresh_body(state, id).await;
-    if outcome.is_err() {
+    if let Err(error) = &outcome {
+        let code = crate::logging::error_code(error);
         let conn = state.inner.conn.lock().await;
         if let Some(mut sub) = subscription_repo::get(&conn, id)? {
             sub.status = "error".to_string();
-            sub.last_error = Some("refresh failed".to_string());
+            sub.last_error = Some(code.to_string());
             subscription_repo::update(&conn, &sub)?;
         }
     }
@@ -197,7 +198,10 @@ pub async fn subscription_add(
 
     // Import immediately; a network failure is captured in the row rather than
     // failing the add, so the UI can display the subscription's error status.
-    let _ = refresh_impl(&state, &value.id).await;
+    if let Err(error) = refresh_impl(&state, &value.id).await {
+        crate::logging::debug_error("subscription_add_refresh", &error);
+        crate::logging::warn_code("subscription_add_refresh", crate::logging::error_code(&error));
+    }
 
     let conn = state.inner.conn.lock().await;
     let stored = subscription_repo::get(&conn, &value.id)?.ok_or(CommandError::NotFound)?;
@@ -240,33 +244,81 @@ pub async fn subscription_update(
     Ok(value.into())
 }
 
-#[tauri::command]
-pub async fn subscription_remove(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<(), CommandError> {
-    let _permit = state.permit()?;
-    let conn = state.inner.conn.lock().await;
-    if subscription_repo::get(&conn, &id)?.is_none() {
-        return Err(CommandError::NotFound);
-    }
-    subscription_repo::remove(&conn, &id)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn subscription_refresh(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<RefreshResultPayload, CommandError> {
-    let _permit = state.permit()?;
-    refresh_impl(&state, &id).await
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use rusqlite::Connection;
 
+    use super::apply_subscription_patch;
+    use super::refresh_impl;
+    use crate::commands::{AppState, CoreHandle, CoreLauncher};
+    use crate::core::snapshot::ConfigSnapshot;
+    use crate::platform::proxy::{InMemoryProxy, PreviousProxy};
+    use crate::storage::migrate;
+    use crate::storage::models::Subscription;
+    use crate::storage::repos::subscription_repo;
+
+    struct NoopHandle;
+
+    impl CoreHandle for NoopHandle {
+        fn stop(&mut self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> std::result::Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    struct NoopLauncher;
+
+    impl CoreLauncher for NoopLauncher {
+        fn launch(
+            &self,
+            _snapshot: &ConfigSnapshot,
+        ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+            Ok(Box::new(NoopHandle))
+        }
+    }
+
+    fn test_state() -> AppState {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        migrate(&conn).expect("migrate");
+        AppState::new(
+            conn,
+            std::path::PathBuf::new(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(NoopLauncher),
+        )
+    }
+
+    #[tokio::test]
+    async fn refresh_impl_stores_error_code_without_url() {
+        let state = test_state();
+        let value = Subscription {
+            id: "sub-test".to_string(),
+            name: "test".to_string(),
+            url: "https://user:token@127.0.0.1:1/sub".to_string(),
+            ..Default::default()
+        };
+        {
+            let conn = state.inner.conn.lock().await;
+            subscription_repo::insert(&conn, &value).expect("insert");
+        }
+
+        let result = refresh_impl(&state, &value.id).await;
+        assert!(result.is_err(), "fetch must fail");
+
+        let conn = state.inner.conn.lock().await;
+        let stored = subscription_repo::get(&conn, &value.id)
+            .expect("get")
+            .expect("row exists");
+        assert_eq!(stored.status, "error");
+        let last_error = stored.last_error.expect("last_error set");
+        assert_eq!(last_error, "fetch");
+        assert!(!last_error.contains("https"));
+        assert!(!last_error.contains("token"));
+        assert!(!last_error.contains("refresh failed"));
+    }
     #[test]
     fn update_patch_preserves_omitted_fields() {
         let base = Subscription {
@@ -289,4 +341,27 @@ mod tests {
         assert!(patched.enabled);
         assert_eq!(patched.auto_refetch_minutes, 60);
     }
+}
+
+#[tauri::command]
+pub async fn subscription_remove(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), CommandError> {
+    let _permit = state.permit()?;
+    let conn = state.inner.conn.lock().await;
+    if subscription_repo::get(&conn, &id)?.is_none() {
+        return Err(CommandError::NotFound);
+    }
+    subscription_repo::remove(&conn, &id)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn subscription_refresh(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<RefreshResultPayload, CommandError> {
+    let _permit = state.permit()?;
+    refresh_impl(&state, &id).await
 }

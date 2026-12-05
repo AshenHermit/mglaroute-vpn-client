@@ -13,16 +13,18 @@ export function UpdatePanel() {
   const update = useAppStore((store) => store.update);
   const updateInstalling = useAppStore((store) => store.updateInstalling);
   const updateProgress = useAppStore((store) => store.updateProgress);
+  const clientVersion = useAppStore((store) => store.clientVersion);
   const setUpdateInstalling = useAppStore((store) => store.setUpdateInstalling);
   const setNotice = useAppStore((store) => store.setNotice);
 
   if (!update) {
     return (
-      <Card>
+      <Card data-testid="update-panel">
         <CardHeader>
           <CardTitle>Updates</CardTitle>
         </CardHeader>
         <CardContent>
+          <p className="text-sm text-muted-foreground">Current version {clientVersion ?? "—"}</p>
           <p className="text-sm text-muted-foreground">No update available</p>
         </CardContent>
       </Card>
@@ -62,11 +64,12 @@ export function UpdatePanel() {
     void perform(() => invoke("update_open_releases", z.null(), { url: update.releaseUrl }));
 
   return (
-    <Card>
+    <Card data-testid="update-panel">
       <CardHeader>
         <CardTitle>Updates</CardTitle>
       </CardHeader>
       <CardContent>
+        <p className="text-sm text-muted-foreground">Current version {clientVersion ?? "—"}</p>
         <p className="text-sm font-medium">Version {update.version}</p>
         {update.notes && <p className="mt-1 text-sm text-muted-foreground">{update.notes}</p>}
         {updateProgress && (

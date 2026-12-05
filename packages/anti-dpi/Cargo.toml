@@ -1,0 +1,20 @@
+[package]
+name = "mglaroute-anti-dpi"
+version = "0.1.0"
+description = "Userspace DPI-bypass SOCKS5 layer: fragments the TLS ClientHello so stateful DPI (TSPU) cannot read the SNI."
+edition = "2021"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "time", "sync", "macros"] }
+thiserror = "2"
+tracing = { version = "0.1", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "time", "sync", "macros"] }
+
+[[example]]
+name = "socks"
+path = "examples/socks.rs"

@@ -80,8 +80,12 @@ pub(crate) async fn update_install(
         // never mask the original install failure.
         crate::lifecycle::abort_shutdown();
         if let Some(id) = active_profile_id {
-            let _ = crate::commands::connection::connect_impl(&state, Some(id)).await;
+            if let Err(error) = crate::commands::connection::connect_impl(&state, Some(id)).await {
+                crate::logging::debug_error("update_reconnect", &error);
+                crate::logging::warn_code("update_reconnect", crate::logging::error_code(&error));
+            }
         }
+        crate::logging::warn_code("update_install", "update");
         return Err(CommandError::Update);
     }
 

@@ -1,4 +1,4 @@
-# End-to-end checklist (manual, Windows desktop)
+# End-to-end checklist (manual: Windows desktop + Android)
 
 MVP behaviour is verified in code by unit tests with fakes. The checks below are
 the manual, real-machine pass: real bundled xray, real subscription, real Windows
@@ -9,7 +9,9 @@ registry. Run them in this order on Windows desktop.
 - Build machine with a real xray binary: `pnpm binaries:fetch` (or a dev run with
   `XRAY_BINARY_PATH` pointing at a real binary). This checkout has **no** binary —
   `pnpm binaries:verify` fails here with `ENOENT ... xray.exe.sha256`. Do not run
-  these checks against this checkout.
+  these checks against this checkout. Routing checks (step 18) also need the
+  bundled `geoip.dat` and `geosite.dat` assets staged next to xray under
+  `binaries/`; a missing asset fails the build, it is not silently skipped.
 - Working subscription URL that returns text with `vmess://`, `vless://`, `ss://`
   or `trojan://` links (`GET /api/feed?format=subscription` also works).
 - Two test URLs that return 2xx through the proxy and at least one that does not.
@@ -19,9 +21,10 @@ registry. Run them in this order on Windows desktop.
   a signed NSIS setup, `.sig` and `latest.json`, and `plugins.updater.pubkey`
   matching the signing key. The release-page fallback needs only the releases URL.
 
-Legend: **binary** = needs the real bundled xray binary; **Windows** = needs a real
-Windows registry run; **network** = needs live subscription/test URLs; **update** =
-needs a published signed release with a newer version. All steps are manual.
+Legend: **binary** = needs the real bundled xray binary (including geo assets);
+**Windows** = needs a real Windows registry run; **network** = needs live
+subscription/test URLs; **update** = needs a published signed release with a newer
+version. All steps are manual.
 
 ## Steps
 
@@ -98,7 +101,8 @@ needs a published signed release with a newer version. All steps are manual.
    Expected: active profile stays on the faster server while the cooldown has
    not elapsed; after the cooldown the best eligible server is selected. A
    current server that stops passing all active service profiles is replaced
-   regardless of cooldown; with no passing server the connection is dropped.
+   regardless of cooldown when a passing candidate exists; with no passing
+   server the connection stays up.
    The auto-test tick runs every 60 s.
 
 10. **Fresh import → Connect works without a test.** (binary, Windows, network)
@@ -181,8 +185,133 @@ needs a published signed release with a newer version. All steps are manual.
     runs and proxy/core state is unchanged; a failed install leaves the button
     clickable again.
 
+18. **Routing rules apply on a fresh connect, with bundled geo assets.** (binary, Windows, network)
+    Open **Settings → Routing**. Add a profile, click **Activate** on it, and add
+    rules: one `direct` rule with a `geosite:private` domain and `geoip:private` IP,
+    one `block` rule with `reg.ru` and `10.0.0.0/8`. Toggle a rule off and back on,
+    use **Move up** / **Move down**, then connect (step 4) and, while connected,
+    reconnect via a fresh config.
+    Expected: rules appear in profile order, remark/outbound/domain/IP preview match
+    the editor, and the active profile's enabled rules reach xray on connect and
+    reconnect only — a running core is never rewritten in place. A `direct` rule
+    bypasses the proxy and a `block` rule drops traffic. `geosite:` / `geoip:`
+    entries resolve from the bundled `geoip.dat` and `geosite.dat` (no silent
+    fallback when assets are missing). Rule edits are local to SQLite and survive
+    a restart; no drag-and-drop, import/export, port/protocol/network/process
+    fields, or DNS rules are present.
+19. **Remove the connected server from the feed → no drop, then probe
+    switch.** (binary, Windows, network)
+    Connect to a server (step 4), remove that server's link from the
+    subscription source, then **Refresh** on **Subscriptions**.
+    Expected: the card stays `Connected`, the working xray core keeps running,
+    the registry proxy is unchanged, and the card shows
+    `Connected server (not in list)` with that server's id — never
+    `No active server`, even though the row is gone from **Servers**.
+    With **Auto reconnect** off, click **Run test**: no switch while another
+    server passes. Turn **Auto reconnect** on, make all test URLs fail so no
+    server passes, and run **Run test**: the connection still stays up (no
+    `Disconnect` state, no proxy restore). Restore a passing URL, run **Run
+    test** again: the first `probe-server(done)` for a passing, eligible server
+    switches the connection immediately to the best eligible server without a
+    `Disconnected` state or proxy teardown. A present current server or a
+    failing sample does not trigger that switch. Separately confirm `v<version>`
+    beside the rail title and `Current version <version>` in **Settings →
+    Updates**; a failed version lookup shows no error notice.
+
+20. **Log file and sanitized failures.** (binary, Windows)
+    Start the app and add a subscription whose URL fails (for example
+    `https://user:token@127.0.0.1:1/sub`). Expected: a file appears at
+    `%APPDATA%\com.mglaroute.client\logs\mglaroutine-client.log` (rotation
+    `KeepOne`, about 40 KB cap, plugin defaults). The import reports only the
+    stable code in the UI. The file contains a `warn` line with
+    `op=subscription_add_refresh code=fetch` and no URL, user or token. No
+    stderr window is opened by the GUI process. With `MGLAROUTE_LOG=debug` the
+    log also contains a `debug` line for the typed error text, still without
+    the URL/token. Trigger a renderer crash (temporarily throw in an event
+    handler or remove a rendered component's required prop): expected an
+    `error` level log line with a sanitized summary (no URL/query/credential
+    assignment/absolute path) and at most three stack frames; a command failure line carries its
+    stable `code=<...>`. The app shows the fallback error card instead of a
+    blank window. Rotation size is plugin default, nothing custom to assert.
+
+## Android (manual, real device — operator only)
+
+Android builds are **not** produced in CI. These steps need a real API 34+
+device, the Android SDK/NDK and a signing keystore. The signed AAB is built
+independently of `installer:build` (which only produces the Windows NSIS setup).
+`check-android` in CI only runs `cargo check` for the four Android targets — no
+binaries are downloaded and no APK/AAB is built there.
+
+Prerequisites:
+
+- Android SDK + NDK (r26d or compatible) installed via
+  `android-actions/setup-android` / `nttld/setup-ndk` locally, or Android Studio
+  SDK Manager; NDK LLVM bin on `PATH` for Android `cargo check`.
+- A signing keystore and `keystore.properties` under
+  `apps/desktop/src-tauri/gen/android/` (gitignored).
+- A real subscription URL, and a way to check exit IP and DNS leaks from both a
+  browser and another installed app.
+
+A1. **Stage Android binaries.** (build machine, network)
+    Run `pnpm binaries:fetch:android` then `pnpm binaries:verify:android`.
+    Expected: official `Xray-android-arm64-v8a.zip` and
+    `Xray-android-amd64.zip` assets are sha256-verified and staged as the two
+    published Android sidecars (`xray-aarch64-linux-android`,
+    `xray-x86_64-linux-android`); geoip.dat/geosite.dat come from the verified
+    arm64 zip. The other two Rust targets (`armv7-linux-androideabi`,
+    `i686-linux-android`) are compile-only in CI — no release zip exists for
+    them. A missing `geoip.dat` / `geosite.dat` fails the build.
+
+A2. **Build a signed AAB.** (build machine, signing)
+    Run `pnpm --filter @mglaroute/desktop exec tauri android build --aab --target aarch64 --target x86_64`
+    with signing configured. This is independent of `installer:build`: do not
+    run the Windows installer script to produce the Android artifact.
+    Expected: a signed AAB containing the xray Android sidecars and geo assets,
+    no Windows anti-DPI binaries and no updater plugin.
+
+A3. **Install and grant VPN consent.** (device)
+    Install the signed AAB (e.g. via `adb install` of a generated APK, or sideload),
+    launch the app, import a subscription and tap Connect.
+    Expected: first connect shows the Android VPN consent dialog; after grant,
+    the persistent VPN/notification icon appears and stays until disconnect.
+
+A4. **Browser + another app exit IP.** (device, network)
+    With the tunnel connected, check the exit IP in a browser and in a second,
+    unrelated app.
+    Expected: both report the selected proxy exit IP, not the device's physical
+    IP. The uplink does not loop back into the tunnel.
+
+A5. **DNS leak check.** (device, network)
+    Run a DNS-leak test page while connected.
+    Expected: DNS resolves through the tunnel; no query escapes via the physical
+    link (Android Private DNS behaviour is documented if it interferes).
+
+A6. **Excluded app cannot bind the TUN.** (device)
+    Attempt to bind a socket to the TUN interface from an excluded app.
+    Expected: blocked by the first Xray rule (`process: ["-1"] → block`); the app
+    cannot learn the proxy exit IP by bypassing the tunnel.
+
+A7. **Disconnect clears the session.** (device)
+    Tap Disconnect.
+    Expected: VPN icon and foreground notification disappear, no xray process
+    remains and no stale TUN route/session is left behind.
+
+A8. **Kill xray clears the session.** (device, shell)
+    While connected, kill the xray process from a shell.
+    Expected: UI shows disconnected and the VPN session is gone — no dead
+    tunnel left in the status bar.
+
+A9. **Probe while connected does not disturb the tunnel.** (device, network)
+    While connected, re-import/probe servers (Run test).
+    Expected: the live VPN session, TUN routes and working xray core are
+    unchanged; probe cores stay on loopback `mixed` and never touch the TUN.
+
+These Android steps are the operator acceptance gate for the design at
+`docs/superpowers/specs/2026-11-28-android-vpnservice-tun-design.md`; its status
+stays `proposed` until a real-device pass confirms all of them.
+
 ## Not covered by this checklist
 
-TUN, functional anti-DPI, Clash YAML / sing-box / v2ray JSON full-config import,
-`format=json` feed import, RAS-entry proxy parity, and Linux/Android/iOS are out
-of MVP scope. See `README.md` for the full limitation list.
+TUN on Windows, functional anti-DPI, Clash YAML / sing-box / v2ray JSON
+full-config import, `format=json` feed import, RAS-entry proxy parity, Linux and
+iOS are out of MVP scope. See `README.md` for the full limitation list.
