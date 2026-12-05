@@ -230,21 +230,28 @@ jobs:
           # Fail fast with a clear error if the injected keystore/password pair
           # is invalid instead of waiting for the 6-minute APK assemble step.
           # Build property keys at runtime so GitHub secret masking cannot
-          # rewrite literals in the logged script. `|| true` keeps the fail-fast
-          # message below useful if a key is absent.
+          # rewrite literals in the logged script. Accept both the legacy
+          # single-password properties and the standard Android pair
+          # (storePassword/keyPassword). Values are read by line number with
+          # `sed`, so a masked log cannot break the parser.
           alias_key="key""Alias"
           pass_key="pass""word"
+          store_key="store""Password"
+          keypair_key="key""Password"
           props_file="$ANDROID_DIR/keystore.properties"
-          printf 'ANDROID_KEYSTORE_PROPERTIES bytes=%s lines=%s\n' \
-            "$(wc -c < "$props_file" | tr -d ' ')" \
-            "$(wc -l < "$props_file" | tr -d ' ')"
-          printf 'ANDROID_KEYSTORE_PROPERTIES has %s=%s has %s=%s\n' \
-            "$alias_key" "$(grep -c "^${alias_key}=" "$props_file" || true)" \
-            "$pass_key" "$(grep -c "^${pass_key}=" "$props_file" || true)"
-          alias=$(grep -m1 "^${alias_key}=" "$props_file" | cut -d= -f2- | tr -d '\r' || true)
-          password=$(grep -m1 "^${pass_key}=" "$props_file" | cut -d= -f2- | tr -d '\r' || true)
+          read_prop() {
+            sed -n "s/^$1=//p" "$props_file" | head -n 1 | tr -d '\r'
+          }
+          alias=$(read_prop "$alias_key")
+          password=$(read_prop "$pass_key")
+          if [ -z "$password" ]; then
+            password=$(read_prop "$keypair_key")
+          fi
+          if [ -z "$password" ]; then
+            password=$(read_prop "$store_key")
+          fi
           if [ -z "$alias" ] || [ -z "$password" ]; then
-            echo "ANDROID_KEYSTORE_PROPERTIES must define keyAlias and password" >&2
+            echo "ANDROID_KEYSTORE_PROPERTIES must define an alias and a password" >&2
             exit 1
           fi
 
