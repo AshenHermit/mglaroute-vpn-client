@@ -1,4 +1,5 @@
-$filePath = Join-Path -Path $PSScriptRoot -ChildPath "mglaroute-release.jks"
-$fileBytes = [System.IO.File]::ReadAllBytes($filePath)
-$base64 = [Convert]::ToBase64String($fileBytes)
-echo $base64
+$inputFile = Join-Path $PSScriptRoot "bleedroute-release.jks"
+$outputFile = Join-Path $PSScriptRoot "bleedroute-release.base64"
+
+[Convert]::ToBase64String([IO.File]::ReadAllBytes($inputFile)) |
+    Set-Content -Path $outputFile -NoNewline
