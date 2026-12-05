@@ -191,10 +191,11 @@ fi
 echo "## Build Status" >> "$out"
 echo "" >> "$out"
 
-for platform in windows linux; do
+for platform in windows linux android; do
   case "$platform" in
     windows) label=Windows ;;
     linux) label=Linux ;;
+    android) label=Android ;;
   esac
   status_file="build-status-$platform.txt"
   if [ -f "$status_file" ]; then
