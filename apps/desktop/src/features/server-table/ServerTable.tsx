@@ -32,7 +32,7 @@ function isFailed(profile: Profile): boolean {
 }
 
 const iconButtonClass =
-  "inline-flex min-h-11 min-w-11 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+  "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
 
 /** Pure presentation: eligibility and reconnect decisions stay in Rust. */
 export function ServerTable({
@@ -58,15 +58,15 @@ export function ServerTable({
   });
 
   return (
-    <div className="w-full min-w-0 overflow-x-auto">
-      <Table className="table-fixed min-w-[560px]">
+    <div className="w-full min-w-0 overflow-x-auto [&_td]:px-2 [&_th]:px-2 sm:[&_td]:px-3 sm:[&_th]:px-3">
+      <Table aria-label="Servers" className="table-fixed">
         <colgroup>
-          <col className="w-10" />
-          <col className="w-[40%]" />
-          <col className="w-[90px]" />
-          <col className="w-[120px]" />
-          <col className="w-[70px]" />
-          <col className="w-[80px]" />
+          <col className="w-12" />
+          <col className="w-auto" />
+          <col className="hidden w-[90px] sm:table-column" />
+          <col className="hidden w-[120px] sm:table-column" />
+          <col className="w-[64px] sm:w-[70px]" />
+          <col className="hidden w-[60px] sm:table-column sm:w-[80px]" />
         </colgroup>
         <TableHead>
           <TableRow>
@@ -83,12 +83,12 @@ export function ServerTable({
             <TableHeaderCell className="whitespace-nowrap">
               Delay
             </TableHeaderCell>
-            <TableHeaderCell className="whitespace-nowrap">
+            <TableHeaderCell className="hidden whitespace-nowrap sm:table-cell">
               State
             </TableHeaderCell>
           </TableRow>
         </TableHead>
-        <TableBody className="overflow-y-auto overscroll-contain h-full">
+        <TableBody>
           {sorted.length === 0 ? (
             <TableRow>
               <TableCell colSpan={6} className="text-muted-foreground">
@@ -128,7 +128,7 @@ export function ServerTable({
                     failed ? "opacity-60 text-muted-foreground" : ""
                   }`}
                 >
-                  <TableCell>
+                  <TableCell className="px-0 text-center">
                     <button
                       type="button"
                       data-testid="server-power"
@@ -137,7 +137,7 @@ export function ServerTable({
                       aria-label={label}
                       onClick={() => onSelect?.(profile.id)}
                       className={cn(
-                        "inline-flex min-h-11 min-w-11 touch-manipulation items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                        "inline-flex h-11 w-11 touch-manipulation items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                         buttonClass,
                       )}
                     >
@@ -156,7 +156,7 @@ export function ServerTable({
                           aria-label={`${isFavorite ? "Remove" : "Add"} favorite: ${name}`}
                           aria-pressed={isFavorite}
                           onClick={() => onToggleFavorite?.(profile.id)}
-                          className={iconButtonClass}
+                          className={cn(iconButtonClass, "hidden sm:inline-flex")}
                         >
                           <Star
                             aria-hidden="true"
@@ -191,10 +191,10 @@ export function ServerTable({
                   >
                     {profile.address ?? "—"}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-nowrap">
                     {isTesting ? "…" : failed ? "—" : `${profile.latencyMs} ms`}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden whitespace-nowrap sm:table-cell">
                     {isTesting ? "Testing..." : failed ? "failed" : "ok"}
                   </TableCell>
                 </TableRow>

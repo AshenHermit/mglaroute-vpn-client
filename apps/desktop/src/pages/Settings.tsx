@@ -47,10 +47,10 @@ export default function Settings({ mobile }: { mobile: boolean }) {
         >
           <TabsHighlight className="rounded-md bg-muted">
             {visibleTabs.map(({ value, label }) => (
-              <TabsHighlightItem key={value} value={value} className="min-h-11">
+              <TabsHighlightItem key={value} value={value} className="min-h-11 min-w-0">
                 <TabsTrigger
                   value={value}
-                  className="min-h-11 w-full rounded-md px-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground"
+                  className="min-h-11 w-full min-w-0 break-words rounded-md px-1 py-1 text-center text-xs leading-tight font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground"
                 >
                   {label}
                 </TabsTrigger>

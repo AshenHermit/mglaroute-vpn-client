@@ -113,8 +113,8 @@ export default function Servers() {
   };
 
   return (
-    <Card className="h-full grid grid-rows-[auto_auto]">
-      <CardHeader>
+    <Card className="grid h-full min-w-0 grid-rows-[auto_auto]">
+      <CardHeader className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>Servers</CardTitle>
           <div className="flex items-center gap-3">
@@ -165,7 +165,7 @@ export default function Servers() {
           </p>
         )}
       </CardHeader>
-      <CardContent>
+      <CardContent className="min-w-0">
         <ServerTable
           profiles={visibleProfiles}
           testingIds={probeTestingIds}
