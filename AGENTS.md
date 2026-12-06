@@ -42,13 +42,21 @@ binaries, then `tauri build --bundles nsis`), tag-triggered
 Open release page actions. Design (status `accepted`):
 `docs/superpowers/specs/2026-11-26-release-updater-design.md`.
 
+Subscriptions panel refactor implemented: add/edit happen in one modal with
+`URL` and `Mglaroute` tabs; the latter builds a `format=subscription` feed link
+for `https://api.mglaroute.ashen-hermit.space/api/feed` using enabled services
+from the public `GET /api/feed/services` endpoint (Rust `feed_services`, no
+WebView fetch). Editing a matching feed URL prefills the form. Subscriptions
+render as separate cards. URL edits do not auto-refetch. Design (status
+`accepted`): `docs/superpowers/specs/2026-11-28-subscription-manager-feed-design.md`.
+Plan: `docs/superpowers/plans/2026-11-28-subscription-manager-feed.md`.
+
 Android VpnService TUN pass implemented but **not accepted**: real system VPN
 via Android `VpnService` + Xray native `tun` inbound, Kotlin/Rust VPN plugin,
 Android xray sidecars, gated desktop-only UI. CI compile gate `check-android`
 runs `cargo check` for all four Android targets. Design (status `proposed` —
 becomes `accepted` only after the operator device checklist passes on a real
-API 34+ device):
-`docs/superpowers/specs/2026-11-28-android-vpnservice-tun-design.md`.
+API 34+ device): `docs/superpowers/specs/2026-11-28-android-vpnservice-tun-design.md`.
 Manual device pass: `docs/e2e-checklist.md` → "Android (manual, real device)".
 
 ## Stack (fixed by operator)

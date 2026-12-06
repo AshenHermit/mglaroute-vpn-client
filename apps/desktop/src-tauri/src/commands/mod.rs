@@ -32,6 +32,7 @@ use crate::storage::models::Settings;
 use crate::storage::repos::{settings_repo, subscription_repo};
 
 pub mod connection;
+pub mod feed;
 pub mod probe;
 pub mod routing;
 pub mod service_profile;
@@ -41,6 +42,7 @@ pub mod update;
 pub mod version;
 
 pub use connection::{connection_connect, connection_disconnect, connection_status};
+pub use feed::feed_services;
 pub use probe::{best_eligible_profile, probe_cancel, probe_run, profile_list};
 pub use routing::{
     routing_profile_activate, routing_profile_create, routing_profile_list,
@@ -1294,6 +1296,7 @@ mod tests {
                 "connection_connect",
                 "connection_disconnect",
                 "connection_status",
+                "feed_services",
                 "platform_info",
                 "probe_cancel",
                 "probe_run",

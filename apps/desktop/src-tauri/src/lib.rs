@@ -64,6 +64,7 @@ command_list!(
     connection_status,
     connection_connect,
     connection_disconnect,
+    feed_services,
     platform_info,
     anti_dpi_status,
     anti_dpi_start,
