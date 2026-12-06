@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
+import { Select } from "../../components/ui/field";
 import { Input } from "../../components/ui/input";
 import {
   Tabs,
@@ -192,15 +193,12 @@ export function SubscriptionDialog({
     }
   };
 
-  const selectClass =
-    "w-full min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground";
-
   return (
     <Dialog
       open={open}
       onClose={onClose}
       title={mode === "add" ? "Add subscription" : "Edit subscription"}
-      contentClassName="inset-0 m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-6 text-foreground"
+      contentClassName="inset-0 m-auto max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-4 text-foreground sm:w-[calc(100%-2rem)] sm:p-6"
     >
       <div className="space-y-4">
         <div className="space-y-1">
@@ -239,9 +237,8 @@ export function SubscriptionDialog({
                   <label htmlFor="feed-protocol" className="block text-xs text-muted-foreground">
                     Protocol
                   </label>
-                  <select
+                  <Select
                     id="feed-protocol"
-                    className={selectClass}
                     value={form.protocol}
                     onChange={(event) => setForm({ ...form, protocol: event.target.value })}
                   >
@@ -250,45 +247,42 @@ export function SubscriptionDialog({
                     <option value="vmess">VMess</option>
                     <option value="ss">SS</option>
                     <option value="trojan">Trojan</option>
-                  </select>
+                  </Select>
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="feed-reachable" className="block text-xs text-muted-foreground">
                     Reachable
                   </label>
-                  <select
+                  <Select
                     id="feed-reachable"
-                    className={selectClass}
                     value={form.reachable}
                     onChange={(event) => setForm({ ...form, reachable: event.target.value })}
                   >
                     <option value="">All</option>
                     <option value="true">Yes</option>
                     <option value="false">No</option>
-                  </select>
+                  </Select>
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="feed-anycast" className="block text-xs text-muted-foreground">
                     Anycast
                   </label>
-                  <select
+                  <Select
                     id="feed-anycast"
-                    className={selectClass}
                     value={form.anycast}
                     onChange={(event) => setForm({ ...form, anycast: event.target.value })}
                   >
                     <option value="">All</option>
                     <option value="true">Yes</option>
                     <option value="false">No</option>
-                  </select>
+                  </Select>
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="feed-sort" className="block text-xs text-muted-foreground">
                     Sort
                   </label>
-                  <select
+                  <Select
                     id="feed-sort"
-                    className={selectClass}
                     value={form.sort}
                     onChange={(event) => setForm({ ...form, sort: event.target.value })}
                   >
@@ -297,7 +291,7 @@ export function SubscriptionDialog({
                         {sort}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
 

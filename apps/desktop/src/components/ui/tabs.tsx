@@ -41,7 +41,7 @@ export function TabsTrigger({ className, ...props }: TabsTriggerProps) {
     <TabsTriggerPrimitive
       data-slot="tabs-trigger"
       className={cn(
-        "inline-flex min-h-11 items-center justify-center rounded-md px-3 text-xs font-medium text-muted-foreground",
+        "inline-flex min-h-11 min-w-0 items-center justify-center rounded-md px-3 text-xs font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         className,
       )}
       {...props}

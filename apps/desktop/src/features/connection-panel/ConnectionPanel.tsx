@@ -34,8 +34,8 @@ function Fact({
 }) {
   return (
     <div className="flex items-start justify-between gap-3">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd data-testid={testId} className="break-words text-right text-foreground">
+      <dt className="min-w-0 shrink-0 text-muted-foreground">{label}</dt>
+      <dd data-testid={testId} className="min-w-0 break-words text-right text-foreground">
         {value}
       </dd>
     </div>
@@ -158,12 +158,13 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
             <button
               type="button"
               aria-label={powerName}
+              aria-pressed={connected}
               onClick={() => void (connected || connecting ? disconnect() : connect())}
               disabled={busy}
               className={cn(
-                "flex size-28 min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+                "flex size-28 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
                 connected &&
-                  "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary shadow-[0_0_0_8px_oklch(0.72_0.17_150_/_0.12)]",
+                  "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary ring-offset-2 ring-offset-background shadow-[0_0_0_8px_color-mix(in_oklch,var(--primary)_12%,transparent)]",
               )}
             >
               <Power className="size-10" aria-hidden="true" />
