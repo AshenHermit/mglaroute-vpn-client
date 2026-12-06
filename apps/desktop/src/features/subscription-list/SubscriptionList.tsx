@@ -105,6 +105,13 @@ export function SubscriptionList() {
   };
 
   const commitInterval = async (subscription: Subscription, value: string) => {
+    if (value.trim() === "") {
+      setIntervals((previous) => ({
+        ...previous,
+        [subscription.id]: String(subscription.autoRefetchMinutes),
+      }));
+      return;
+    }
     const parsed = Number.parseInt(value, 10);
     const minutes = Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
     if (minutes === subscription.autoRefetchMinutes) {
@@ -184,6 +191,7 @@ export function SubscriptionList() {
                   id={`subscription-interval-${subscription.id}`}
                   aria-label={`Refetch interval for ${subscription.name} (minutes)`}
                   type="number"
+                  placeholder="e.g. 15 minutes"
                   min={0}
                   className="w-20 shrink-0"
                   value={intervals[subscription.id] ?? String(subscription.autoRefetchMinutes)}
