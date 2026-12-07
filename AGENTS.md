@@ -330,6 +330,14 @@ docs/superpowers/specs/   design docs
 - Stop test is immediate: `probe_cancel` sets the watch flag; the cycle drains without polling queued probes so no new temporary core is started after the click. Frontend sets `probeStopping` before `invoke`, locks the button and shows `Stopping…`; the backend `probe-finished` remains authoritative.
 - A temporary probe core that fails at the infrastructure boundary (spawn/config/port timeout) is retried up to `PROBE_CORE_RETRIES` times in `probe_with_retry` before a profile becomes `failed_sample`. Network-level results (delay/service checks) are never retried. Cancellation stops retry attempts and prevents further spawns. No live proxy/connection state is used for probe results.
 - Frontend row patching from `probe-server` requires a result for every enabled service profile; missing results no longer mark a server reachable.
+- Reconnect decision loop runs every 1 s and reads persisted probe results only;
+  it starts no new probe cores. Cooldown = 1 s means one decision per second.
+  `reconnect_instant_on_failed_test` (default off, UI switch `Reconnect instantly
+  on failed test`, patch key `reconnectInstantOnFailedTest`) switches immediately
+  on a failed result for the connected server to the best passing candidate,
+  ignoring cooldown. It never disconnects; with no passing candidate the current
+  connection stays up.
+
 - Auto-reconnect never disconnects on its own: `ReconnectDecision` has only
   `None` and `Switch { profile_id }`. With no passing candidate it returns
   `None`, so the live proxy stays up. Deliberate teardown stays limited to

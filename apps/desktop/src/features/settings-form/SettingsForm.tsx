@@ -11,7 +11,8 @@ type BooleanField =
   | "autoRefetchEnabled"
   | "autoTestEnabled"
   | "autoReconnectEnabled"
-  | "systemProxyEnabled";
+  | "systemProxyEnabled"
+  | "reconnectInstantOnFailedTest";
 
 // `refetchIntervalMinutes` stays in the settings contract/storage but is not
 // surfaced here: refetch cadence is per subscription (`autoRefetchMinutes`).
@@ -129,6 +130,11 @@ export function SettingsForm() {
             checked={form.autoReconnectEnabled}
             label="Auto reconnect enabled"
             onCheckedChange={toggle("autoReconnectEnabled")}
+          />
+          <Switch
+            checked={form.reconnectInstantOnFailedTest}
+            label="Reconnect instantly on failed test"
+            onCheckedChange={toggle("reconnectInstantOnFailedTest")}
           />
           <Switch
             checked={form.systemProxyEnabled}
