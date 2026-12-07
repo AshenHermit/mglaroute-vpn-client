@@ -329,10 +329,10 @@ pub(crate) async fn reconnect_on_failed_test(
     apply_probe_switch_plan(state, plan).await
 }
 
-/// Adapts a probe cycle to trigger the vanished-server switch on every usable
-/// per-server event (not only at `probe-finished`), while keeping the exact
-/// Tauri event payloads. The switch runs detached from the probe so it can
-/// take the connection permit without delaying the cycle.
+/// Adapts a probe cycle to trigger both absent-server and failed-test switches
+/// on every usable per-server event (not only at `probe-finished`), while
+/// keeping the exact Tauri event payloads. The switch runs detached from the
+/// probe so it can take the connection permit without delaying the cycle.
 pub struct ReconnectProgress {
     state: AppState,
     settings: Settings,
@@ -788,11 +788,10 @@ mod tests {
             .expect("seed failed current");
         profile_repo::set_result(&conn, "fast", None, false, Utc::now())
             .expect("seed failed fast");
-        std::mem::forget(dir);
         let stopped = Arc::new(AtomicBool::new(false));
         let state = AppState::new(
             conn,
-            std::env::temp_dir(),
+            dir.path().to_path_buf(),
             Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
             Box::new(FakeLauncher {
                 stopped: stopped.clone(),
@@ -821,10 +820,9 @@ mod tests {
             .expect("seed failed current");
         profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
             .expect("seed passing fast");
-        std::mem::forget(dir);
         let state = AppState::new(
             conn,
-            std::env::temp_dir(),
+            dir.path().to_path_buf(),
             Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
             Box::new(FakeLauncher {
                 stopped: Arc::new(AtomicBool::new(false)),
