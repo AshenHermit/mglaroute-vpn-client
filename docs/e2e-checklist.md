@@ -105,6 +105,23 @@ version. All steps are manual.
    server the connection stays up.
    The auto-test tick runs every 60 s.
 
+Instant failover checks (Settings → **Reconnect instantly on failed test**,
+default off):
+1. Set **Reconnect cooldown (seconds)** to `1`, save, keep **Auto test enabled**
+   and **Auto reconnect enabled** on, and let several test cycles run.
+   Expected: switching happens at most once per second; the 1 s reconnect
+   decision loop reads persisted probe results only and starts no new probe
+   cores. Tests still run only on the normal auto-test cadence.
+2. Turn **Reconnect instantly on failed test** on and save. With at least two
+   passing servers, make the currently connected server fail a test (all
+   enabled service URLs fail). Expected: the app switches immediately to the
+   best passing candidate, without waiting for cooldown; system proxy stays
+   up and no disconnection occurs.
+3. Keep the flag on (or turn it off) with the current server failing and no
+   passing candidate. Expected: the current connection stays up; no
+   disconnect, no switch. With the flag off a failed sample only contributes
+   to the normal post-cycle reconnect decision under cooldown.
+
 10. **Fresh import → Connect works without a test.** (binary, Windows, network)
     Import a subscription (step 2), run **no** test, then on **Dashboard** click
     **Connect** — first with a server row selected, then again with no selection.

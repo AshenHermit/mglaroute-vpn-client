@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import "../../test-setup";
+
 vi.mock("../../lib/invoke", () => ({ invoke: vi.fn() }));
 
 import { invoke } from "../../lib/invoke";
@@ -21,6 +23,7 @@ const settings = {
   localProxyPort: 10808,
   proxyExclusions: "localhost",
   systemProxyEnabled: true,
+  reconnectInstantOnFailedTest: false,
 };
 
 describe("SettingsForm", () => {
@@ -73,6 +76,25 @@ describe("SettingsForm", () => {
     })) as HTMLInputElement;
     expect(input.min).toBe("1");
     expect(input.max).toBe("20");
+  });
+
+  it("persists instant failover toggle through settings_update", async () => {
+    render(<SettingsForm />);
+
+    const toggle = await screen.findByRole("switch", {
+      name: /reconnect instantly on failed test/i,
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.anything(),
+        { reconnectInstantOnFailedTest: true },
+      ),
+    );
   });
 
   it("offers retry instead of hanging on settings load failure", async () => {
