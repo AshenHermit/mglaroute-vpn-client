@@ -1,6 +1,7 @@
 import { ConnectionStateSchema, type Profile } from "@mglaroute/contracts";
-import { Power } from "lucide-react";
+import { Power, ChevronDown } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { commandErrorCode, invoke } from "../../lib/invoke";
 import { cn } from "../../lib/utils";
@@ -141,9 +142,11 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
   const connectedAbsentServer = connected && activeProfile === null && activeId !== null;
   const activeState = connected ? "connected" : activeProfile ? "active" : "none";
 
+  const [expanded, setExpanded] = useState(false);
+
   return (
     <Card className="flex h-auto flex-col gap-4 lg:h-full">
-      <CardHeader>
+      <CardHeader className="sm:hidden lg:flex">
         <CardTitle>Connection</CardTitle>
         <span
           data-testid="connection-status"
@@ -152,8 +155,51 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
           {labels[state.status]}
         </span>
       </CardHeader>
-      <CardContent>
-        <div className="flex flex-col gap-5">
+      <CardContent className="flex flex-col gap-3">
+        <div
+          data-testid="connection-compact"
+          className="hidden min-w-0 items-center gap-1.5 sm:flex lg:hidden"
+        >
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+            {connectedAbsentServer
+              ? "Connected server (not in list)"
+              : (activeProfile?.remarks ?? activeProfile?.address ?? "No active server")}
+          </span>
+          <span
+            aria-hidden="true"
+            className="hidden shrink-0 text-xs font-medium text-muted-foreground @min-[420px]:inline"
+          >
+            {labels[state.status]}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {latencyLabel(activeProfile)}
+          </span>
+          <Button
+            aria-label={`Compact: ${powerName}`}
+            aria-pressed={connected}
+            onClick={() => void (connected || connecting ? disconnect() : connect())}
+            disabled={busy}
+            className={cn("px-3", connected && "ring-2 ring-primary ring-offset-2 ring-offset-background")}
+          >
+            <Power aria-hidden="true" className="size-4" />
+          </Button>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? "Hide details" : "Details"}
+            onClick={() => setExpanded((value) => !value)}
+            className="inline-flex min-h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className={cn("size-4 transition-transform", expanded && "rotate-180")}
+            />
+          </button>
+        </div>
+        <div
+          data-testid="connection-details"
+          className={cn(expanded ? "block" : "hidden lg:block")}
+        >
           <div className="flex flex-col items-center gap-3">
             <button
               type="button"
