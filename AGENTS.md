@@ -55,12 +55,12 @@ Responsive layout pass implemented on `refactor/fix-ui`: center-panel
 breakpoints are container queries on the `@container` center zone — server rows
 show Protocol/Address/State only at `@min-[560px]`, the Servers toolbar wraps
 below `@min-[640px]`, the Settings tab list is a vertical list below
-`@min-[500px]` and `grid-cols-5` above; rail filter labels show only at
-`@min-[720px]/shell` and the rail header stacks at `sm`. The server card is a flex column whose
+`@min-[500px]` and `grid-cols-5` above; rail filter labels show only at `lg`
+and the rail header stacks at `sm`. The server card is a flex column whose
 card header and sticky table head stay put while only the rows scroll
 (`data-testid="server-rows"`). The connection panel is a full card at `lg`
 (and below `sm`) and a compact header (active server, latency, power button,
-chevron) at `sm`/`md`; expanded state is session-only component state. From
+chevron) at `sm`/`md`, with the right zone as its `@container` so the compact status label appears from 420px; expanded state is session-only component state. From
 `sm` up the center zone is the single page scroller and the shell root is
 `overflow-hidden`. Favorite is toggled from the details dialog, not the row.
 Design (status `accepted`):

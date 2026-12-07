@@ -33,7 +33,7 @@ function RailButton({
       )}
     >
       {icon}
-      <span className="hidden @min-[720px]/shell:inline">{label}</span>
+      <span className="hidden lg:inline">{label}</span>
     </button>
   );
 }
@@ -79,7 +79,7 @@ export function ServerRail({
   }, [mobile]);
 
   return (
-    <div className="@container/shell flex h-full min-h-0 flex-col gap-4 bg-card p-4">
+    <div className="flex h-full min-h-0 flex-col gap-4 bg-card p-4">
       <div
         data-testid="rail-header"
         className="flex min-w-0 items-center justify-between gap-2 sm:flex-col sm:items-stretch lg:flex-row lg:items-center"

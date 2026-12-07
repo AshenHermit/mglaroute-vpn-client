@@ -166,7 +166,6 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
               : (activeProfile?.remarks ?? activeProfile?.address ?? "No active server")}
           </span>
           <span
-            aria-hidden="true"
             className="hidden shrink-0 text-xs font-medium text-muted-foreground @min-[420px]:inline"
           >
             {labels[state.status]}
