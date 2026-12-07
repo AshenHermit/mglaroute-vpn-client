@@ -124,7 +124,7 @@ describe("ConnectionPanel", () => {
   });
 
   it("keeps state intact when connect is rejected as connection_busy", async () => {
-    const { getByRole, queryByText, getByTestId } = render(<ConnectionPanel />);
+    const { queryByText, getByTestId } = render(<ConnectionPanel />);
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
@@ -147,7 +147,7 @@ describe("ConnectionPanel", () => {
   });
 
   it("shows a clear port-in-use notice without entering faulted state", async () => {
-    const { getByRole, queryByText, getByTestId } = render(<ConnectionPanel />);
+    const { queryByText, getByTestId } = render(<ConnectionPanel />);
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
