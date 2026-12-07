@@ -849,6 +849,32 @@ pub async fn auto_test_loop(state: AppState) {
     }
 }
 
+/// Resolve a reconnect target from one runtime snapshot. Called both before
+/// taking the connection permit (cheap early exit) and again after it (to
+/// re-check cooldown against a possible concurrent switch).
+fn reconnect_target(
+    current_id: Option<&str>,
+    current_status: ConnectionStatus,
+    last_switch: Option<DateTime<Utc>>,
+    settings: &Settings,
+    reconnect_candidates: &[(String, u64, bool)],
+    now: DateTime<Utc>,
+) -> Option<String> {
+    if current_status != ConnectionStatus::Connected {
+        return None;
+    }
+    match decide_reconnect(
+        current_id,
+        reconnect_candidates,
+        settings,
+        now,
+        last_switch,
+    ) {
+        ReconnectDecision::Switch { profile_id } => Some(profile_id),
+        ReconnectDecision::None => None,
+    }
+}
+
 /// Independent one-second reconnect decision loop. Re-evaluates persisted
 /// candidates against the current connection and cooldown; it never probes,
 /// never disconnects, and only switches while auto-reconnect is enabled and a
@@ -879,9 +905,6 @@ pub async fn reconnect_loop(state: AppState) {
                 runtime.last_switch,
             )
         };
-        if current_status != ConnectionStatus::Connected {
-            continue;
-        }
 
         let reconnect_candidates = {
             let conn = state.inner.conn.lock().await;
@@ -895,18 +918,40 @@ pub async fn reconnect_loop(state: AppState) {
                 }
             }
         };
-        let decision = decide_reconnect(
+        if reconnect_target(
             current_id.as_deref(),
-            &reconnect_candidates,
-            &settings,
-            Utc::now(),
+            current_status,
             last_switch,
-        );
-        let ReconnectDecision::Switch { profile_id } = decision else {
+            &settings,
+            &reconnect_candidates,
+            Utc::now(),
+        )
+        .is_none()
+        {
             continue;
-        };
+        }
 
         let Some(_permit) = state.try_connection_permit() else {
+            continue;
+        };
+        // Re-read under the permit: another switch may have completed while
+        // this tick waited for the connection slot or the DB lock.
+        let (current_id, current_status, last_switch) = {
+            let runtime = state.inner.runtime.lock().await;
+            (
+                runtime.connection.profile_id.clone(),
+                runtime.connection.status,
+                runtime.last_switch,
+            )
+        };
+        let Some(profile_id) = reconnect_target(
+            current_id.as_deref(),
+            current_status,
+            last_switch,
+            &settings,
+            &reconnect_candidates,
+            Utc::now(),
+        ) else {
             continue;
         };
         if let Err(error) = connect_impl(&state, Some(profile_id)).await {
@@ -1966,6 +2011,46 @@ mod tests {
             runtime.previous.as_ref(),
             Some(&original),
             "original state must stay owned across the switch"
+        );
+    }
+
+    #[test]
+    fn reconnect_target_rechecks_fresh_runtime_state() {
+        let mut settings = Settings::default();
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        let candidates = vec![
+            ("p-1".to_string(), 20, true),
+            ("p-best".to_string(), 10, true),
+        ];
+        let stale_now = Utc::now() - ChronoDuration::seconds(120);
+        let stale_last_switch = stale_now - ChronoDuration::seconds(120);
+
+        // Stale pre-permit snapshot: switch is justified.
+        assert_eq!(
+            reconnect_target(
+                Some("p-1"),
+                ConnectionStatus::Connected,
+                Some(stale_last_switch),
+                &settings,
+                &candidates,
+                stale_now
+            ),
+            Some("p-best".to_string())
+        );
+
+        // Fresh post-permit snapshot: another switch happened meanwhile, so
+        // cooldown must suppress the second switch.
+        assert_eq!(
+            reconnect_target(
+                Some("p-best"),
+                ConnectionStatus::Connected,
+                Some(Utc::now()),
+                &settings,
+                &candidates,
+                Utc::now()
+            ),
+            None
         );
     }
 
