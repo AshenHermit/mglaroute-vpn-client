@@ -75,6 +75,48 @@ describe("SettingsForm", () => {
     expect(input.max).toBe("20");
   });
 
+  it("gives the ping URL field a placeholder", async () => {
+    render(<SettingsForm />);
+    await screen.findByRole("switch", { name: /auto refetch/i });
+    expect(
+      (screen.getByRole("textbox", { name: /ping url/i }) as HTMLInputElement).placeholder,
+    ).toBe("https://www.google.com/generate_204");
+  });
+
+  it("shows a unit or range placeholder on every numeric field", async () => {
+    render(<SettingsForm />);
+    await screen.findByRole("switch", { name: /auto refetch/i });
+    const placeholders = [
+      [/test interval/i, "e.g. 15 minutes"],
+      [/test timeout/i, "e.g. 2000 ms"],
+      [/test concurrency/i, "1-20"],
+      [/reconnect cooldown/i, "e.g. 60 seconds"],
+      [/local proxy port/i, "e.g. 1080"],
+    ] as const;
+    for (const [name, placeholder] of placeholders) {
+      expect(
+        (screen.getByRole("spinbutton", { name }) as HTMLInputElement).placeholder,
+      ).toBe(placeholder);
+    }
+  });
+
+  it("lets a numeric field stay empty and omits it when saving", async () => {
+    render(<SettingsForm />);
+
+    const input = (await screen.findByRole("spinbutton", {
+      name: /test concurrency/i,
+    })) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input.value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+
+    await waitFor(() => expect(mockedInvoke).toHaveBeenCalledTimes(2));
+    const patch = mockedInvoke.mock.calls[1][2] as Record<string, unknown>;
+    expect(patch).not.toHaveProperty("testConcurrency");
+    expect(Object.keys(patch).length).toBeGreaterThan(0);
+  });
+
   it("offers retry instead of hanging on settings load failure", async () => {
     mockedInvoke.mockRejectedValueOnce(new Error("boom"));
     render(<SettingsForm />);

@@ -183,6 +183,38 @@ describe("SubscriptionDialog", () => {
     await waitFor(() => expect(saved).toHaveBeenCalledWith(expect.objectContaining({ url: generated })));
   });
 
+  it("lets the feed limit be cleared and uses concrete placeholders", async () => {
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "feed_services") return [] as never;
+      return undefined as never;
+    });
+    render(
+      <SubscriptionDialog
+        open
+        mode="add"
+        subscription={null}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    const dialog = within(screen.getByRole("dialog"));
+
+    expect((dialog.getByLabelText("Name") as HTMLInputElement).placeholder).toBe(
+      "e.g. My subscription",
+    );
+
+    fireEvent.click(dialog.getByRole("tab", { name: "Mglaroute" }));
+    const generatedUrlField = dialog.getByLabelText("Generated feed URL") as HTMLInputElement;
+    expect(generatedUrlField.placeholder).toBe("Generated link appears here");
+
+    const limit = dialog.getByLabelText("Limit") as HTMLInputElement;
+    expect(limit.placeholder).toBe("1-1000");
+    fireEvent.change(limit, { target: { value: "500" } });
+    expect(limit.value).toBe("500");
+    fireEvent.change(limit, { target: { value: "" } });
+    expect(limit.value).toBe("");
+  });
+
   it("ignores repeated save clicks while a save is in flight", async () => {
     let resolveAdd: ((value: Subscription) => void) | null = null;
     mockedInvoke.mockImplementation(async (command) => {
