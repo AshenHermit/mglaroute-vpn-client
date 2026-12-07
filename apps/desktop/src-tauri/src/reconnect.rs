@@ -1,7 +1,10 @@
 //! Auto-reconnect decision after a probe cycle.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Duration, Utc};
 
+use crate::probe::cycle::{ProbeServerEvent, ProbeServerStatus};
 use crate::storage::models::Settings;
 
 /// Action to take after a probe cycle when auto-connect is enabled.
@@ -73,9 +76,47 @@ pub fn decide_reconnect(
     }
 }
 
+/// Whether a completed per-server probe event is a failed sample.
+///
+/// A sample fails when it finished but has no positive latency, or when any
+/// enabled service profile is missing from the results or reported
+/// unreachable. Non-`Done` statuses are not a sample failure.
+pub fn is_failed_sample(event: &ProbeServerEvent, enabled_service_ids: &HashSet<String>) -> bool {
+    if event.status != ProbeServerStatus::Done {
+        return false;
+    }
+    if event.latency_ms.unwrap_or(0) == 0 {
+        return true;
+    }
+    enabled_service_ids.iter().any(|id| {
+        event
+            .service_results
+            .iter()
+            .find(|result| &result.service_profile_id == id)
+            .map(|result| !result.reachable)
+            .unwrap_or(true)
+    })
+}
+
+/// Best passing candidate other than `current_id`: lowest latency, id breaks
+/// ties. Sentinels (`u64::MAX`) are excluded.
+pub fn best_excluding_current(
+    candidates: &[(String, u64, bool)],
+    current_id: Option<&str>,
+) -> Option<String> {
+    candidates
+        .iter()
+        .filter(|(id, latency, passes)| {
+            *passes && *latency < u64::MAX && Some(id.as_str()) != current_id
+        })
+        .min_by(|left, right| (left.1, left.0.as_str()).cmp(&(right.1, right.0.as_str())))
+        .map(|(id, _, _)| id.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe::cycle::ProbeServiceResult;
 
     const NOW: &str = "2026-11-25T00:00:00.000Z";
 
@@ -195,5 +236,77 @@ mod tests {
             decide_reconnect(Some("current"), &entries, &settings(60), now, None),
             ReconnectDecision::None
         );
+    }
+
+    #[test]
+    fn future_last_switch_blocks_switch() {
+        let now = utc(NOW);
+        let entries = candidates(&[("fast", 5, true), ("slow", 10, true)]);
+        assert_eq!(
+            decide_reconnect(
+                Some("slow"),
+                &entries,
+                &settings(60),
+                now,
+                Some(now + Duration::seconds(1))
+            ),
+            ReconnectDecision::None
+        );
+    }
+
+    fn done_event(latency: Option<u64>, services: &[(&str, bool)]) -> ProbeServerEvent {
+        ProbeServerEvent {
+            profile_id: "server".to_string(),
+            status: ProbeServerStatus::Done,
+            latency_ms: latency,
+            service_results: services
+                .iter()
+                .map(|(id, reachable)| ProbeServiceResult {
+                    service_profile_id: (*id).to_string(),
+                    reachable: *reachable,
+                })
+                .collect(),
+        }
+    }
+
+    fn ids(entries: &[&str]) -> HashSet<String> {
+        entries.iter().map(|id| (*id).to_string()).collect()
+    }
+
+    #[test]
+    fn failed_sample_when_latency_missing() {
+        let event = done_event(None, &[]);
+        assert!(is_failed_sample(&event, &ids(&[])));
+    }
+
+    #[test]
+    fn failed_sample_when_service_unreachable() {
+        let event = done_event(Some(10), &[("service", false)]);
+        assert!(is_failed_sample(&event, &ids(&["service"])));
+    }
+
+    #[test]
+    fn passing_sample_when_all_services_reachable() {
+        let event = done_event(Some(10), &[("service", true)]);
+        assert!(!is_failed_sample(&event, &ids(&["service"])));
+    }
+
+    #[test]
+    fn best_excluding_current_skips_failed_current() {
+        let entries = candidates(&[
+            ("current", 5, false),
+            ("fast", 10, true),
+            ("slow", 20, true),
+        ]);
+        assert_eq!(
+            best_excluding_current(&entries, Some("current")),
+            Some("fast".to_string())
+        );
+    }
+
+    #[test]
+    fn best_excluding_current_none_without_passing() {
+        let entries = candidates(&[("current", 5, false)]);
+        assert_eq!(best_excluding_current(&entries, Some("current")), None);
     }
 }
