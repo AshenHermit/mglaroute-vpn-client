@@ -98,6 +98,7 @@ fn settings_from_row(row: &Row<'_>) -> Result<Settings> {
         test_concurrency: row.get("test_concurrency")?,
         auto_reconnect_enabled: row.get("auto_reconnect_enabled")?,
         reconnect_cooldown_seconds: row.get("reconnect_cooldown_seconds")?,
+        reconnect_instant_on_failed_test: row.get("reconnect_instant_on_failed_test")?,
         ping_url: row.get("ping_url")?,
         local_proxy_port: row.get("local_proxy_port")?,
         proxy_exclusions: row.get("proxy_exclusions")?,
@@ -415,9 +416,10 @@ pub mod settings_repo {
         conn.execute(
             "INSERT INTO settings (id, auto_refetch_enabled, refetch_interval_minutes, \
              auto_test_enabled, test_interval_minutes, test_timeout_ms, test_concurrency, \
-             auto_reconnect_enabled, reconnect_cooldown_seconds, ping_url, local_proxy_port, \
+             auto_reconnect_enabled, reconnect_cooldown_seconds, \
+             reconnect_instant_on_failed_test, ping_url, local_proxy_port, \
              proxy_exclusions, system_proxy_enabled) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 value.auto_refetch_enabled,
                 value.refetch_interval_minutes,
@@ -427,6 +429,7 @@ pub mod settings_repo {
                 value.test_concurrency,
                 value.auto_reconnect_enabled,
                 value.reconnect_cooldown_seconds,
+                value.reconnect_instant_on_failed_test,
                 value.ping_url,
                 value.local_proxy_port,
                 value.proxy_exclusions,
@@ -453,8 +456,8 @@ pub mod settings_repo {
             "UPDATE settings SET auto_refetch_enabled = ?1, refetch_interval_minutes = ?2, \
              auto_test_enabled = ?3, test_interval_minutes = ?4, test_timeout_ms = ?5, \
              test_concurrency = ?6, auto_reconnect_enabled = ?7, reconnect_cooldown_seconds = ?8, \
-             ping_url = ?9, local_proxy_port = ?10, proxy_exclusions = ?11, \
-             system_proxy_enabled = ?12 \
+             reconnect_instant_on_failed_test = ?9, ping_url = ?10, local_proxy_port = ?11, \
+             proxy_exclusions = ?12, system_proxy_enabled = ?13 \
              WHERE id = 1",
             params![
                 value.auto_refetch_enabled,
@@ -465,6 +468,7 @@ pub mod settings_repo {
                 value.test_concurrency,
                 value.auto_reconnect_enabled,
                 value.reconnect_cooldown_seconds,
+                value.reconnect_instant_on_failed_test,
                 value.ping_url,
                 value.local_proxy_port,
                 value.proxy_exclusions,

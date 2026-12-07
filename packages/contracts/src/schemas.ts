@@ -100,6 +100,7 @@ export const SettingsSchema = z.object({
   testConcurrency: testConcurrency.default(10),
   autoReconnectEnabled: z.boolean(),
   reconnectCooldownSeconds: z.number().int(),
+  reconnectInstantOnFailedTest: z.boolean(),
   pingUrl: z.string(),
   localProxyPort: z.number().int(),
   proxyExclusions: z.string(),
