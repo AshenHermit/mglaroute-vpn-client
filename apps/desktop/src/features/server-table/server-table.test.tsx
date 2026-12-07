@@ -123,8 +123,15 @@ describe("ServerTable", () => {
     expect(screen.getByTestId("server-favorite-marker")).toBeTruthy();
   });
 
-  it("opens details with the clicked profile", () => {
-    const onOpenDetails = vi.fn();
+  it("renders the rows in their own scroll region", () => {
+    render(<ServerTable profiles={[profile("p-1", 10, true, 0)]} />);
+    const region = screen.getByTestId("server-rows");
+    expect(region.className.split(" ")).toContain("overflow-y-auto");
+    expect(region.querySelector("table")).toBeTruthy();
+    expect(screen.getByText("Delay").closest("thead")?.className).toContain("sticky");
+  });
+
+  it("opens details with the clicked profile", () => {    const onOpenDetails = vi.fn();
     const item = profile("p-1", 10, true, 0);
     render(<ServerTable profiles={[item]} onOpenDetails={onOpenDetails} />);
 
