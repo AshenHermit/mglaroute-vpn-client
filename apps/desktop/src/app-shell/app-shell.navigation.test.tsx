@@ -172,6 +172,18 @@ describe("AppShell portrait navigation", () => {
     expect(gear.className.split(" ")).toContain("shrink-0");
   });
 
+  it("resolves the compact status container query against the right zone", () => {
+    render(<AppShell />);
+    const status = screen.getByTestId("connection-status");
+    const container = status.closest(".\\@container");
+    expect(container).toBe(screen.getByTestId("right-zone"));
+    const compactStatus = screen.getByTestId("connection-compact").querySelector(
+      "span.text-xs.font-medium",
+    );
+    expect(compactStatus?.className).toContain("@min-[420px]:inline");
+    expect(compactStatus?.getAttribute("aria-hidden")).toBeNull();
+  });
+
   it("labels every rail filter, including subscriptions, for the icon-only rail", async () => {
     render(<AppShell />);
 
@@ -181,7 +193,7 @@ describe("AppShell portrait navigation", () => {
       const label = button.querySelector("span");
       expect(label?.textContent).toBe(name);
       expect(label?.className.split(" ")).toContain("hidden");
-      expect(label?.className.split(" ")).toContain("@min-[720px]/shell:inline");
+      expect(label?.className.split(" ")).toContain("lg:inline");
       expect(button.querySelector("svg")).toBeTruthy();
     }
   });
