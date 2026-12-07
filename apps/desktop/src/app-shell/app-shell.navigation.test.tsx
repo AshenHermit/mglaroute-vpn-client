@@ -181,7 +181,7 @@ describe("AppShell portrait navigation", () => {
       const label = button.querySelector("span");
       expect(label?.textContent).toBe(name);
       expect(label?.className.split(" ")).toContain("hidden");
-      expect(label?.className.split(" ")).toContain("lg:inline");
+      expect(label?.className.split(" ")).toContain("@min-[720px]/shell:inline");
       expect(button.querySelector("svg")).toBeTruthy();
     }
   });
