@@ -26,6 +26,12 @@ use crate::storage::repos::{profile_repo, service_profile_repo};
 /// A temporary core must accept its loopback inbound before probing starts.
 pub const XRAY_STARTUP_TIMEOUT_MS: u64 = 2000;
 
+/// Infrastructure retry count for a failed core startup (port timeout, spawn
+/// error). Network-level results are never retried.
+const PROBE_CORE_RETRIES: usize = 2;
+/// Delay between startup retries so the OS can reclaim the failed port.
+const PROBE_RETRY_DELAY_MS: u64 = 200;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProbeError {
     #[error("storage failure: {0}")]
@@ -175,6 +181,9 @@ pub async fn probe_cycle_detached(
         .collect();
     let mut ordered = stream::iter(futures).buffer_unordered(limit);
 
+    if *cancel.borrow() {
+        return Ok(samples);
+    }
     while let Some(result) = ordered.next().await {
         // Only `JobHandle::create()` can fail at cycle level; per-profile
         // failures have already become failed samples in `tracked_probe`.
@@ -183,10 +192,43 @@ pub async fn probe_cycle_detached(
             tested += 1;
             progress.on_progress(tested, total);
         }
+        // A stop request becomes effective before the next queued future is
+        // polled, so one click prevents any further temp-core spawns instead of
+        // waiting for the current concurrency window to finish.
+        if *cancel.borrow() {
+            break;
+        }
     }
     // `probe-cancelled` is emitted by `probe_cancel` when the stop is accepted,
     // so a late cancel cannot race this loop and lose the event.
     Ok(samples)
+}
+
+/// Retry a transport call on infrastructure errors (core startup failures such
+/// as port timeout or spawn error). Network-level results — including a failed
+/// ping or unreachable service — are never retried. Cancellation is checked
+/// between attempts so a stop request prevents further spawns.
+async fn probe_with_retry(
+    transport: &dyn ProbeTransport,
+    profile: &Profile,
+    services: &[ServiceProfile],
+    settings: &Settings,
+    ctx: ProbeContext<'_>,
+) -> Result<Option<ProbeSample>> {
+    let mut attempt = 0usize;
+    loop {
+        match transport.probe_profile(profile, services, settings, ctx).await {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                attempt += 1;
+                if attempt > PROBE_CORE_RETRIES || *ctx.cancel.borrow() {
+                    return Err(error);
+                }
+                crate::logging::debug_error("probe_core_retry", &error);
+                tokio::time::sleep(Duration::from_millis(PROBE_RETRY_DELAY_MS)).await;
+            }
+        }
+    }
 }
 
 /// Wrap one profile probe with its `testing` and terminal events. Emitting
@@ -209,11 +251,13 @@ fn tracked_probe<'a>(
             service_results: Vec::new(),
         });
         // Exactly one terminal event per started profile. A cancelled future
-        // gets `cancelled`; any per-profile error becomes a failed sample so a
+        // gets `cancelled`; infrastructure errors are retried by
+        // `probe_with_retry` first. A final error becomes a failed sample so a
         // single bad core never aborts the cycle or discards prior samples.
-        let (sample, status) = match transport
-            .probe_profile(profile, services, settings, ctx)
-            .await
+        let (sample, status) = match probe_with_retry(
+            transport, profile, services, settings, ctx,
+        )
+        .await
         {
             Ok(Some(sample)) => {
                 let status = if sample.latency_ms.is_some() {
@@ -415,8 +459,8 @@ fn failed_sample(profile: &Profile, services: &[ServiceProfile]) -> ProbeSample 
     }
 }
 
-/// One profile's core work. Every error here is local to the profile; the
-/// wrapper maps it to a failed sample. Cancellation stays `Ok(None)`.
+/// One profile's core work. Infrastructure errors propagate to the retry
+/// wrapper (`probe_with_retry`); only cancellation short-circuits here.
 async fn probe_profile_with_core(
     profile: &Profile,
     services: &[ServiceProfile],
@@ -426,13 +470,7 @@ async fn probe_profile_with_core(
     if *ctx.cancel.borrow() {
         return Ok(None);
     }
-    match probe_core_once(profile, services, settings, ctx).await {
-        Ok(sample) => Ok(sample),
-        Err(error) => {
-            crate::logging::debug_error("probe_profile_with_core", &error);
-            Ok(Some(failed_sample(profile, services)))
-        }
-    }
+    probe_core_once(profile, services, settings, ctx).await
 }
 
 /// HTTP half of one probe: the two delay GETs plus every active service check,
@@ -711,6 +749,45 @@ mod tests {
         }
     }
 
+    /// A transient startup failure: the first N attempts for a profile fail,
+    /// subsequent attempts return a healthy sample. Counts every attempt so
+    /// the test can assert the retry boundary.
+    struct RetryTransport {
+        failures_left: Mutex<usize>,
+        attempts: AtomicUsize,
+    }
+
+    impl ProbeTransport for RetryTransport {
+        fn probe_profile<'a>(
+            &'a self,
+            profile: &'a Profile,
+            _services: &'a [ServiceProfile],
+            _settings: &'a Settings,
+            _ctx: ProbeContext<'a>,
+        ) -> ProbeFutureOne<'a> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            let fail = {
+                let mut left = self.failures_left.lock().expect("lock failures");
+                if *left > 0 {
+                    *left -= 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            Box::pin(async move {
+                if fail {
+                    return Err(ProbeError::Io(std::io::Error::other("core not ready")));
+                }
+                Ok(Some(ProbeSample {
+                    profile_id: profile.id.clone(),
+                    latency_ms: Some(12),
+                    service_results: Vec::new(),
+                }))
+            })
+        }
+    }
+
     struct RecordingProgress {
         servers: Mutex<Vec<ProbeServerEvent>>,
         progress: Mutex<Vec<(usize, usize)>>,
@@ -953,6 +1030,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn transient_startup_failure_retries_and_returns_healthy_sample() {
+        let conn = seeded_conn();
+        let profiles = profile_repo::list_present_enabled(&conn).expect("list enabled");
+        let services = service_profile_repo::list_enabled(&conn).expect("list services");
+        let settings = Settings {
+            test_concurrency: 1,
+            ..Settings::default()
+        };
+        let transport = RetryTransport {
+            failures_left: Mutex::new(PROBE_CORE_RETRIES),
+            attempts: AtomicUsize::new(0),
+        };
+        let progress = RecordingProgress::new();
+        let (_tx, rx) = watch::channel(false);
+
+        let samples = probe_cycle_detached(
+            &profiles,
+            &services,
+            &settings,
+            &transport,
+            &progress,
+            rx,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("probe cycle");
+
+        assert_eq!(samples.len(), profiles.len());
+        assert!(samples.iter().all(|sample| sample.latency_ms == Some(12)));
+        let expected_attempts = profiles.len() + PROBE_CORE_RETRIES;
+        let actual_attempts = transport.attempts.load(Ordering::SeqCst);
+        assert_eq!(
+            actual_attempts, expected_attempts,
+            "attempts={actual_attempts}, expected={expected_attempts}, profiles={}",
+            profiles.len()
+        );
+        let events = progress.servers.lock().expect("lock servers");
+        for profile in &profiles {
+            let statuses: Vec<ProbeServerStatus> = events
+                .iter()
+                .filter(|event| event.profile_id == profile.id)
+                .map(|event| event.status.clone())
+                .collect();
+            assert_eq!(
+                statuses,
+                vec![ProbeServerStatus::Testing, ProbeServerStatus::Done]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_before_start_starts_no_profiles() {
+        let conn = seeded_conn();
+        let profiles = profile_repo::list_present_enabled(&conn).expect("list enabled");
+        let services = service_profile_repo::list_enabled(&conn).expect("list services");
+        let settings = Settings {
+            test_concurrency: 1,
+            ..Settings::default()
+        };
+        let (tx, rx) = watch::channel(true);
+        let transport = FailingTransport;
+        let progress = RecordingProgress::new();
+
+        let samples = probe_cycle_detached(
+            &profiles,
+            &services,
+            &settings,
+            &transport,
+            &progress,
+            rx,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("probe cycle");
+        assert!(samples.is_empty(), "stop request before start must be immediate");
+        assert!(
+            progress.servers.lock().expect("lock servers").is_empty(),
+            "no profile may be marked Testing after a pre-start stop"
+        );
+    }
+
+    #[tokio::test]
     async fn cancelled_cycle_persists_partial_samples_without_sorting() {
         let mut conn = seeded_conn();
         let profiles = profile_repo::list_present_enabled(&conn).expect("list enabled");
@@ -1017,9 +1180,9 @@ mod tests {
             let expected = if profile.id == tested_id {
                 vec![ProbeServerStatus::Testing, ProbeServerStatus::Done]
             } else {
-                vec![ProbeServerStatus::Testing, ProbeServerStatus::Cancelled]
+                Vec::new()
             };
-            assert_eq!(statuses, expected, "every started profile needs a terminal event");
+            assert_eq!(statuses, expected, "a queued probe must not start after stop");
         }
         drop(events);
 

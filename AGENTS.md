@@ -326,6 +326,10 @@ docs/superpowers/specs/   design docs
   (connect/disconnect/apply_reconnect), `probe_busy` (probe_run/auto-test),
   `mutation_busy` (subscriptions/settings/refetch). `probe_busy` never blocks
   Connect. Stop test keeps partial samples but skips the global re-sort.
+- Auto-test loop ticks once a minute but starts a cycle only when `test_interval_minutes` elapsed since the last start (`should_auto_test`). A zero interval means every tick; the loop shares `probe_permit()` with manual Run test and resets the shared cancel flag through `start_probe()` so a stale stop cannot cancel the next run.
+- Stop test is immediate: `probe_cancel` sets the watch flag; the cycle drains without polling queued probes so no new temporary core is started after the click. Frontend sets `probeStopping` before `invoke`, locks the button and shows `Stopping…`; the backend `probe-finished` remains authoritative.
+- A temporary probe core that fails at the infrastructure boundary (spawn/config/port timeout) is retried up to `PROBE_CORE_RETRIES` times in `probe_with_retry` before a profile becomes `failed_sample`. Network-level results (delay/service checks) are never retried. Cancellation stops retry attempts and prevents further spawns. No live proxy/connection state is used for probe results.
+- Frontend row patching from `probe-server` requires a result for every enabled service profile; missing results no longer mark a server reachable.
 - Auto-reconnect never disconnects on its own: `ReconnectDecision` has only
   `None` and `Switch { profile_id }`. With no passing candidate it returns
   `None`, so the live proxy stays up. Deliberate teardown stays limited to

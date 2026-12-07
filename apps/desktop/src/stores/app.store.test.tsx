@@ -179,6 +179,49 @@ describe("app store backend events", () => {
     expect(useAppStore.getState().profiles[0]?.remarks).toBe("node 2");
   });
 
+  it("does not mark a server reachable when enabled service results are missing", () => {
+    act(() => {
+      useAppStore.getState().setProfiles([
+        {
+          id: "p-1",
+          subscriptionId: "sub-1",
+          serverId: "s-1",
+          link: "vmess://x",
+          remarks: "node",
+          protocol: "vmess",
+          address: "127.0.0.1",
+          port: 443,
+          rawConfig: "{}",
+          present: true,
+          reachable: true,
+          latencyMs: 12,
+          checkedAt: null,
+          sortIndex: 0,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ]);
+      useAppStore.getState().setServiceProfiles([
+        {
+          id: "svc-1",
+          name: "Google",
+          testUrls: ["https://www.google.com"],
+          isEnabled: true,
+          isDefault: true,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ]);
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 25,
+        serviceResults: [],
+      });
+    });
+    expect(useAppStore.getState().profiles[0]?.reachable).toBe(false);
+  });
+
   it("shows per-server testing and disables Run test", async () => {
     act(() => {
       useAppStore.getState().setProbeServer({
@@ -202,6 +245,9 @@ describe("app store backend events", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith("probe_cancel", z.boolean()),
     );
+    expect(
+      (screen.getByRole("button", { name: "Stopping…" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 
   it("tracks live server statuses and progress counts from probe events", () => {

@@ -31,6 +31,7 @@ export default function Servers() {
   const total = useAppStore((store) => store.probeTotal);
   const probeTesting = useAppStore((store) => store.probeTesting);
   const probeTestingIds = useAppStore((store) => store.probeTestingIds);
+  const probeStopping = useAppStore((store) => store.probeStopping);
   const lastProbeFinishedAt = useAppStore((store) => store.lastProbeFinishedAt);
   const selectedProfileId = useAppStore((store) => store.selectedProfileId);
   const setSelectedProfileId = useAppStore(
@@ -38,6 +39,7 @@ export default function Servers() {
   );
   const setProbeStarted = useAppStore((store) => store.setProbeStarted);
   const setProbeSettled = useAppStore((store) => store.setProbeSettled);
+  const setProbeStopping = useAppStore((store) => store.setProbeStopping);
   const connection = useConnectionStore((store) => store.state);
   const setConnectionState = useConnectionStore((store) => store.setState);
   const filter = useUiStore((state) => state.filter);
@@ -105,9 +107,13 @@ export default function Servers() {
   };
 
   const stopProbe = async () => {
+    // Lock the button before the invoke: one click is authoritative even if the
+    // backend command is still in flight or the window is busy.
+    setProbeStopping(true);
     try {
       await invoke("probe_cancel", z.boolean());
     } catch {
+      setProbeStopping(false);
       setNotice("Could not stop server test");
     }
   };
@@ -137,8 +143,12 @@ export default function Servers() {
               )}
             </Button>
             {probeTesting && (
-              <Button variant="secondary" onClick={() => void stopProbe()}>
-                Stop test
+              <Button
+                variant="secondary"
+                onClick={() => void stopProbe()}
+                disabled={probeStopping}
+              >
+                {probeStopping ? "Stopping…" : "Stop test"}
               </Button>
             )}
           </div>
