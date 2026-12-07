@@ -202,8 +202,10 @@ pub(crate) async fn apply_reconnect(
     ) {
         ReconnectDecision::Switch { profile_id } => {
             connect_impl(state, Some(profile_id)).await?;
+            // Cooldown starts when the switch actually happened, not when the
+            // decision was computed (the 1 s loop may pass a stale timestamp).
             let mut runtime = state.inner.runtime.lock().await;
-            runtime.last_switch = Some(now);
+            runtime.last_switch = Some(Utc::now());
         }
         ReconnectDecision::None => {}
     }
