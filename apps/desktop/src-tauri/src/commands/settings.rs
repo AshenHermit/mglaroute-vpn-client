@@ -16,6 +16,7 @@ pub struct SettingsPayload {
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
     pub reconnect_cooldown_seconds: i64,
+    pub reconnect_instant_on_failed_test: bool,
     pub ping_url: String,
     pub local_proxy_port: i64,
     pub proxy_exclusions: String,
@@ -33,6 +34,7 @@ impl From<Settings> for SettingsPayload {
             test_concurrency: value.test_concurrency,
             auto_reconnect_enabled: value.auto_reconnect_enabled,
             reconnect_cooldown_seconds: value.reconnect_cooldown_seconds,
+            reconnect_instant_on_failed_test: value.reconnect_instant_on_failed_test,
             ping_url: value.ping_url,
             local_proxy_port: value.local_proxy_port,
             proxy_exclusions: value.proxy_exclusions,
@@ -59,6 +61,7 @@ pub async fn settings_update(
     test_concurrency: Option<i64>,
     auto_reconnect_enabled: Option<bool>,
     reconnect_cooldown_seconds: Option<i64>,
+    reconnect_instant_on_failed_test: Option<bool>,
     ping_url: Option<String>,
     local_proxy_port: Option<i64>,
     proxy_exclusions: Option<String>,
@@ -108,6 +111,9 @@ pub async fn settings_update(
     }
     if let Some(input) = reconnect_cooldown_seconds {
         value.reconnect_cooldown_seconds = input;
+    }
+    if let Some(input) = reconnect_instant_on_failed_test {
+        value.reconnect_instant_on_failed_test = input;
     }
     if let Some(input) = ping_url {
         value.ping_url = input;
