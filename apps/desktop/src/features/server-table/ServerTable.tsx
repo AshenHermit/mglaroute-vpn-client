@@ -21,6 +21,7 @@ type ServerTableProps = {
   onSelect?: (id: string) => void;
   /** UI-only favorites; never written back to a profile or an API payload. */
   favorites?: string[];
+  /** Kept for callers; favorites are toggled from the details dialog. */
   onToggleFavorite?: (id: string) => void;
   onOpenDetails?: (profile: Profile) => void;
 };
@@ -42,7 +43,6 @@ export function ServerTable({
   connectedId,
   onSelect,
   favorites = [],
-  onToggleFavorite,
   onOpenDetails,
 }: ServerTableProps) {
   const testing = new Set(testingIds ?? []);
@@ -63,10 +63,10 @@ export function ServerTable({
         <colgroup>
           <col className="w-12" />
           <col className="w-auto" />
-          <col className="hidden w-[90px] sm:table-column" />
-          <col className="hidden w-[120px] sm:table-column" />
-          <col className="w-[64px] sm:w-[70px]" />
-          <col className="hidden w-[60px] sm:table-column sm:w-[80px]" />
+          <col className="hidden @min-[560px]:table-column w-[90px]" />
+          <col className="hidden @min-[560px]:table-column w-[120px]" />
+          <col className="w-[64px] @min-[560px]:w-[70px]" />
+          <col className="hidden @min-[560px]:table-column w-[60px] @min-[560px]:w-[80px]" />
         </colgroup>
         <TableHead>
           <TableRow>
@@ -74,16 +74,16 @@ export function ServerTable({
             <TableHeaderCell className="whitespace-nowrap">
               Server
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap sm:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
               Protocol
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap sm:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
               Address
             </TableHeaderCell>
             <TableHeaderCell className="whitespace-nowrap">
               Delay
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap sm:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
               State
             </TableHeaderCell>
           </TableRow>
@@ -150,20 +150,14 @@ export function ServerTable({
                         {name}
                       </span>
                       <span className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          data-testid="server-favorite"
-                          aria-label={`${isFavorite ? "Remove" : "Add"} favorite: ${name}`}
-                          aria-pressed={isFavorite}
-                          onClick={() => onToggleFavorite?.(profile.id)}
-                          className={cn(iconButtonClass, "hidden sm:inline-flex")}
-                        >
+                        {isFavorite && (
                           <Star
                             aria-hidden="true"
-                            className="h-4 w-4"
-                            fill={isFavorite ? "currentColor" : "none"}
+                            data-testid="server-favorite-marker"
+                            className="h-3 w-3 shrink-0 text-primary"
+                            fill="currentColor"
                           />
-                        </button>
+                        )}
                         <button
                           type="button"
                           data-testid="server-details"
@@ -180,13 +174,13 @@ export function ServerTable({
                     </div>
                   </TableCell>
                   <TableCell
-                    className="hidden truncate sm:table-cell"
+                    className="hidden truncate @min-[560px]:table-cell"
                     title={profile.protocol ?? undefined}
                   >
                     {profile.protocol ?? "—"}
                   </TableCell>
                   <TableCell
-                    className="hidden truncate sm:table-cell"
+                    className="hidden truncate @min-[560px]:table-cell"
                     title={profile.address ?? undefined}
                   >
                     {profile.address ?? "—"}
@@ -194,7 +188,7 @@ export function ServerTable({
                   <TableCell className="whitespace-nowrap">
                     {isTesting ? "…" : failed ? "—" : `${profile.latencyMs} ms`}
                   </TableCell>
-                  <TableCell className="hidden whitespace-nowrap sm:table-cell">
+                  <TableCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
                     {isTesting ? "Testing..." : failed ? "failed" : "ok"}
                   </TableCell>
                 </TableRow>

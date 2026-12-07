@@ -183,6 +183,10 @@ export default function Servers() {
             detailsProfile?.id === connection.profileId
           }
           onClose={() => setDetailsProfile(null)}
+          favorite={detailsProfile ? favorites.includes(detailsProfile.id) : false}
+          onToggleFavorite={() => {
+            if (detailsProfile) toggleFavorite(detailsProfile.id);
+          }}
           onSetActive={(id) => {
             setDetailsProfile(null);
             void setActive(id);
