@@ -15,7 +15,9 @@ use crate::probe::cycle::{
     ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress,
     XrayProbeTransport,
 };
-use crate::reconnect::{decide_reconnect, ReconnectDecision};
+use crate::reconnect::{
+    best_excluding_current, decide_reconnect, is_failed_sample, ReconnectDecision,
+};
 use crate::storage::models::{Profile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo, settings_repo};
 
@@ -246,6 +248,56 @@ pub(crate) async fn switch_if_current_missing(
     Ok(())
 }
 
+/// Switch away from the connected server when its just-finished probe sample
+/// failed, ignoring the reconnect cooldown. Never disconnects: with no passing
+/// candidate the live connection is kept. The connection permit is taken here
+/// so a manual connect is never stolen from; `last_switch` advances only after
+/// a successful switch.
+pub(crate) async fn reconnect_on_failed_test(
+    state: &AppState,
+    settings: &Settings,
+    event: &ProbeServerEvent,
+) -> Result<(), CommandError> {
+    let Some(_permit) = state.try_connection_permit() else {
+        return Ok(());
+    };
+    if !settings.auto_reconnect_enabled || !settings.reconnect_instant_on_failed_test {
+        return Ok(());
+    }
+    let current_id = {
+        let runtime = state.inner.runtime.lock().await;
+        if runtime.connection.status != ConnectionStatus::Connected {
+            return Ok(());
+        }
+        runtime.connection.profile_id.clone()
+    };
+    if current_id.as_deref() != Some(event.profile_id.as_str())
+        || event.status != ProbeServerStatus::Done
+    {
+        return Ok(());
+    }
+    let enabled_ids: HashSet<String> = {
+        let conn = state.inner.conn.lock().await;
+        service_profile_repo::list_enabled(&conn)?
+            .into_iter()
+            .map(|service| service.id)
+            .collect()
+    };
+    if !is_failed_sample(event, &enabled_ids) {
+        return Ok(());
+    }
+    let target = {
+        let conn = state.inner.conn.lock().await;
+        best_excluding_current(&candidates(&conn)?, current_id.as_deref())
+    };
+    if let Some(target) = target {
+        connect_impl(state, Some(target)).await?;
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.last_switch = Some(Utc::now());
+    }
+    Ok(())
+}
+
 /// Adapts a probe cycle to trigger the vanished-server switch on every usable
 /// per-server event (not only at `probe-finished`), while keeping the exact
 /// Tauri event payloads. The switch runs detached from the probe so it can
@@ -265,14 +317,31 @@ impl ProbeProgress for ReconnectProgress {
     fn on_server(&self, event: &ProbeServerEvent) {
         ProbeProgress::on_server(&TauriProgress, event);
         if event.status == ProbeServerStatus::Done {
-            let state = self.state.clone();
-            let settings = self.settings.clone();
-            let event = event.clone();
+            let missing_state = self.state.clone();
+            let missing_settings = self.settings.clone();
+            let missing_event = event.clone();
             tokio::spawn(async move {
-                if let Err(error) = switch_if_current_missing(&state, &settings, &event).await {
+                if let Err(error) =
+                    switch_if_current_missing(&missing_state, &missing_settings, &missing_event)
+                        .await
+                {
                     crate::logging::debug_error("switch_if_current_missing", &error);
                     crate::logging::warn_code(
                         "switch_if_current_missing",
+                        crate::logging::error_code(&error),
+                    );
+                }
+            });
+            let failed_state = self.state.clone();
+            let failed_settings = self.settings.clone();
+            let failed_event = event.clone();
+            tokio::spawn(async move {
+                if let Err(error) =
+                    reconnect_on_failed_test(&failed_state, &failed_settings, &failed_event).await
+                {
+                    crate::logging::debug_error("reconnect_on_failed_test", &error);
+                    crate::logging::warn_code(
+                        "reconnect_on_failed_test",
                         crate::logging::error_code(&error),
                     );
                 }
@@ -455,4 +524,274 @@ pub async fn profile_list(
     let conn = state.inner.conn.lock().await;
     let rows = profile_repo::list_present(&conn)?;
     Ok(rows.into_iter().map(ProfilePayload::from).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use chrono::{DateTime, Utc};
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::commands::{CoreHandle, CoreLauncher};
+    use crate::core::snapshot::ConfigSnapshot;
+    use crate::platform::proxy::{InMemoryProxy, PreviousProxy};
+    use crate::storage::migrate;
+
+    struct FakeLauncher {
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl CoreLauncher for FakeLauncher {
+        fn launch(
+            &self,
+            _snapshot: &ConfigSnapshot,
+        ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+            Ok(Box::new(FakeHandle {
+                stopped: self.stopped.clone(),
+            }))
+        }
+    }
+
+    struct FakeHandle {
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl CoreHandle for FakeHandle {
+        fn stop(&mut self) -> std::result::Result<(), String> {
+            self.stopped.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> std::result::Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    fn conn_with_profiles() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        migrate(&conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO subscriptions (id, name, url, enabled, status, auto_refetch_minutes, sort) \
+             VALUES ('sub-1', 'test', 'https://example.test/sub', 1, 'active', 15, 0)",
+            [],
+        )
+        .expect("insert subscription");
+        for id in ["current", "fast"] {
+            conn.execute(
+                "INSERT INTO profiles (id, subscription_id, server_id, link, present, raw_config, sort_index) \
+                 VALUES (?1, 'sub-1', ?1, ?2, 1, '{}', 0)",
+                rusqlite::params![id, format!("vless://uuid@node.example.com:443#{id}")],
+            )
+            .expect("insert profile");
+        }
+        conn
+    }
+
+    fn done_event(id: &str, latency: Option<u64>) -> ProbeServerEvent {
+        ProbeServerEvent {
+            profile_id: id.to_string(),
+            status: ProbeServerStatus::Done,
+            latency_ms: latency,
+            service_results: vec![],
+        }
+    }
+
+    fn failed_event(id: &str) -> ProbeServerEvent {
+        done_event(id, None)
+    }
+
+    async fn prepare_connected(
+        state: &AppState,
+        profile_id: &str,
+        port: u16,
+        stopped: Arc<AtomicBool>,
+    ) {
+        let config_path = state
+            .inner
+            .config_dir
+            .join(format!("xray-{profile_id}-{port}.json"));
+        std::fs::write(&config_path, "{}").expect("write temp config");
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.proxy.apply(port, &[]).expect("apply proxy");
+        runtime.child = Some(Box::new(FakeHandle {
+            stopped: stopped.clone(),
+        }));
+        runtime.previous = Some(PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>".to_string(),
+        });
+        runtime.config_path = Some(config_path);
+        runtime.connection = crate::commands::ConnectionStatePayload {
+            status: ConnectionStatus::Connected,
+            profile_id: Some(profile_id.to_string()),
+            proxy_port: Some(port),
+        };
+    }
+
+    async fn setup(
+        flag: bool,
+    ) -> (
+        tempfile::TempDir,
+        TcpListener,
+        AppState,
+        Settings,
+        Arc<AtomicBool>,
+        DateTime<Utc>,
+        u16,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = Settings::default();
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_instant_on_failed_test = flag;
+        settings.reconnect_cooldown_seconds = 3600;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        profile_repo::set_result(&conn, "current", None, false, Utc::now())
+            .expect("seed failed current");
+        profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+            .expect("seed passing fast");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        let now = Utc::now();
+        (dir, listener, state, settings, stopped, now, port)
+    }
+
+    #[tokio::test]
+    async fn failed_test_switches_ignoring_cooldown() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("instant switch");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+        assert!(runtime.last_switch.is_some_and(|value| value > now));
+    }
+
+    #[tokio::test]
+    async fn failed_test_no_switch_when_flag_off() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(false).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("flag gate skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        assert_eq!(runtime.last_switch, Some(now));
+    }
+
+    #[tokio::test]
+    async fn failed_test_no_switch_for_other_server() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("other"))
+            .await
+            .expect("other-server event skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        assert_eq!(runtime.last_switch, Some(now));
+    }
+
+    #[tokio::test]
+    async fn failed_test_no_switch_without_candidate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = Settings::default();
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_instant_on_failed_test = true;
+        settings.reconnect_cooldown_seconds = 3600;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        profile_repo::set_result(&conn, "current", None, false, Utc::now())
+            .expect("seed failed current");
+        profile_repo::set_result(&conn, "fast", None, false, Utc::now())
+            .expect("seed failed fast");
+        std::mem::forget(dir);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            std::env::temp_dir(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped).await;
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("no candidate skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+    }
+
+    #[tokio::test]
+    async fn failed_test_requires_connected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let mut settings = Settings::default();
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_instant_on_failed_test = true;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        profile_repo::set_result(&conn, "current", None, false, Utc::now())
+            .expect("seed failed current");
+        profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+            .expect("seed passing fast");
+        std::mem::forget(dir);
+        let state = AppState::new(
+            conn,
+            std::env::temp_dir(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("disconnected gate skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Disconnected);
+        assert!(runtime.connection.profile_id.is_none());
+    }
 }
