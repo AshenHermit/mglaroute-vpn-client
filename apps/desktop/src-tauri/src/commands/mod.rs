@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::Duration as StdDuration;
 
 use tokio::time::Instant;
 
@@ -26,8 +26,10 @@ use crate::platform::proxy_linux::LinuxProxy;
 #[cfg(windows)]
 use crate::platform::proxy_windows::WindowsProxy;
 use crate::platform::vpn::{NoopVpnBackend, VpnBackend};
-use crate::commands::probe::ReconnectProgress;
+use crate::commands::connection::connect_impl;
+use crate::commands::probe::{candidates, ReconnectProgress};
 use crate::probe::scheduler::{should_auto_test, should_refetch, AUTO_TEST_TICK};
+use crate::reconnect::{decide_reconnect, ReconnectDecision};
 use crate::service_profiles::ensure_defaults_on_empty;
 use crate::state::{emit, MutationGuard, MutationPermit};
 use crate::storage::migrate;
@@ -688,7 +690,7 @@ pub(crate) fn child_has_exited(state: &AppState) -> bool {
 /// connection guard is taken only for the state/proxy transition, and a tick
 /// that cannot get it is skipped so an in-flight connect is never delayed.
 pub async fn child_exit_watch(state: AppState) {
-    let mut ticker = tokio::time::interval(Duration::from_millis(500));
+    let mut ticker = tokio::time::interval(StdDuration::from_millis(500));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ticker.tick().await;
     loop {
@@ -771,7 +773,7 @@ pub fn anti_dpi_stop() -> AntiDpiStatus {
 /// One-minute auto-refetch tick. Each eligibility check and refresh shares the
 /// command mutation guard, so a manual action cannot race the scheduler.
 pub async fn refetch_loop(state: AppState) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    let mut ticker = tokio::time::interval(StdDuration::from_secs(60));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ticker.tick().await; // consume the immediate first tick
     loop {
@@ -796,6 +798,11 @@ pub async fn refetch_loop(state: AppState) {
         }
     }
 }
+
+/// Decision cadence for the independent reconnect loop. Deliberately much
+/// shorter than the probe cadence: this loop only re-evaluates persisted
+/// samples and never starts a probe or a disconnect.
+pub const RECONNECT_TICK: StdDuration = StdDuration::from_secs(1);
 
 /// Periodic auto-test loop. Ticks once a minute, but the user-facing
 /// `test_interval_minutes` gate owns when a cycle starts. An overdue cycle
@@ -839,6 +846,76 @@ pub async fn auto_test_loop(state: AppState) {
             crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
         }
         state.finish_probe();
+    }
+}
+
+/// Independent one-second reconnect decision loop. Re-evaluates persisted
+/// candidates against the current connection and cooldown; it never probes,
+/// never disconnects, and only switches while auto-reconnect is enabled and a
+/// passing candidate exists. A busy connection slot skips the tick rather than
+/// stealing the permit from a manual command.
+pub async fn reconnect_loop(state: AppState) {
+    let mut ticker = tokio::time::interval(RECONNECT_TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let settings = {
+            let conn = state.inner.conn.lock().await;
+            match settings_repo::get(&conn) {
+                Ok(settings) => settings,
+                Err(_) => continue,
+            }
+        };
+        if !settings.auto_reconnect_enabled {
+            continue;
+        }
+
+        let (current_id, current_status, last_switch) = {
+            let runtime = state.inner.runtime.lock().await;
+            (
+                runtime.connection.profile_id.clone(),
+                runtime.connection.status,
+                runtime.last_switch,
+            )
+        };
+        if current_status != ConnectionStatus::Connected {
+            continue;
+        }
+
+        let reconnect_candidates = {
+            let conn = state.inner.conn.lock().await;
+            match candidates(&conn) {
+                Ok(candidates) => candidates,
+                Err(error) => {
+                    crate::logging::debug_error("reconnect_loop", &error);
+                    // rusqlite messages can echo inputs; log a stable code only.
+                    crate::logging::warn_code("reconnect_loop", CommandError::Storage.code());
+                    continue;
+                }
+            }
+        };
+        let decision = decide_reconnect(
+            current_id.as_deref(),
+            &reconnect_candidates,
+            &settings,
+            Utc::now(),
+            last_switch,
+        );
+        let ReconnectDecision::Switch { profile_id } = decision else {
+            continue;
+        };
+
+        let Some(_permit) = state.try_connection_permit() else {
+            continue;
+        };
+        if let Err(error) = connect_impl(&state, Some(profile_id)).await {
+            crate::logging::debug_error("reconnect_loop", &error);
+            crate::logging::warn_code("reconnect_loop", crate::logging::error_code(&error));
+            continue;
+        }
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.last_switch = Some(Utc::now());
     }
 }
 
@@ -1955,19 +2032,27 @@ mod tests {
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
         }
 
+        // Decision timestamp deliberately stale: the recorded switch time must
+        // be the actual switch time, not the time the decision was fed in.
+        // Cooldown is irrelevant here; earlier assertions already pinned it.
+        reconnect_settings.reconnect_cooldown_seconds = 0;
+        let decision_now = Utc::now() - ChronoDuration::seconds(120);
         {
             let mut runtime = state.inner.runtime.lock().await;
-            runtime.last_switch = Some(now - ChronoDuration::seconds(120));
+            runtime.last_switch = Some(decision_now);
         }
         {
-            apply_reconnect(&state, &reconnect_settings, &candidates, now)
+            apply_reconnect(&state, &reconnect_settings, &candidates, decision_now)
                 .await
                 .expect("switch after cooldown");
         }
         {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-            assert_eq!(runtime.last_switch, Some(now));
+            assert!(
+                runtime.last_switch.is_some_and(|value| value > decision_now),
+                "switch timestamp must be newer than the decision timestamp"
+            );
         }
     }
 
