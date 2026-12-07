@@ -214,88 +214,119 @@ pub(crate) async fn apply_reconnect(
     Ok(())
 }
 
+/// Cheap gates and target selection for one per-server event, computed before
+/// the connection permit is touched. `failed_test` selects the instant switch
+/// path; otherwise the vanished-server path is evaluated. Both need a live
+/// connection and a concrete target before a switch is even attempted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbeSwitchPlan {
+    current_id: Option<String>,
+    target: String,
+    failed_test: bool,
+}
+
+async fn probe_switch_plan(
+    state: &AppState,
+    settings: &Settings,
+    event: &ProbeServerEvent,
+    failed_test: bool,
+) -> Result<Option<ProbeSwitchPlan>, CommandError> {
+    if !settings.auto_reconnect_enabled || event.status != ProbeServerStatus::Done {
+        return Ok(None);
+    }
+    let current_id = {
+        let runtime = state.inner.runtime.lock().await;
+        if runtime.connection.status != ConnectionStatus::Connected {
+            return Ok(None);
+        }
+        runtime.connection.profile_id.clone()
+    };
+    let conn = state.inner.conn.lock().await;
+    if failed_test {
+        if !settings.reconnect_instant_on_failed_test
+            || current_id.as_deref() != Some(event.profile_id.as_str())
+        {
+            return Ok(None);
+        }
+        let enabled_ids: HashSet<String> = service_profile_repo::list_enabled(&conn)?
+            .into_iter()
+            .map(|service| service.id)
+            .collect();
+        if !is_failed_sample(event, &enabled_ids) {
+            return Ok(None);
+        }
+        Ok(best_excluding_current(&candidates(&conn)?, current_id.as_deref()).map(|target| {
+            ProbeSwitchPlan {
+                current_id,
+                target,
+                failed_test: true,
+            }
+        }))
+    } else {
+        Ok(missing_server_target(&conn, current_id.as_deref(), event)?.map(|target| {
+            ProbeSwitchPlan {
+                current_id,
+                target,
+                failed_test: false,
+            }
+        }))
+    }
+}
+
+/// Take the connection permit only for a real switch, then re-read the live
+/// connection state so a concurrent connect cannot be overwritten. No permit
+/// is held while a no-op decision is made.
+async fn apply_probe_switch_plan(
+    state: &AppState,
+    plan: ProbeSwitchPlan,
+) -> Result<(), CommandError> {
+    let Some(_permit) = state.try_connection_permit() else {
+        return Ok(());
+    };
+    let still_current = {
+        let runtime = state.inner.runtime.lock().await;
+        runtime.connection.status == ConnectionStatus::Connected
+            && runtime.connection.profile_id.as_deref() == plan.current_id.as_deref()
+    };
+    if !still_current {
+        return Ok(());
+    }
+    connect_impl(state, Some(plan.target)).await?;
+    if plan.failed_test {
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.last_switch = Some(Utc::now());
+    }
+    Ok(())
+}
+
 /// Switch immediately when the connected server has disappeared from the
-/// active feed and this probe sample can name a usable replacement. Takes the
-/// connection permit itself (skipping the tick when a manual connect owns it),
-/// never disconnects first and never records `last_switch` — the cooldown is
-/// for periodic reconnection, not for recovering from a vanished server.
+/// active feed and this probe sample can name a usable replacement. Never
+/// disconnects first and never records `last_switch` — the cooldown is for
+/// periodic reconnection, not for recovering from a vanished server.
 pub(crate) async fn switch_if_current_missing(
     state: &AppState,
     settings: &Settings,
     event: &ProbeServerEvent,
 ) -> Result<(), CommandError> {
-    let Some(_permit) = state.try_connection_permit() else {
+    let Some(plan) = probe_switch_plan(state, settings, event, false).await? else {
         return Ok(());
     };
-    if !settings.auto_reconnect_enabled {
-        return Ok(());
-    }
-
-    let current_id = {
-        let runtime = state.inner.runtime.lock().await;
-        if runtime.connection.status != ConnectionStatus::Connected {
-            return Ok(());
-        }
-        runtime.connection.profile_id.clone()
-    };
-    let target = {
-        let conn = state.inner.conn.lock().await;
-        missing_server_target(&conn, current_id.as_deref(), event)?
-    };
-    if let Some(target) = target {
-        connect_impl(state, Some(target)).await?;
-    }
-    Ok(())
+    apply_probe_switch_plan(state, plan).await
 }
 
 /// Switch away from the connected server when its just-finished probe sample
 /// failed, ignoring the reconnect cooldown. Never disconnects: with no passing
-/// candidate the live connection is kept. The connection permit is taken here
-/// so a manual connect is never stolen from; `last_switch` advances only after
-/// a successful switch.
+/// candidate the live connection is kept. `last_switch` advances only after a
+/// successful switch.
 pub(crate) async fn reconnect_on_failed_test(
     state: &AppState,
     settings: &Settings,
     event: &ProbeServerEvent,
 ) -> Result<(), CommandError> {
-    let Some(_permit) = state.try_connection_permit() else {
+    let Some(plan) = probe_switch_plan(state, settings, event, true).await? else {
         return Ok(());
     };
-    if !settings.auto_reconnect_enabled || !settings.reconnect_instant_on_failed_test {
-        return Ok(());
-    }
-    let current_id = {
-        let runtime = state.inner.runtime.lock().await;
-        if runtime.connection.status != ConnectionStatus::Connected {
-            return Ok(());
-        }
-        runtime.connection.profile_id.clone()
-    };
-    if current_id.as_deref() != Some(event.profile_id.as_str())
-        || event.status != ProbeServerStatus::Done
-    {
-        return Ok(());
-    }
-    let enabled_ids: HashSet<String> = {
-        let conn = state.inner.conn.lock().await;
-        service_profile_repo::list_enabled(&conn)?
-            .into_iter()
-            .map(|service| service.id)
-            .collect()
-    };
-    if !is_failed_sample(event, &enabled_ids) {
-        return Ok(());
-    }
-    let target = {
-        let conn = state.inner.conn.lock().await;
-        best_excluding_current(&candidates(&conn)?, current_id.as_deref())
-    };
-    if let Some(target) = target {
-        connect_impl(state, Some(target)).await?;
-        let mut runtime = state.inner.runtime.lock().await;
-        runtime.last_switch = Some(Utc::now());
-    }
-    Ok(())
+    apply_probe_switch_plan(state, plan).await
 }
 
 /// Adapts a probe cycle to trigger the vanished-server switch on every usable
@@ -316,37 +347,51 @@ impl ReconnectProgress {
 impl ProbeProgress for ReconnectProgress {
     fn on_server(&self, event: &ProbeServerEvent) {
         ProbeProgress::on_server(&TauriProgress, event);
-        if event.status == ProbeServerStatus::Done {
-            let missing_state = self.state.clone();
-            let missing_settings = self.settings.clone();
-            let missing_event = event.clone();
-            tokio::spawn(async move {
-                if let Err(error) =
-                    switch_if_current_missing(&missing_state, &missing_settings, &missing_event)
-                        .await
-                {
-                    crate::logging::debug_error("switch_if_current_missing", &error);
-                    crate::logging::warn_code(
-                        "switch_if_current_missing",
-                        crate::logging::error_code(&error),
-                    );
-                }
-            });
-            let failed_state = self.state.clone();
-            let failed_settings = self.settings.clone();
-            let failed_event = event.clone();
-            tokio::spawn(async move {
-                if let Err(error) =
-                    reconnect_on_failed_test(&failed_state, &failed_settings, &failed_event).await
-                {
+        if event.status != ProbeServerStatus::Done {
+            return;
+        }
+        let state = self.state.clone();
+        let settings = self.settings.clone();
+        let event = event.clone();
+        // One task owns both decisions: both target sets are computed before
+        // the permit is touched, so a no-op decision can never consume the
+        // permit and suppress the other switch for the same event.
+        tokio::spawn(async move {
+            let instant = match probe_switch_plan(&state, &settings, &event, true).await {
+                Ok(plan) => plan,
+                Err(error) => {
                     crate::logging::debug_error("reconnect_on_failed_test", &error);
                     crate::logging::warn_code(
                         "reconnect_on_failed_test",
                         crate::logging::error_code(&error),
                     );
+                    return;
                 }
-            });
-        }
+            };
+            let missing = match probe_switch_plan(&state, &settings, &event, false).await {
+                Ok(plan) => plan,
+                Err(error) => {
+                    crate::logging::debug_error("switch_if_current_missing", &error);
+                    crate::logging::warn_code(
+                        "switch_if_current_missing",
+                        crate::logging::error_code(&error),
+                    );
+                    return;
+                }
+            };
+            let Some(plan) = instant.or(missing) else {
+                return;
+            };
+            let op = if plan.failed_test {
+                "reconnect_on_failed_test"
+            } else {
+                "switch_if_current_missing"
+            };
+            if let Err(error) = apply_probe_switch_plan(&state, plan).await {
+                crate::logging::debug_error(op, &error);
+                crate::logging::warn_code(op, crate::logging::error_code(&error));
+            }
+        });
     }
 
     fn on_progress(&self, tested: usize, total: usize) {
@@ -793,5 +838,66 @@ mod tests {
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.status, ConnectionStatus::Disconnected);
         assert!(runtime.connection.profile_id.is_none());
+    }
+
+    /// A no-op decision must not consume the permit and suppress a real switch:
+    /// both plans are computed while the permit is already held by someone
+    /// else, then applied after it is released.
+    #[tokio::test]
+    async fn probe_switch_plans_survive_noop_permit_holder() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+        let permit = state.connection_permit().expect("hold connection permit");
+        let instant = probe_switch_plan(&state, &settings, &failed_event("current"), true)
+            .await
+            .expect("instant plan before permit");
+        let missing = probe_switch_plan(&state, &settings, &failed_event("current"), false)
+            .await
+            .expect("missing plan before permit");
+        assert_eq!(instant.as_ref().map(|plan| plan.target.as_str()), Some("fast"));
+        assert!(missing.is_none());
+        drop(permit);
+        apply_probe_switch_plan(&state, instant.expect("instant target"))
+            .await
+            .expect("apply instant switch later");
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+        assert!(runtime.last_switch.is_some_and(|value| value > now));
+        drop(runtime);
+
+        // Absent-server switch survives the failed-test task choosing a no-op.
+        let (_dir2, _listener2, state2, settings2, stopped2, _, port2) = setup(true).await;
+        prepare_connected(&state2, "current", port2, stopped2).await;
+        {
+            let conn = state2.inner.conn.lock().await;
+            conn.execute("DELETE FROM profiles WHERE id = 'current'", [])
+                .expect("remove current from feed");
+        }
+        let permit2 = state2.connection_permit().expect("hold connection permit");
+        let instant2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), true)
+            .await
+            .expect("instant no-op before permit");
+        let missing2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), false)
+            .await
+            .expect("missing plan before permit");
+        assert!(instant2.is_none());
+        assert_eq!(
+            missing2.as_ref().map(|plan| plan.target.as_str()),
+            Some("fast")
+        );
+        drop(permit2);
+        apply_probe_switch_plan(&state2, missing2.expect("missing target"))
+            .await
+            .expect("apply missing switch later");
+        let runtime2 = state2.inner.runtime.lock().await;
+        assert_eq!(runtime2.connection.profile_id.as_deref(), Some("fast"));
+        assert_eq!(
+            runtime2.connection.status,
+            ConnectionStatus::Connected
+        );
     }
 }
