@@ -35,7 +35,7 @@ export default function Settings({ mobile }: { mobile: boolean }) {
   const visibleTabs = mobile ? tabs.filter(({ value }) => value !== "updates") : tabs;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div className="@container flex h-full min-h-0 flex-col gap-3">
       <h2 className="text-lg font-semibold">Settings</h2>
       <Tabs
         value={tab}
@@ -43,14 +43,14 @@ export default function Settings({ mobile }: { mobile: boolean }) {
         className="flex min-h-0 flex-1 flex-col"
       >
         <TabsList
-          className={`grid shrink-0 gap-1 border-b border-border p-2 ${mobile ? "grid-cols-4" : "grid-cols-5"}`}
+          className={`grid shrink-0 gap-1 border-b border-border p-2 grid-cols-1 ${mobile ? "@min-[500px]:grid-cols-4" : "@min-[500px]:grid-cols-5"}`}
         >
           <TabsHighlight className="rounded-md bg-muted">
             {visibleTabs.map(({ value, label }) => (
               <TabsHighlightItem key={value} value={value} className="min-h-11 min-w-0">
                 <TabsTrigger
                   value={value}
-                  className="min-h-11 w-full min-w-0 break-words rounded-md px-1 py-1 text-center text-xs leading-tight font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground"
+                  className="min-h-11 w-full min-w-0 whitespace-nowrap rounded-md px-1 py-1 text-left text-xs leading-tight font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground @min-[500px]:text-center"
                 >
                   {label}
                 </TabsTrigger>
