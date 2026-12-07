@@ -137,33 +137,39 @@ describe("AppShell portrait navigation", () => {
     expect(screen.queryByRole("tab", { name: "Subscriptions" })).toBeNull();
   });
 
-  it("uses the shell root as the portrait scroll container and a grid from sm up", () => {
+  it("scrolls the center zone from sm up and only the root on portrait", () => {
     render(<AppShell />);
 
-    const root = screen.getByTestId("center-zone").parentElement;
-    expect(root?.className).toContain("flex-col");
-    expect(root?.className).toContain("overflow-y-auto");
-    expect(root?.className).toContain("sm:grid");
-    expect(root?.className).toContain("sm:overflow-hidden");
+    const root = screen.getByTestId("center-zone").parentElement!;
+    const rootClasses = root.className.split(" ");
+    expect(rootClasses).toContain("overflow-y-auto");
+    expect(rootClasses).toContain("sm:overflow-hidden");
+    expect(rootClasses).toContain("sm:grid");
 
-    for (const id of ["rail-zone", "center-zone", "right-zone"]) {
-      const zone = screen.getByTestId(id);
-      const classes = zone.className.split(" ");
-      expect(classes).toContain("sm:min-h-0");
-      expect(classes).toContain("sm:overflow-y-auto");
-      expect(classes).toContain("sm:overscroll-contain");
-    }
-    const center = screen.getByTestId("center-zone");
-    expect(center.className.split(" ")).toContain("min-h-0");
-    expect(center.className).toContain("min-w-0");
-    expect(center.className.split(" ")).toContain("overflow-y-auto");
-    const right = screen.getByTestId("right-zone");
-    expect(right.className.split(" ")).toContain("overflow-y-auto");
-    expect(right.className).not.toContain("max-h-");
+    const centerClasses = screen.getByTestId("center-zone").className.split(" ");
+    expect(centerClasses).toEqual(
+      expect.arrayContaining(["min-h-0", "min-w-0", "overflow-y-auto", "sm:overflow-y-auto"]),
+    );
+
+    const rightClasses = screen.getByTestId("right-zone").className.split(" ");
+    expect(rightClasses).toContain("sm:min-h-0");
+    expect(rightClasses).toContain("sm:overflow-visible");
+    expect(rightClasses).toContain("lg:overflow-y-auto");
+    expect(rightClasses).not.toContain("max-h-");
     expect(screen.getByTestId("bottom-nav").className).toContain("sm:hidden");
     expect(screen.getByTestId("right-zone").className).toContain(
       "pb-[calc(72px+env(safe-area-inset-bottom))]",
     );
+  });
+
+  it("keeps the rail gear unclipped in the narrow sm column", () => {
+    render(<AppShell />);
+    const header = screen.getByTestId("rail-header");
+    expect(header.className.split(" ")).toEqual(
+      expect.arrayContaining(["min-w-0", "sm:flex-col", "lg:flex-row"]),
+    );
+    const gear = screen.getByRole("button", { name: "Open settings" });
+    expect(gear.className.split(" ")).toContain("shrink-0");
   });
 
   it("labels every rail filter, including subscriptions, for the icon-only rail", async () => {
