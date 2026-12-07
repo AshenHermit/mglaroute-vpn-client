@@ -22,12 +22,21 @@ type NumberField =
   | "reconnectCooldownSeconds"
   | "localProxyPort";
 
+const NUMBER_FIELDS: readonly NumberField[] = [
+  "testIntervalMinutes",
+  "testTimeoutMs",
+  "testConcurrency",
+  "reconnectCooldownSeconds",
+  "localProxyPort",
+];
+
 type TextField = "pingUrl" | "proxyExclusions";
 
 export function SettingsForm() {
   const setSettings = useAppStore((store) => store.setSettings);
   const setNotice = useAppStore((store) => store.setNotice);
   const [form, setForm] = useState<Settings | null>(null);
+  const [drafts, setDrafts] = useState<Partial<Record<NumberField, string>>>({});
   const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
@@ -53,6 +62,7 @@ export function SettingsForm() {
   const reload = () => {
     setLoadFailed(false);
     setForm(null);
+    setDrafts({});
     void invoke("settings_get", SettingsSchema)
       .then((settings) => setForm(settings))
       .catch(() => {
@@ -66,9 +76,23 @@ export function SettingsForm() {
       const saved = await invoke("settings_update", SettingsSchema, patch);
       setForm(saved);
       setSettings(saved);
+      return true;
     } catch {
       setNotice("Could not save settings");
+      return false;
     }
+  };
+
+  const saveAll = async () => {
+    if (!form) return;
+    const patch: SettingsPatch = { ...form };
+    for (const field of NUMBER_FIELDS) {
+      const draft = drafts[field];
+      if (draft !== undefined && Number.isNaN(Number.parseInt(draft, 10))) {
+        delete patch[field];
+      }
+    }
+    if (await persist(patch)) setDrafts({});
   };
 
   if (loadFailed) {
@@ -99,13 +123,17 @@ export function SettingsForm() {
   };
 
   const setNumber = (field: NumberField) => (value: string) => {
+    setDrafts((previous) => ({ ...previous, [field]: value }));
     const parsed = Number.parseInt(value, 10);
-    setForm({ ...form, [field]: Number.isNaN(parsed) ? 0 : parsed });
+    if (Number.isNaN(parsed)) return;
+    setForm((current) => (current ? { ...current, [field]: parsed } : current));
   };
 
   const setText = (field: TextField) => (value: string) => {
     setForm({ ...form, [field]: value });
   };
+
+  const numberValue = (field: NumberField) => drafts[field] ?? String(form[field]);
 
   return (
     <Card>
@@ -138,29 +166,34 @@ export function SettingsForm() {
 
           <NumberInput
             label="Test interval (minutes)"
-            value={form.testIntervalMinutes}
+            placeholder="e.g. 15 minutes"
+            value={numberValue("testIntervalMinutes")}
             onChange={setNumber("testIntervalMinutes")}
           />
           <NumberInput
             label="Test timeout (ms)"
-            value={form.testTimeoutMs}
+            placeholder="e.g. 2000 ms"
+            value={numberValue("testTimeoutMs")}
             onChange={setNumber("testTimeoutMs")}
           />
           <NumberInput
             label="Test concurrency"
-            value={form.testConcurrency}
+            placeholder="1-20"
+            value={numberValue("testConcurrency")}
             onChange={setNumber("testConcurrency")}
             min={1}
             max={20}
           />
           <NumberInput
             label="Reconnect cooldown (seconds)"
-            value={form.reconnectCooldownSeconds}
+            placeholder="e.g. 60 seconds"
+            value={numberValue("reconnectCooldownSeconds")}
             onChange={setNumber("reconnectCooldownSeconds")}
           />
           <NumberInput
             label="Local proxy port"
-            value={form.localProxyPort}
+            placeholder="e.g. 1080"
+            value={numberValue("localProxyPort")}
             onChange={setNumber("localProxyPort")}
           />
           <div>
@@ -170,6 +203,7 @@ export function SettingsForm() {
             <Input
               id="ping-url"
               className="min-w-0"
+              placeholder="https://www.google.com/generate_204"
               value={form.pingUrl}
               onChange={(event) => setText("pingUrl")(event.target.value)}
             />
@@ -188,7 +222,7 @@ export function SettingsForm() {
           </div>
           </div>
         </div>
-        <Button className="mt-4 shrink-0" onClick={() => void persist(form)}>
+        <Button className="mt-4 shrink-0" onClick={() => void saveAll()}>
           Save settings
         </Button>
       </CardContent>
@@ -200,12 +234,14 @@ function NumberInput({
   label,
   value,
   onChange,
+  placeholder,
   min = 0,
   max,
 }: {
   label: string;
-  value: number;
+  value: number | string;
   onChange: (value: string) => void;
+  placeholder?: string;
   min?: number;
   max?: number;
 }) {
@@ -221,6 +257,7 @@ function NumberInput({
         type="number"
         min={min}
         max={max}
+        placeholder={placeholder}
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
