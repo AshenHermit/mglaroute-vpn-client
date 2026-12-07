@@ -58,7 +58,10 @@ export function ServerTable({
   });
 
   return (
-    <div className="w-full min-w-0 overflow-x-auto [&_td]:px-2 [&_th]:px-2 sm:[&_td]:px-3 sm:[&_th]:px-3">
+    <div
+      data-testid="server-rows"
+      className="min-h-0 w-full flex-1 overflow-y-auto overscroll-contain [&_td]:px-2 [&_th]:px-2 @min-[560px]:[&_td]:px-3 @min-[560px]:[&_th]:px-3"
+    >
       <Table aria-label="Servers" className="table-fixed">
         <colgroup>
           <col className="w-12" />
@@ -68,7 +71,7 @@ export function ServerTable({
           <col className="w-[64px] @min-[560px]:w-[70px]" />
           <col className="hidden @min-[560px]:table-column w-[60px] @min-[560px]:w-[80px]" />
         </colgroup>
-        <TableHead>
+        <TableHead className="sticky top-0 z-10">
           <TableRow>
             <TableHeaderCell className="whitespace-nowrap" />
             <TableHeaderCell className="whitespace-nowrap">
