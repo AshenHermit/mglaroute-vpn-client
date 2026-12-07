@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -24,7 +26,8 @@ use crate::platform::proxy_linux::LinuxProxy;
 #[cfg(windows)]
 use crate::platform::proxy_windows::WindowsProxy;
 use crate::platform::vpn::{NoopVpnBackend, VpnBackend};
-use crate::probe::scheduler::should_refetch;
+use crate::commands::probe::ReconnectProgress;
+use crate::probe::scheduler::{should_auto_test, should_refetch, AUTO_TEST_TICK};
 use crate::service_profiles::ensure_defaults_on_empty;
 use crate::state::{emit, MutationGuard, MutationPermit};
 use crate::storage::migrate;
@@ -794,12 +797,16 @@ pub async fn refetch_loop(state: AppState) {
     }
 }
 
-/// One-minute auto-test tick, gated by `auto_test_enabled`. `probe::run_impl`
-/// owns the reconnect decision and records the switch timestamp.
+/// Periodic auto-test loop. Ticks once a minute, but the user-facing
+/// `test_interval_minutes` gate owns when a cycle starts. An overdue cycle
+/// cancels the previous one through `start_probe()` so a stale stop cannot land
+/// in the next cycle; `probe::run_impl` owns the reconnect decision and records
+/// the switch timestamp.
 pub async fn auto_test_loop(state: AppState) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    let mut ticker = tokio::time::interval(AUTO_TEST_TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ticker.tick().await;
+    let mut last_started: Option<Instant> = None;
     loop {
         ticker.tick().await;
         let Ok(settings) = ({
@@ -808,23 +815,30 @@ pub async fn auto_test_loop(state: AppState) {
         }) else {
             continue;
         };
-        if settings.auto_test_enabled {
-            if let Ok(_permit) = state.probe_permit() {
-                let cancel = state.start_probe();
-                if let Err(error) = probe::run_impl(
-                    &state,
-                    true,
-                    cancel,
-                    &probe::ReconnectProgress::new(state.clone(), settings),
-                )
-                .await
-                {
-                    crate::logging::debug_error("auto_test", &error);
-                    crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
-                }
-                state.finish_probe();
-            }
+        if !should_auto_test(&settings, last_started, Instant::now()) {
+            continue;
         }
+        if state.probe_permit().is_err() {
+            // Manual Run test or another cycle owns the domain. Ownership stays
+            // with its starter; the next scheduled tick can try again.
+            continue;
+        }
+        // start_probe resets the cancel flag under the same lock as probe_cancel,
+        // so a stale stop cannot land in the freshly started cycle.
+        let cancel = state.start_probe();
+        last_started = Some(Instant::now());
+        if let Err(error) = probe::run_impl(
+            &state,
+            true,
+            cancel,
+            &ReconnectProgress::new(state.clone(), settings),
+        )
+        .await
+        {
+            crate::logging::debug_error("auto_test", &error);
+            crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
+        }
+        state.finish_probe();
     }
 }
 

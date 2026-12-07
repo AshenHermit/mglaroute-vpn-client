@@ -35,6 +35,8 @@ export type AppStore = {
   probeTesting: boolean;
   probeTestingIds: string[];
   probeCancelled: boolean;
+  /** One click is enough: the stop request is sent and the button locks. */
+  probeStopping: boolean;
   lastProbeFinishedAt: string | null;
   notice: string | null;
   noticeVariant: NoticeVariant;
@@ -53,6 +55,7 @@ export type AppStore = {
   setProbeStarted: (ids: string[]) => void;
   setProbeSettled: () => void;
   setProbeCancelled: () => void;
+  setProbeStopping: (stopping: boolean) => void;
   setProbeFinished: (result: ProbeResult) => void;
   setNotice: (notice: string | null, variant?: NoticeVariant) => void;
   setSelectedProfileId: (id: string | null) => void;
@@ -72,6 +75,7 @@ export const useAppStore = create<AppStore>((set) => ({
   probeTesting: false,
   probeTestingIds: [],
   probeCancelled: false,
+  probeStopping: false,
   lastProbeFinishedAt: null,
   notice: null,
   noticeVariant: "info",
@@ -111,11 +115,18 @@ export const useAppStore = create<AppStore>((set) => ({
       if (event.status === "cancelled") return highlight;
       // Patch the row from the terminal event itself. The database is written
       // only after the whole cycle, so waiting for `profile_list` would leave
-      // the table stale for the rest of the run. Empty serviceResults count as
-      // passing, matching the backend's `all()` over service results.
+      // the table stale for the rest of the run. Every enabled service must
+      // have a fresh result; missing results are not a pass.
       const latencyMs = event.status === "done" ? event.latencyMs : null;
+      const enabledServiceIds = new Set(
+        state.serviceProfiles.filter((profile) => profile.isEnabled).map((profile) => profile.id),
+      );
+      const reportedIds = new Set(event.serviceResults.map((result) => result.serviceProfileId));
+      const allServicesReported = [...enabledServiceIds].every((id) => reportedIds.has(id));
       const reachable =
-        event.status === "done" && event.serviceResults.every((result) => result.reachable);
+        event.status === "done" &&
+        allServicesReported &&
+        event.serviceResults.every((result) => result.reachable);
       const profiles = state.profiles.map((profile) =>
         profile.id === event.profileId ? { ...profile, latencyMs, reachable } : profile,
       );
@@ -136,12 +147,14 @@ export const useAppStore = create<AppStore>((set) => ({
   // The invoke promise is the authoritative end of a manual run: a fast
   // failure may emit no terminal `probe-server` event at all. Keep backend
   // `probeFinished` responsible for `probeCancelled`/`lastProbeFinishedAt`.
-  setProbeSettled: () => set({ probeTesting: false, probeTestingIds: [] }),
+  setProbeSettled: () => set({ probeTesting: false, probeTestingIds: [], probeStopping: false }),
   setProbeCancelled: () => set({ probeCancelled: true }),
+  setProbeStopping: (probeStopping) => set({ probeStopping }),
   setProbeFinished: (result) =>
     set({
       probeTesting: false,
       probeTestingIds: [],
+      probeStopping: false,
       probeCancelled: result.cancelled,
       lastProbeFinishedAt: result.finishedAt,
     }),

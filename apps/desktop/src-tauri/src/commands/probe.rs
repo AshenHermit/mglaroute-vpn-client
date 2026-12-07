@@ -12,7 +12,8 @@ use super::connection::connect_impl;
 use super::{AppState, CommandError, ConnectionStatus};
 use crate::probe::cycle::{
     persist_probe_samples, probe_cycle_detached, PersistOptions, ProbeOutcome, ProbeProgress,
-    ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress, XrayProbeTransport,
+    ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress,
+    XrayProbeTransport,
 };
 use crate::reconnect::{decide_reconnect, ReconnectDecision};
 use crate::storage::models::{Profile, Settings};
@@ -247,7 +248,7 @@ pub(crate) async fn switch_if_current_missing(
 /// per-server event (not only at `probe-finished`), while keeping the exact
 /// Tauri event payloads. The switch runs detached from the probe so it can
 /// take the connection permit without delaying the cycle.
-pub(crate) struct ReconnectProgress {
+pub struct ReconnectProgress {
     state: AppState,
     settings: Settings,
 }
