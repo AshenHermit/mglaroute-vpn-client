@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EVENTS, type Profile } from "@mglaroute/contracts";
@@ -78,7 +79,7 @@ describe("ConnectionPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Connect" }));
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_connect",
@@ -97,7 +98,7 @@ describe("ConnectionPanel", () => {
       } as never);
     });
 
-    expect(screen.getByText("Connected")).toBeTruthy();
+    expect(screen.getByTestId("connection-status").textContent).toBe("Connected");
     expect(screen.getByText(/10808/)).toBeTruthy();
   });
 
@@ -112,7 +113,7 @@ describe("ConnectionPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Connect" }));
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_connect",
@@ -134,7 +135,7 @@ describe("ConnectionPanel", () => {
     mockedInvoke.mockRejectedValueOnce(
       new CommandInvocationError("connection_connect", "connection_busy"),
     );
-    fireEvent.click(getByRole("button", { name: "Connect" }));
+    fireEvent.click(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Connect" }));
 
     await waitFor(() =>
       expect(useAppStore.getState().notice).toBe(
@@ -157,7 +158,7 @@ describe("ConnectionPanel", () => {
     mockedInvoke.mockRejectedValueOnce(
       new CommandInvocationError("connection_connect", "port_in_use"),
     );
-    fireEvent.click(getByRole("button", { name: "Connect" }));
+    fireEvent.click(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Connect" }));
 
     await waitFor(() =>
       expect(useAppStore.getState().notice).toBe(
@@ -179,7 +180,7 @@ describe("ConnectionPanel", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Connection faulted. Reconnect to continue.",
     );
-    const power = screen.getByRole("button", { name: "Reconnect" });
+    const power = within(screen.getByTestId("connection-details")).getByRole("button", { name: "Reconnect" });
     fireEvent.click(power);
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
@@ -210,7 +211,7 @@ describe("ConnectionPanel", () => {
       "connection_disconnect",
       expect.anything(),
     );
-    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+    expect(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Disconnect" })).toBeTruthy();
   });
 
   it("keeps Disconnect available while a backend-driven connection is in flight", async () => {
@@ -257,7 +258,7 @@ describe("ConnectionPanel", () => {
     act(() => {
       useConnectionStore.getState().setState(disconnected);
     });
-    expect(screen.getByRole("button", { name: "Connect" }).className).not.toContain(
+    expect(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Connect" }).className).not.toContain(
       "ring-primary",
     );
   });
@@ -341,5 +342,46 @@ describe("ConnectionPanel", () => {
       vi.advanceTimersByTime(5000);
     });
     expect(screen.getByTestId("connection-timer").textContent).toBe("00:00");
+  });
+
+  it("collapses connection facts behind a chevron until expanded", async () => {
+    act(() => {
+      useAppStore.setState({
+        profiles: [makeProfile("p-1", "node 1", "node.example.com")],
+        selectedProfileId: "p-1",
+      });
+    });
+    render(<ConnectionPanel />);
+
+    const compact = await screen.findByTestId("connection-compact");
+    expect(compact.textContent).toContain("node 1");
+    const toggle = screen.getByRole("button", { name: "Details" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("connection-details").className.split(" ")).toContain("hidden");
+
+    fireEvent.click(toggle);
+    expect(
+      screen.getByRole("button", { name: "Hide details" }).getAttribute("aria-expanded"),
+    ).toBe("true");
+    const details = screen.getByTestId("connection-details").className.split(" ");
+    expect(details).not.toContain("hidden");
+    expect(details).toContain("block");
+  });
+  it("connects from the compact header", async () => {
+    render(<ConnectionPanel />);
+    await screen.findByTestId("connection-compact");
+    mockedInvoke.mockResolvedValueOnce({
+      status: "connected",
+      profileId: null,
+      proxyPort: 10808,
+    } as never);
+    fireEvent.click(screen.getByRole("button", { name: "Compact: Connect" }));
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "connection_connect",
+        expect.anything(),
+        { profileId: null },
+      ),
+    );
   });
 });
