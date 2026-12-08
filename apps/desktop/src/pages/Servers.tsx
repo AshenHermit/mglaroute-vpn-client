@@ -169,6 +169,7 @@ export default function Servers() {
         <ServerTable
           profiles={visibleProfiles}
           testingIds={probeTestingIds}
+          probeRunning={probeTesting}
           selectedId={selectedProfileId}
           connectedId={connection.profileId}
           favorites={favorites}

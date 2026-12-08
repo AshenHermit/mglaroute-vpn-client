@@ -339,6 +339,12 @@ docs/superpowers/specs/   design docs
   its terminal event removes the highlight and immediately patches `latencyMs`
   and `reachable` in the table. `cancelled` removes the highlight but keeps the
   previous result. Payload shapes live in `packages/contracts/src/schemas.ts`.
+- During a probe run, rows without a positive `latencyMs` and outside
+  `probeTestingIds` show a dimmed `not tested yet` state in the State column;
+  their Delay stays `—`. Rows with `Testing...` or an existing result keep
+  their own state. The label is session-only UI state driven by
+  `probeTesting`: no new contract field, no `checkedAt` read, no write to
+  durable profile data. It disappears when the run settles or is cancelled.
 - Manual Run test sets only optimistic `probeTesting` on click (spinner, Stop
   test) and clears it in `finally`; it starts with `probeTestingIds: []` and
   never reads `test_concurrency`. A fast `probe_busy` or cycle error emits no

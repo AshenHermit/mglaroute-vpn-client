@@ -14,6 +14,8 @@ type ServerTableProps = {
   profiles: Profile[];
   /** Ids currently being probed, supplied by the probe UI. */
   testingIds?: string[];
+  /** True while a probe cycle is active; untested rows get a placeholder. */
+  probeRunning?: boolean;
   /** Session-only active target; drives the next Connect while disconnected. */
   selectedId?: string | null;
   /** Actual connected server from backend state; wins over selectedId. */
@@ -32,6 +34,10 @@ function isFailed(profile: Profile): boolean {
   );
 }
 
+function hasResult(profile: Profile): boolean {
+  return profile.latencyMs !== null && profile.latencyMs > 0;
+}
+
 const iconButtonClass =
   "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
 
@@ -39,6 +45,7 @@ const iconButtonClass =
 export function ServerTable({
   profiles,
   testingIds,
+  probeRunning = false,
   selectedId,
   connectedId,
   onSelect,
@@ -69,7 +76,7 @@ export function ServerTable({
           <col className="hidden @min-[640px]:table-column w-[90px]" />
           <col className="hidden @min-[640px]:table-column w-[120px]" />
           <col className="w-[64px] @min-[640px]:w-[70px]" />
-          <col className="hidden @min-[640px]:table-column w-[60px] @min-[640px]:w-[80px]" />
+          <col className="hidden @min-[640px]:table-column w-[120px] @min-[640px]:w-[120px]" />
         </colgroup>
         <TableHead className="sticky top-0 z-10">
           <TableRow>
@@ -102,6 +109,8 @@ export function ServerTable({
             sorted.map((profile) => {
               const failed = isFailed(profile);
               const isTesting = testing.has(profile.id);
+              const notTestedYet =
+                probeRunning && !isTesting && !hasResult(profile);
               const isConnected = connectedId === profile.id;
               const isActive = activeId === profile.id;
               const isFavorite = favoriteIds.has(profile.id);
@@ -128,7 +137,9 @@ export function ServerTable({
                   data-profile-id={profile.id}
                   data-active={isActive ? "true" : "false"}
                   className={`${isActive ? "bg-muted" : ""} ${
-                    failed ? "opacity-60 text-muted-foreground" : ""
+                    failed || notTestedYet
+                      ? "opacity-60 text-muted-foreground"
+                      : ""
                   }`}
                 >
                   <TableCell className="px-0 text-center h-11 w-11">
@@ -189,10 +200,22 @@ export function ServerTable({
                     {profile.address ?? "—"}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
-                    {isTesting ? "…" : failed ? "—" : `${profile.latencyMs} ms`}
+                    {isTesting
+                      ? "…"
+                      : notTestedYet
+                        ? "—"
+                        : failed
+                          ? "—"
+                          : `${profile.latencyMs} ms`}
                   </TableCell>
                   <TableCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
-                    {isTesting ? "Testing..." : failed ? "failed" : "ok"}
+                    {isTesting
+                      ? "Testing..."
+                      : notTestedYet
+                        ? "not tested yet"
+                        : failed
+                          ? "failed"
+                          : "ok"}
                   </TableCell>
                 </TableRow>
               );
