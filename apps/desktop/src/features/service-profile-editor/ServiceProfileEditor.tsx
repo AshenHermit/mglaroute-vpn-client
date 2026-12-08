@@ -85,11 +85,11 @@ export function ServiceProfileEditor() {
   };
 
   return (
-    <Card>
+    <Card className="max-h-full grid grid-rows-[auto_1fr]">
       <CardHeader>
         <CardTitle>Service profiles</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="overflow-y-auto">
         <div className="@container mb-4">
           <div className="grid gap-3 @lg:grid-cols-2">
             <div className="min-w-0">

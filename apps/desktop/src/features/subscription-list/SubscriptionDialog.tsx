@@ -9,7 +9,7 @@ import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
 import { Select } from "../../components/ui/field";
 import { Input } from "../../components/ui/input";
-import { Tabs } from '@animate-ui/react/primitives/radix-ui';
+import { Tabs, TabsList, TabsTrigger, TabsContent, TabsContents, TabsHighlight, TabsHighlightItem } from "../../components/ui/tabs";
 import { invoke } from "../../lib/invoke";
 import { useAppStore } from "../../stores/app.store";
 
@@ -207,12 +207,19 @@ export function SubscriptionDialog({
           />
         </div>
 
-        <Tabs.Root value={tab} onValueChange={(value) => setTab(value as "url" | "mglaroute")}>
-          <Tabs.List className="grid grid-cols-2 gap-1 border-b border-border p-1">
-            <Tabs.Trigger value="url">URL</Tabs.Trigger>
-            <Tabs.Trigger value="mglaroute">Mglaroute</Tabs.Trigger>
-          </Tabs.List>
-            <Tabs.Content value="url" className="space-y-1">
+        <Tabs value={tab} onValueChange={(value) => setTab(value as "url" | "mglaroute")}>
+          <TabsHighlight className="absolute inset-0 rounded-md bg-muted">
+            <TabsList variant="line" className="relative grid w-full grid-cols-2 gap-1 border-b border-border p-1">
+              <TabsHighlightItem value="url" className="flex-1">
+                <TabsTrigger value="url">URL</TabsTrigger>
+              </TabsHighlightItem>
+              <TabsHighlightItem value="mglaroute" className="flex-1">
+                <TabsTrigger value="mglaroute">Mglaroute</TabsTrigger>
+              </TabsHighlightItem>
+            </TabsList>
+          </TabsHighlight>
+          <TabsContents>
+            <TabsContent value="url" className="space-y-1">
               <label htmlFor="subscription-url" className="block text-xs text-muted-foreground">
                 Subscription URL
               </label>
@@ -222,9 +229,9 @@ export function SubscriptionDialog({
                 onChange={(event) => setUrl(event.target.value)}
                 placeholder="https://example.com/subscription"
               />
-            </Tabs.Content>
+            </TabsContent>
 
-            <Tabs.Content value="mglaroute" className="space-y-4">
+            <TabsContent value="mglaroute" className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor="feed-protocol" className="block text-xs text-muted-foreground">
@@ -357,8 +364,9 @@ export function SubscriptionDialog({
                 Anyone with this link can read the feed. It exposes server connections without
                 authentication — share carefully.
               </p>
-            </Tabs.Content>
-        </Tabs.Root>
+            </TabsContent>
+          </TabsContents>
+        </Tabs>
 
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>

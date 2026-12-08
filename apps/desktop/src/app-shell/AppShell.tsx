@@ -91,7 +91,7 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex h-[100dvh] min-h-0 w-full flex-col overflow-y-auto bg-background pt-[env(safe-area-inset-top)] text-foreground sm:grid sm:grid-cols-[72px_minmax(0,1fr)] sm:grid-rows-[auto_minmax(0,1fr)] sm:overflow-hidden sm:pt-0 lg:grid-cols-[240px_minmax(0,1fr)_320px] lg:grid-rows-1">
+    <div className="flex h-[100dvh] min-h-0 w-full flex-col overflow-y-auto bg-background pt-[env(safe-area-inset-top)] pb-(--bottom-nav-bar-height) text-foreground sm:grid sm:grid-cols-[72px_minmax(0,1fr)] sm:grid-rows-[auto_minmax(0,1fr)] sm:overflow-hidden sm:pt-0 lg:grid-cols-[240px_minmax(0,1fr)_320px] lg:grid-rows-1">
       <aside
         data-testid="rail-zone"
         className="order-2 min-w-0 shrink-0 sm:col-start-1 sm:row-span-2 sm:row-start-1 sm:min-h-0 sm:w-[72px] sm:overflow-y-auto lg:w-auto lg:row-span-1 sm:px-0 px-4"

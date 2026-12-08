@@ -27,7 +27,16 @@
   --ring: var(--primary);
   --destructive: oklch(0.70 0.19 22);  /* danger red */
   --radius: 0.75rem;
+
+  --bottom-nav-bar-height: 50px;
 }
+
+@media (min-width: theme('screens.sm')) { /* or 640px / 40rem */
+  :root {
+      --bottom-nav-bar-height: 0px;
+  }
+}
+
 @utility glass {
   background-color: color-mix(in oklch, var(--card) 72%, transparent);
   backdrop-filter: blur(16px);
@@ -56,6 +65,8 @@
   }
 }
 @layer base {
+
+
   * {
     scrollbar-width: thin;
     scrollbar-color: oklch(0.55 0 0) transparent;

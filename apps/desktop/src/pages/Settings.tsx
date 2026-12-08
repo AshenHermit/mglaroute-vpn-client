@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Tabs } from '@animate-ui/react/primitives/radix-ui';
+import { Tabs, TabsList, TabsTrigger, TabsContent, TabsContents, TabsHighlight, TabsHighlightItem } from "../components/ui/tabs";
 import { RoutingEditor } from "../features/routing-editor/RoutingEditor";
 import { ServiceProfileEditor } from "../features/service-profile-editor/ServiceProfileEditor";
 import { SettingsForm } from "../features/settings-form/SettingsForm";
@@ -29,42 +29,49 @@ export default function Settings({ mobile }: { mobile: boolean }) {
   return (
     <div className="@container flex h-full min-h-0 flex-col gap-3">
       <h2 className="text-lg font-semibold">Settings</h2>
-      <Tabs.Root
+      <Tabs
         value={tab}
         onValueChange={(value) => setTab(value as SettingsTab)}
-        // className="flex min-h-0 flex-1 flex-col"
+        className="flex min-h-0 flex-1 flex-col"
       >
-        <Tabs.List
-          // className={`grid shrink-0 gap-1 border-b border-border p-2 grid-cols-1 ${mobile ? "@min-[500px]:grid-cols-4" : "@min-[500px]:grid-cols-5"}`}
-        >
-            {visibleTabs.map(({ value, label }) => (
-              <Tabs.Trigger
-                key={value} value={value}
-                // className="min-h-11 w-full min-w-0 whitespace-nowrap rounded-md px-1 py-1 text-left text-xs leading-tight font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground @min-[500px]:text-center"
-              >
-                {label}
-              </Tabs.Trigger>
-            ))}
-        </Tabs.List>
+        <TabsHighlight className="absolute inset-0 rounded-md bg-muted">
+          <TabsList
+            variant="line"
+            className={`relative grid w-full shrink-0 gap-1 p-2 mb-4 grid-cols-2 !h-fit ${mobile ? "@min-[500px]:grid-cols-4" : "@min-[500px]:grid-cols-5"}`}
+          >
+              {visibleTabs.map(({ value, label }) => (
+                <TabsHighlightItem key={value} value={value} className="flex-1">
+                  <TabsTrigger
+                    value={value}
+                    className="min-h-11 w-full min-w-0 whitespace-nowrap rounded-md px-1 py-1 text-left text-xs leading-tight font-medium @min-[500px]:text-center"
+                  >
+                    {label}
+                  </TabsTrigger>
+                </TabsHighlightItem>
+              ))}
+          </TabsList>
+        </TabsHighlight>
 
-          <Tabs.Content value="subscriptions">
+        <TabsContents className="min-h-0 flex-1">
+          <TabsContent value="subscriptions" className="min-h-0 flex-1">
             <SubscriptionList />
-          </Tabs.Content>
-          <Tabs.Content value="serviceProfiles">
+          </TabsContent>
+          <TabsContent value="serviceProfiles" className="min-h-0 flex-1">
             <ServiceProfileEditor />
-          </Tabs.Content>
-          <Tabs.Content value="routing">
+          </TabsContent>
+          <TabsContent value="routing" className="min-h-0 flex-1">
             <RoutingEditor />
-          </Tabs.Content>
-          <Tabs.Content value="settings">
+          </TabsContent>
+          <TabsContent value="settings" className="min-h-0 flex-1">
             <SettingsForm />
-          </Tabs.Content>
+          </TabsContent>
           {!mobile && (
-            <Tabs.Content value="updates">
+            <TabsContent value="updates" className="min-h-0 flex-1">
               <UpdatePanel />
-            </Tabs.Content>
+            </TabsContent>
           )}
-      </Tabs.Root>
+        </TabsContents>
+      </Tabs>
     </div>
   );
 }
