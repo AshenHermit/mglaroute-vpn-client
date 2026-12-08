@@ -493,30 +493,7 @@ pub(crate) async fn run_impl(
     cancel: watch::Receiver<bool>,
     progress: &dyn ProbeProgress,
 ) -> Result<ProbeOutcome, CommandError> {
-    let inputs = {
-        let conn = state.inner.conn.lock().await;
-        Ok::<_, CommandError>((
-            settings_repo::get(&conn)?,
-            profile_repo::list_present_enabled(&conn)?,
-            service_profile_repo::list_enabled(&conn)?,
-        ))
-    };
-    let result = match inputs {
-        Ok((settings, profiles, services)) => {
-            run_profiles_impl(
-                state,
-                settings,
-                profiles,
-                services,
-                apply_reconnect,
-                cancel,
-                progress,
-                true,
-            )
-            .await
-        }
-        Err(error) => Err(error),
-    };
+    let result = run_impl_inner(state, apply_reconnect, cancel, progress).await;
     if result.is_err() {
         progress.on_finished(&ProbeOutcome {
             tested: 0,
@@ -526,6 +503,33 @@ pub(crate) async fn run_impl(
         });
     }
     result
+}
+
+async fn run_impl_inner(
+    state: &AppState,
+    apply_reconnect: bool,
+    cancel: watch::Receiver<bool>,
+    progress: &dyn ProbeProgress,
+) -> Result<ProbeOutcome, CommandError> {
+    let (settings, profiles, services) = {
+        let conn = state.inner.conn.lock().await;
+        (
+            settings_repo::get(&conn)?,
+            profile_repo::list_present_enabled(&conn)?,
+            service_profile_repo::list_enabled(&conn)?,
+        )
+    };
+    run_profiles_impl(
+        state,
+        settings,
+        profiles,
+        services,
+        apply_reconnect,
+        cancel,
+        progress,
+        true,
+    )
+    .await
 }
 
 async fn run_profiles_impl(
