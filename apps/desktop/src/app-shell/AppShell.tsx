@@ -22,6 +22,7 @@ export function AppShell() {
   const setNotice = useAppStore((store) => store.setNotice);
   const setClientVersion = useAppStore((store) => store.setClientVersion);
   const [view, setView] = useState<"servers" | "settings">("servers");
+  const [previousView, setPreviousView] = useState<"servers">("servers");
   const [bottomTab, setBottomTab] = useState<BottomTab>("connect");
   // Session-only: no persisted platform state. Default desktop until the
   // one-shot native call resolves, so older hosts keep their desktop surfaces.
@@ -84,7 +85,15 @@ export function AppShell() {
   const onOpenSettings = () => {
     setView("settings");
     setBottomTab("more");
-    scrollToZone("center-zone");
+  };
+  const onToggleSettings = () => {
+    if (view === "settings") {
+      setView(previousView);
+    } else {
+      setPreviousView(view as "servers");
+      setView("settings");
+      setBottomTab("more");
+    }
   };
   const onOpenServers = () => {
     setView("servers");
@@ -99,7 +108,8 @@ export function AppShell() {
       >
         <ServerRail
           mobile={mobile}
-          onOpenSettings={onOpenSettings}
+          isSettingsOpen={view === "settings"}
+          onToggleSettings={onToggleSettings}
           onOpenServers={onOpenServers}
         />
       </aside>

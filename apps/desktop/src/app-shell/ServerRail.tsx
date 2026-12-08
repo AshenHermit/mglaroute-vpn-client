@@ -42,11 +42,13 @@ function RailButton({
 /** Left navigation rail: real filters only, real durable-data counters. */
 export function ServerRail({
   mobile,
-  onOpenSettings,
+  isSettingsOpen,
+  onToggleSettings,
   onOpenServers,
 }: {
   mobile: boolean;
-  onOpenSettings: () => void;
+  isSettingsOpen: boolean;
+  onToggleSettings: () => void;
   onOpenServers: () => void;
 }) {
   const subscriptions = useAppStore((store) => store.subscriptions);
@@ -99,11 +101,13 @@ export function ServerRail({
         <button
           type="button"
           aria-label="Open settings"
-          onClick={onOpenSettings}
+          aria-pressed={isSettingsOpen}
+          onClick={onToggleSettings}
           className={cn(
             "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-border",
             "text-muted-foreground hover:bg-muted hover:text-foreground",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            isSettingsOpen && "bg-muted text-primary",
           )}
         >
           <Settings aria-hidden="true" className="h-5 w-5" />
