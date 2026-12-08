@@ -62,18 +62,22 @@ fn windows_install_mode_is_passive() {
 }
 
 #[test]
-fn capabilities_grant_updater_and_shell_open() {
+fn capabilities_grant_updater_without_shell_open() {
     let caps = capabilities();
     let permissions = caps
         .get("permissions")
         .and_then(Value::as_array)
         .expect("capability permissions must be an array");
-    for required in ["updater:default", "shell:allow-open"] {
-        assert!(
-            permissions
-                .iter()
-                .any(|permission| permission.as_str() == Some(required)),
-            "capability must grant {required}: {permissions:?}"
-        );
-    }
+    assert!(
+        permissions
+            .iter()
+            .any(|permission| permission.as_str() == Some("updater:default")),
+        "capability must grant updater:default: {permissions:?}"
+    );
+    assert!(
+        permissions
+            .iter()
+            .all(|permission| permission.as_str() != Some("shell:allow-open")),
+        "capability must not grant shell:allow-open; Rust validates release URLs: {permissions:?}"
+    );
 }
