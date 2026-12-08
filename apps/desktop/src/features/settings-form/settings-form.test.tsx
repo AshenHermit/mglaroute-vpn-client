@@ -186,6 +186,51 @@ describe("SettingsForm", () => {
     );
   });
 
+  it("keeps concurrent text edits on different fields", async () => {
+    render(<SettingsForm />);
+    const ping = (await screen.findByRole("textbox", {
+      name: /ping url/i,
+    })) as HTMLInputElement;
+    const exclusions = screen.getByRole("textbox", {
+      name: /proxy exclusions/i,
+    }) as HTMLInputElement;
+
+    fireEvent.change(ping, { target: { value: "https://ping.example/generate_204" } });
+    fireEvent.change(exclusions, { target: { value: "localhost,127.0.0.1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.objectContaining({
+          pingUrl: "https://ping.example/generate_204",
+          proxyExclusions: "localhost,127.0.0.1",
+        }),
+      ),
+    );
+  });
+
+  it("rolls back an optimistic toggle when persist fails", async () => {
+    render(<SettingsForm />);
+    const toggle = await screen.findByRole("switch", { name: /auto refetch/i });
+    mockedInvoke.mockImplementationOnce(async (name, patch) => {
+      expect(name).toBe("settings_update");
+      expect(patch).toEqual({ autoRefetchEnabled: false });
+      throw new Error("boom");
+    });
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", { name: /auto refetch/i }).getAttribute("aria-checked"),
+      ).toBe("true");
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "settings_update",
+      { autoRefetchEnabled: false },
+    );
+  });
+
   it("uses container queries for the settings fields", async () => {
     render(<SettingsForm />);
     const toggle = await screen.findByRole("switch", { name: /auto refetch/i });
