@@ -139,8 +139,15 @@ export function SettingsForm() {
   }
 
   const toggle = (field: BooleanField) => (checked: boolean) => {
-    setForm({ ...form, [field]: checked });
-    void persist({ [field]: checked });
+    const rollbackValue = form[field];
+    setForm((current) => (current ? { ...current, [field]: checked } : current));
+    void persist({ [field]: checked }).then((success) => {
+      if (!success) {
+        setForm((current) =>
+          current ? { ...current, [field]: rollbackValue } : current,
+        );
+      }
+    });
   };
 
   const setNumber = (field: NumberField) => (value: string) => {
@@ -151,7 +158,7 @@ export function SettingsForm() {
   };
 
   const setText = (field: TextField) => (value: string) => {
-    setForm({ ...form, [field]: value });
+    setForm((current) => (current ? { ...current, [field]: value } : current));
   };
 
   const numberValue = (field: NumberField) => drafts[field] ?? String(form[field]);
