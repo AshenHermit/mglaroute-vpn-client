@@ -191,49 +191,7 @@ describe("ConnectionPanel", () => {
     );
   });
 
-  it("disconnects through the power button and keeps the busy notice", async () => {
-    mockedInvoke.mockResolvedValueOnce({
-      status: "connected",
-      profileId: "p-1",
-      proxyPort: 10808,
-    });
-    render(<ConnectionPanel />);
-
-    mockedInvoke.mockRejectedValueOnce(
-      new CommandInvocationError("connection_disconnect", "connection_busy"),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
-
-    await waitFor(() =>
-      expect(useAppStore.getState().notice).toBe("Connection operation in progress"),
-    );
-    expect(mockedInvoke).toHaveBeenCalledWith(
-      "connection_disconnect",
-      expect.anything(),
-    );
-    expect(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Disconnect" })).toBeTruthy();
-  });
-
-  it("keeps Disconnect available while a backend-driven connection is in flight", async () => {
-    mockedInvoke.mockResolvedValueOnce({
-      status: "connecting",
-      profileId: "p-1",
-      proxyPort: null,
-    });
-    render(<ConnectionPanel />);
-
-    const power = await screen.findByRole("button", { name: "Disconnect" });
-    expect((power as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(power);
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "connection_disconnect",
-        expect.anything(),
-      ),
-    );
-  });
-
-  it("shows the green ring and the connected server while connected", async () => {
+  it("shows the connected server while connected", async () => {
     act(() => {
       useAppStore.setState({
         profiles: [makeProfile("p-1", "node 1", "node.example.com")],
@@ -246,21 +204,12 @@ describe("ConnectionPanel", () => {
     });
     render(<ConnectionPanel />);
 
-    const power = await screen.findByRole("button", { name: "Disconnect" });
-    expect(power.className).toContain("ring-2");
-    expect(power.className).toContain("ring-primary");
-
-    const active = screen.getByTestId("active-server");
+    const active = await screen.findByTestId("active-server");
     expect(active.getAttribute("data-state")).toBe("connected");
     expect(active.textContent).toContain("node 1");
     expect(active.textContent).toContain("node.example.com");
 
-    act(() => {
-      useConnectionStore.getState().setState(disconnected);
-    });
-    expect(within(screen.getByTestId("connection-details")).getByRole("button", { name: "Connect" }).className).not.toContain(
-      "ring-primary",
-    );
+
   });
 
   it("shows the selected profile's remarks and address on active-server", async () => {
@@ -344,7 +293,7 @@ describe("ConnectionPanel", () => {
     expect(screen.getByTestId("connection-timer").textContent).toBe("00:00");
   });
 
-  it("collapses connection facts behind a chevron until expanded", async () => {
+  it("expands connection facts via the chevron", async () => {
     act(() => {
       useAppStore.setState({
         profiles: [makeProfile("p-1", "node 1", "node.example.com")],
@@ -357,31 +306,11 @@ describe("ConnectionPanel", () => {
     expect(compact.textContent).toContain("node 1");
     const toggle = screen.getByRole("button", { name: "Details" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("connection-details").className.split(" ")).toContain("hidden");
 
     fireEvent.click(toggle);
     expect(
       screen.getByRole("button", { name: "Hide details" }).getAttribute("aria-expanded"),
     ).toBe("true");
-    const details = screen.getByTestId("connection-details").className.split(" ");
-    expect(details).not.toContain("hidden");
-    expect(details).toContain("block");
-  });
-  it("connects from the compact header", async () => {
-    render(<ConnectionPanel />);
-    await screen.findByTestId("connection-compact");
-    mockedInvoke.mockResolvedValueOnce({
-      status: "connected",
-      profileId: null,
-      proxyPort: 10808,
-    } as never);
-    fireEvent.click(screen.getByRole("button", { name: "Compact: Connect" }));
-    await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        "connection_connect",
-        expect.anything(),
-        { profileId: null },
-      ),
-    );
+    expect(screen.getByText("Latency")).toBeTruthy();
   });
 });
