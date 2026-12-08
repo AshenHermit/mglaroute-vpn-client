@@ -47,7 +47,6 @@ describe("SettingsForm", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "settings_update",
-        expect.anything(),
         { autoRefetchEnabled: false },
       ),
     );
@@ -65,7 +64,6 @@ describe("SettingsForm", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "settings_update",
-        expect.anything(),
         expect.objectContaining({ testConcurrency: 12 }),
       ),
     );
@@ -93,7 +91,6 @@ describe("SettingsForm", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "settings_update",
-        expect.anything(),
         { reconnectInstantOnFailedTest: true },
       ),
     );
@@ -136,7 +133,7 @@ describe("SettingsForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
 
     await waitFor(() => expect(mockedInvoke).toHaveBeenCalledTimes(2));
-    const patch = mockedInvoke.mock.calls[1][2] as Record<string, unknown>;
+    const patch = mockedInvoke.mock.calls[1][1] as Record<string, unknown>;
     expect(patch).not.toHaveProperty("testConcurrency");
     expect(Object.keys(patch).length).toBeGreaterThan(0);
   });
@@ -171,7 +168,6 @@ describe("SettingsForm", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "settings_update",
-        expect.anything(),
         expect.objectContaining({ testCurrentServerEnabled: true }),
       ),
     );
@@ -185,7 +181,6 @@ describe("SettingsForm", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "settings_update",
-        expect.anything(),
         expect.objectContaining({ testCurrentServerIntervalSeconds: 45 }),
       ),
     );

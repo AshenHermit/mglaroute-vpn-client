@@ -1,11 +1,5 @@
-import {
-  RoutingProfileSchema,
-  RoutingRuleSchema,
-  type RoutingProfile,
-  type RoutingRule,
-} from "@mglaroute/contracts";
+import type { RoutingProfile, RoutingRule } from "@mglaroute/contracts";
 import { useCallback, useEffect, useState } from "react";
-import { z } from "zod";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Select, Textarea } from "../../components/ui/field";
@@ -62,7 +56,7 @@ export function RoutingEditor() {
   const refresh = useCallback(
     async (preferredId?: string | null) => {
       try {
-        const rows = await invoke("routing_profile_list", RoutingProfileSchema.array());
+        const rows = await invoke("routing_profile_list");
         setProfiles(rows);
         const selected =
           preferredId && rows.some((profile) => profile.id === preferredId)
@@ -73,7 +67,7 @@ export function RoutingEditor() {
           setRules([]);
           return;
         }
-        const nextRules = await invoke("routing_rule_list", RoutingRuleSchema.array(), {
+        const nextRules = await invoke("routing_rule_list", {
           profileId: selected,
         });
         setRules(nextRules);
@@ -93,7 +87,7 @@ export function RoutingEditor() {
     setDraft(null);
     setSelectedProfileId(profileId);
     try {
-      const rows = await invoke("routing_rule_list", RoutingRuleSchema.array(), {
+      const rows = await invoke("routing_rule_list", {
         profileId,
       });
       setRules(rows);
@@ -110,7 +104,7 @@ export function RoutingEditor() {
     }
     setError(null);
     try {
-      const created = await invoke("routing_profile_create", RoutingProfileSchema, {
+      const created = await invoke("routing_profile_create", {
         name,
       });
       setNewProfileName("");
@@ -122,7 +116,7 @@ export function RoutingEditor() {
 
   const activateProfile = async (profile: RoutingProfile) => {
     try {
-      await invoke("routing_profile_activate", RoutingProfileSchema, { id: profile.id });
+      await invoke("routing_profile_activate", { id: profile.id });
       await refresh(selectedProfileId);
     } catch {
       setNotice("Could not activate routing profile");
@@ -131,7 +125,7 @@ export function RoutingEditor() {
 
   const toggleProfile = async (profile: RoutingProfile) => {
     try {
-      await invoke("routing_profile_update", RoutingProfileSchema, {
+      await invoke("routing_profile_update", {
         id: profile.id,
         name: profile.name,
         enabled: !profile.enabled,
@@ -163,12 +157,12 @@ export function RoutingEditor() {
     setError(null);
     try {
       if (draft.id) {
-        await invoke("routing_rule_update", RoutingRuleSchema, {
+        await invoke("routing_rule_update", {
           id: draft.id,
           ...payload,
         });
       } else {
-        await invoke("routing_rule_create", RoutingRuleSchema, {
+        await invoke("routing_rule_create", {
           profileId: selectedProfileId,
           ...payload,
         });
@@ -182,7 +176,7 @@ export function RoutingEditor() {
 
   const toggleRule = async (rule: RoutingRule) => {
     try {
-      await invoke("routing_rule_update", RoutingRuleSchema, {
+      await invoke("routing_rule_update", {
         id: rule.id,
         remark: rule.remark,
         enabled: !rule.enabled,
@@ -200,7 +194,7 @@ export function RoutingEditor() {
   const removeRule = async () => {
     if (!draft?.id) return;
     try {
-      await invoke("routing_rule_remove", z.null(), { id: draft.id });
+      await invoke("routing_rule_remove", { id: draft.id });
       setDraft(null);
       await refresh(selectedProfileId);
     } catch {
@@ -211,7 +205,7 @@ export function RoutingEditor() {
   const reorderRule = async (direction: -1 | 1) => {
     if (!draft?.id) return;
     try {
-      await invoke("routing_rule_reorder", z.null(), {
+      await invoke("routing_rule_reorder", {
         id: draft.id,
         direction,
       });

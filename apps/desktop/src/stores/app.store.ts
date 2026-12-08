@@ -1,19 +1,4 @@
-import {
-  EVENTS,
-  ProbeResultSchema,
-  ProbeServerEventSchema,
-  ProfileSchema,
-  SubscriptionSchema,
-  UpdateProgressEventSchema,
-  type ProbeResult,
-  type ProbeServerEvent,
-  type Profile,
-  type ServiceProfile,
-  type Settings,
-  type Subscription,
-  type UpdateInfo,
-  type UpdateProgressEvent,
-} from "@mglaroute/contracts";
+import { EVENTS, type ProbeResult, type ProbeServerEvent, type Profile, type ServiceProfile, type Settings, type Subscription, type UpdateInfo, type UpdateProgressEvent, ProbeServerEventSchema, UpdateProgressEventSchema, ProbeResultSchema } from "@mglaroute/contracts";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -251,14 +236,14 @@ export function useBackendEvents(): void {
         );
         // Re-fetch so status badges (e.g. error) and newly imported servers
         // appear without a page remount or a full restart.
-        void invoke("subscription_list", SubscriptionSchema.array())
+        void invoke("subscription_list")
           .then((rows) => {
             if (active) setSubscriptions(rows);
           })
           .catch(() => {
             // Never log native error text: it can echo subscription URLs.
           });
-        void invoke("profile_list", ProfileSchema.array())
+        void invoke("profile_list")
           .then((rows) => {
             if (active) setProfiles(rows);
           })

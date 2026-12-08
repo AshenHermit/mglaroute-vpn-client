@@ -1,8 +1,4 @@
-import {
-  ConnectionStateSchema,
-  EVENTS,
-  type ConnectionState,
-} from "@mglaroute/contracts";
+import { EVENTS, type ConnectionState, ConnectionStateSchema } from "@mglaroute/contracts";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { create } from "zustand";

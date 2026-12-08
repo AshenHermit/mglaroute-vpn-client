@@ -32,7 +32,6 @@ describe("ServiceProfileEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "service_profile_list",
-        expect.anything(),
       ),
     );
 
@@ -56,7 +55,6 @@ describe("ServiceProfileEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "service_profile_create",
-        expect.anything(),
         {
           name: "Critical services",
           testUrls: ["https://svc.example/health"],

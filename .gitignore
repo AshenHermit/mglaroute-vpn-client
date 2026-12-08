@@ -10,6 +10,7 @@ apps/desktop/src-tauri/gen/schemas/
 coverage/
 .env*
 !.env.example
+.desloppify/
 *.log
 .DS_Store
 .opencode/index

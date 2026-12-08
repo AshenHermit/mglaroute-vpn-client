@@ -1,4 +1,4 @@
-import { UpdateInfoSchema, type UpdateInfo } from "@mglaroute/contracts";
+import { type UpdateInfo } from "@mglaroute/contracts";
 import { useEffect, useRef } from "react";
 import { invoke } from "../../lib/invoke";
 import { useAppStore } from "../../stores/app.store";
@@ -28,7 +28,7 @@ export function useUpdateCheck(): void {
     let active = true;
 
     const check = () => {
-      void invoke("update_check", UpdateInfoSchema.nullable())
+      void invoke("update_check")
         .then((info) => {
           if (!active) return;
           if (info === null && displayed.current !== null) {

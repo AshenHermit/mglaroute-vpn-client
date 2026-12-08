@@ -1,4 +1,4 @@
-import { ConnectionStateSchema, type Profile } from "@mglaroute/contracts";
+import { type Profile } from "@mglaroute/contracts";
 import { Power, ChevronDown } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
@@ -61,7 +61,7 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
 
   useEffect(() => {
     let active = true;
-    void invoke("connection_status", ConnectionStateSchema)
+    void invoke("connection_status")
       .then((current) => {
         if (active) setState(current);
       })
@@ -86,7 +86,7 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
   const connect = async () => {
     setBusy(true);
     try {
-      const next = await invoke("connection_connect", ConnectionStateSchema, {
+      const next = await invoke("connection_connect", {
         profileId: selectedProfileId,
       });
       setState(next);
@@ -116,7 +116,7 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
   const disconnect = async () => {
     setBusy(true);
     try {
-      const next = await invoke("connection_disconnect", ConnectionStateSchema);
+      const next = await invoke("connection_disconnect");
       setState(next);
     } catch (error) {
       if (commandErrorCode(error) === "connection_busy") {

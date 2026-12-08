@@ -85,7 +85,7 @@ describe("UpdatePanel", () => {
     render(<UpdatePanel />);
     fireEvent.click(screen.getByRole("button", { name: "Install update" }));
 
-    expect(mockedInvoke).toHaveBeenCalledWith("update_install", expect.anything());
+    expect(mockedInvoke).toHaveBeenCalledWith("update_install");
     expect(useAppStore.getState().updateInstalling).toBe(true);
 
     await act(async () => {
@@ -106,7 +106,7 @@ describe("UpdatePanel", () => {
     render(<UpdatePanel />);
     fireEvent.click(screen.getByRole("button", { name: "Open release page" }));
 
-    expect(mockedInvoke).toHaveBeenCalledWith("update_open_releases", expect.anything(), {
+    expect(mockedInvoke).toHaveBeenCalledWith("update_open_releases", {
       url: info.releaseUrl,
     });
     expect(useAppStore.getState().updateInstalling).toBe(true);

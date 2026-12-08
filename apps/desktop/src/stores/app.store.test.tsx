@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Profile, Subscription, UpdateInfo } from "@mglaroute/contracts";
-import { z } from "zod";
 
 vi.mock("../lib/invoke", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -269,7 +268,7 @@ describe("app store backend events", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Stop test" }));
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("probe_cancel", z.boolean()),
+      expect(mockedInvoke).toHaveBeenCalledWith("probe_cancel",),
     );
     expect(
       (screen.getByRole("button", { name: "Stopping…" }) as HTMLButtonElement).disabled,

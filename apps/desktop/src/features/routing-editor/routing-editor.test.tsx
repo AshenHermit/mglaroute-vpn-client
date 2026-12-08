@@ -62,7 +62,7 @@ describe("RoutingEditor", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === "routing_profile_list") return profiles as never;
       if (command === "routing_rule_list") {
         const profileId = (args as { profileId?: string } | undefined)?.profileId;
@@ -105,7 +105,6 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "routing_rule_list",
-        expect.anything(),
         { profileId: "rp-1" },
       ),
     );
@@ -117,7 +116,6 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "routing_rule_list",
-        expect.anything(),
         { profileId: "rp-2" },
       ),
     );
@@ -147,7 +145,6 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "routing_rule_create",
-        expect.anything(),
         {
           profileId: "rp-1",
           remark: "Custom",
@@ -169,7 +166,6 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "routing_rule_update",
-        expect.anything(),
         {
           id: "rr-1",
           remark: "Private networks",
@@ -187,7 +183,6 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "routing_rule_reorder",
-        expect.anything(),
         { id: "rr-1", direction: 1 },
       ),
     );
@@ -202,7 +197,6 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "routing_profile_activate",
-        expect.anything(),
         { id: "rp-2" },
       ),
     );
@@ -220,7 +214,6 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "routing_profile_create",
-        expect.anything(),
         { name: "New profile" },
       ),
     );

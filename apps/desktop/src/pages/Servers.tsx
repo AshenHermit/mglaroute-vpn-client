@@ -1,11 +1,5 @@
-import {
-  ConnectionStateSchema,
-  ProbeResultSchema,
-  type Profile,
-  ProfileSchema,
-} from "@mglaroute/contracts";
+import type { Profile } from "@mglaroute/contracts";
 import { useMemo, useState } from "react";
-import { z } from "zod";
 import { Button } from "../components/ui/button";
 import {
   Card,
@@ -65,7 +59,7 @@ export default function Servers() {
       return;
     }
     try {
-      const next = await invoke("connection_connect", ConnectionStateSchema, {
+      const next = await invoke("connection_connect", {
         profileId,
       });
       setConnectionState(next);
@@ -84,8 +78,8 @@ export default function Servers() {
   const runProbe = async () => {
     setProbeStarted(profiles.map((profile) => profile.id));
     try {
-      const result = await invoke("probe_run", ProbeResultSchema);
-      const rows = await invoke("profile_list", ProfileSchema.array());
+      const result = await invoke("probe_run");
+      const rows = await invoke("profile_list");
       setProfiles(rows);
       setNotice(
         result.cancelled ? "Test cancelled" : `Tested ${result.tested} servers`,
@@ -111,7 +105,7 @@ export default function Servers() {
     // backend command is still in flight or the window is busy.
     setProbeStopping(true);
     try {
-      await invoke("probe_cancel", z.boolean());
+      await invoke("probe_cancel");
     } catch {
       setProbeStopping(false);
       setNotice("Could not stop server test");
