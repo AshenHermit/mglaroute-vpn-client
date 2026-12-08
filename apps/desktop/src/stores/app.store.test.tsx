@@ -227,7 +227,7 @@ describe("app store backend events", () => {
       useAppStore.setState({
         profiles: [server, { ...importedServer, id: "p-2", serverId: "p-2" }],
       });
-      useAppStore.getState().setProbeStarted(2);
+      useAppStore.getState().setProbeStarted(["p-1", "p-2"]);
       useAppStore.getState().setProbeServer({
         profileId: "p-1",
         status: "testing",
