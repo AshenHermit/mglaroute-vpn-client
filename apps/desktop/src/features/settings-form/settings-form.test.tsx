@@ -15,6 +15,8 @@ const settings = {
   refetchIntervalMinutes: 60,
   autoTestEnabled: true,
   testIntervalMinutes: 10,
+  testCurrentServerEnabled: false,
+  testCurrentServerIntervalSeconds: 30,
   testTimeoutMs: 2000,
   testConcurrency: 10,
   autoReconnectEnabled: false,
@@ -153,6 +155,35 @@ describe("SettingsForm", () => {
     expect(
       await screen.findByRole("switch", { name: /auto refetch/i }),
     ).toBeTruthy();
+  });
+
+  it("persists current-server test settings", async () => {
+    render(<SettingsForm />);
+
+    const toggle = await screen.findByRole("switch", { name: /test current server/i });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.anything(),
+        expect.objectContaining({ testCurrentServerEnabled: true }),
+      ),
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: /current server probe interval/i,
+    });
+    expect((input as HTMLInputElement).value).toBe("30");
+    fireEvent.change(input, { target: { value: "45" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.anything(),
+        expect.objectContaining({ testCurrentServerIntervalSeconds: 45 }),
+      ),
+    );
   });
 
   it("uses container queries for the settings fields", async () => {
