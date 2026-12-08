@@ -60,16 +60,16 @@ export function ServerTable({
   return (
     <div
       data-testid="server-rows"
-      className="min-h-0 w-full flex-1 overflow-y-auto overscroll-contain [&_td]:px-2 [&_th]:px-2 @min-[560px]:[&_td]:px-3 @min-[560px]:[&_th]:px-3"
+      className="min-h-0 w-full flex-1 overflow-y-auto [&_td]:px-2 [&_th]:px-2 @min-[640px]:[&_td]:px-3 @min-[640px]:[&_th]:px-3"
     >
       <Table aria-label="Servers" className="table-fixed">
         <colgroup>
-          <col className="w-12" />
+          <col className="w-14" />
           <col className="w-auto" />
-          <col className="hidden @min-[560px]:table-column w-[90px]" />
-          <col className="hidden @min-[560px]:table-column w-[120px]" />
-          <col className="w-[64px] @min-[560px]:w-[70px]" />
-          <col className="hidden @min-[560px]:table-column w-[60px] @min-[560px]:w-[80px]" />
+          <col className="hidden @min-[640px]:table-column w-[90px]" />
+          <col className="hidden @min-[640px]:table-column w-[120px]" />
+          <col className="w-[64px] @min-[640px]:w-[70px]" />
+          <col className="hidden @min-[640px]:table-column w-[60px] @min-[640px]:w-[80px]" />
         </colgroup>
         <TableHead className="sticky top-0 z-10">
           <TableRow>
@@ -77,16 +77,16 @@ export function ServerTable({
             <TableHeaderCell className="whitespace-nowrap">
               Server
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               Protocol
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               Address
             </TableHeaderCell>
             <TableHeaderCell className="whitespace-nowrap">
               Delay
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               State
             </TableHeaderCell>
           </TableRow>
@@ -131,7 +131,7 @@ export function ServerTable({
                     failed ? "opacity-60 text-muted-foreground" : ""
                   }`}
                 >
-                  <TableCell className="px-0 text-center">
+                  <TableCell className="px-0 text-center h-11 w-11">
                     <button
                       type="button"
                       data-testid="server-power"
@@ -147,7 +147,7 @@ export function ServerTable({
                       <Power aria-hidden="true" className="h-4 w-4" />
                     </button>
                   </TableCell>
-                  <TableCell className="truncate" title={name}>
+                  <TableCell className="truncate pl-4" title={name}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="min-w-0 truncate" title={name}>
                         {name}
@@ -177,13 +177,13 @@ export function ServerTable({
                     </div>
                   </TableCell>
                   <TableCell
-                    className="hidden truncate @min-[560px]:table-cell"
+                    className="hidden truncate @min-[640px]:table-cell"
                     title={profile.protocol ?? undefined}
                   >
                     {profile.protocol ?? "—"}
                   </TableCell>
                   <TableCell
-                    className="hidden truncate @min-[560px]:table-cell"
+                    className="hidden truncate @min-[640px]:table-cell"
                     title={profile.address ?? undefined}
                   >
                     {profile.address ?? "—"}
@@ -191,7 +191,7 @@ export function ServerTable({
                   <TableCell className="whitespace-nowrap">
                     {isTesting ? "…" : failed ? "—" : `${profile.latencyMs} ms`}
                   </TableCell>
-                  <TableCell className="hidden whitespace-nowrap @min-[560px]:table-cell">
+                  <TableCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
                     {isTesting ? "Testing..." : failed ? "failed" : "ok"}
                   </TableCell>
                 </TableRow>

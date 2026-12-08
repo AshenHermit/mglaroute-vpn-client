@@ -1,8 +1,8 @@
 import { PlatformInfoSchema, ProfileSchema, SubscriptionSchema } from "@mglaroute/contracts";
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { ConnectionPanel } from "../features/connection-panel/ConnectionPanel";
 import { invoke } from "../lib/invoke";
+import { ConnectionPanel } from "../features/connection-panel/ConnectionPanel";
 import Servers from "../pages/Servers";
 import Settings from "../pages/Settings";
 import { useAppStore } from "../stores/app.store";
@@ -91,10 +91,10 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex h-[100dvh] min-h-0 w-full flex-col overflow-y-auto bg-background text-foreground sm:grid sm:grid-cols-[72px_minmax(0,1fr)] sm:grid-rows-[auto_minmax(0,1fr)] sm:overflow-hidden lg:grid-cols-[240px_minmax(0,1fr)_320px] lg:grid-rows-1">
+    <div className="flex h-[100dvh] min-h-0 w-full flex-col overflow-y-auto bg-background pt-[env(safe-area-inset-top)] text-foreground sm:grid sm:grid-cols-[72px_minmax(0,1fr)] sm:grid-rows-[auto_minmax(0,1fr)] sm:overflow-hidden sm:pt-0 lg:grid-cols-[240px_minmax(0,1fr)_320px] lg:grid-rows-1">
       <aside
         data-testid="rail-zone"
-        className="order-2 min-w-0 shrink-0 border-b border-border sm:col-start-1 sm:row-span-2 sm:row-start-1 sm:min-h-0 sm:w-[72px] sm:overflow-y-auto sm:overscroll-contain sm:border-b-0 sm:border-r lg:order-1 lg:w-auto lg:row-span-1"
+        className="order-2 min-w-0 shrink-0 sm:col-start-1 sm:row-span-2 sm:row-start-1 sm:min-h-0 sm:w-[72px] sm:overflow-y-auto lg:w-auto lg:row-span-1 sm:px-0 px-4"
       >
         <ServerRail
           mobile={mobile}
@@ -105,14 +105,14 @@ export function AppShell() {
 
       <main
         data-testid="center-zone"
-        className="@container order-3 min-h-0 min-w-0 shrink-0 overflow-y-auto p-4 pb-[calc(72px+env(safe-area-inset-bottom))] sm:col-start-2 sm:row-start-2 sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain sm:pb-4 lg:order-2 lg:row-start-1 lg:p-6 lg:pb-6"
+        className="@container order-3 min-h-0 min-w-0 shrink-0 overflow-y-auto p-4 sm:col-start-2 sm:row-start-2 sm:min-h-0 sm:overflow-y-auto sm:pb-4 lg:order-2 lg:row-start-1 lg:pr-0"
       >
         {view === "settings" ? <Settings mobile={mobile} /> : <Servers />}
       </main>
 
       <section
         data-testid="right-zone"
-        className="@container order-1 min-w-0 shrink-0 overflow-y-auto overscroll-contain border-t border-border p-4 pb-[calc(72px+env(safe-area-inset-bottom))] sm:col-start-2 sm:row-start-1 sm:min-h-0 sm:overflow-visible sm:border-l sm:border-t-0 sm:pb-4 lg:order-3 lg:col-start-3 lg:overflow-y-auto lg:overscroll-contain"
+        className="@container order-1 min-w-0 shrink-0 overflow-y-auto p-4 sm:col-start-2 sm:row-start-1 sm:min-h-0 sm:overflow-visible sm:pb-0 lg:pb-4 lg:col-start-3 lg:overflow-y-auto lg:overscroll-contain"
       >
         <ConnectionPanel mobile={mobile} />
       </section>

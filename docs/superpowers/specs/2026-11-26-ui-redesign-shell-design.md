@@ -204,7 +204,7 @@ Reference-derived structure:
 ### 4. Responsive behaviour (CSS only, no mobile targets)
 
 Root shell uses `h-[100dvh] min-h-0 w-full overflow-hidden`; every pane gets
-`min-h-0 min-w-0 overflow-y-auto overscroll-contain`.
+`min-h-0 min-w-0 overflow-y-auto`.
 
 | Width | Layout |
 | --- | --- |

@@ -5,6 +5,7 @@ import { invoke } from "../lib/invoke";
 import { cn } from "../lib/utils";
 import { useAppStore } from "../stores/app.store";
 import { useUiStore } from "../stores/ui.store";
+import { Card } from "@/components/ui/card";
 
 function RailButton({
   active,
@@ -79,10 +80,10 @@ export function ServerRail({
   }, [mobile]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 bg-card p-4">
+    <Card className="flex h-full min-h-0 flex-col gap-4 bg-card p-4 sm:rounded-[0px] sm:border-y-0 sm:border-l-0">
       <div
         data-testid="rail-header"
-        className="flex min-w-0 items-center justify-between gap-2 sm:flex-col sm:items-stretch lg:flex-row lg:items-center"
+        className="sm:flex min-w-0 items-center justify-between gap-2 sm:flex-col sm:items-stretch lg:flex-row lg:items-center hidden "
       >
         <h1 className="sr-only text-base font-semibold tracking-wide text-foreground lg:not-sr-only">
           mglaroute
@@ -109,7 +110,7 @@ export function ServerRail({
         </button>
       </div>
 
-      <nav aria-label="Server filters" className="flex flex-row gap-1 overflow-x-auto sm:flex-col">
+      <nav aria-label="Server filters" className="flex flex-row gap-1 sm:flex-col">
         <RailButton
           active={filter.kind === "all"}
           label="All servers"
@@ -157,7 +158,7 @@ export function ServerRail({
         ))}
       </nav>
 
-      <div className="mt-auto hidden flex-col gap-2 border-t border-border pt-3 text-xs text-muted-foreground sm:hidden lg:flex">
+      <div className="mt-auto hidden flex-col gap-2 pt-3 text-xs text-muted-foreground sm:hidden lg:flex">
         <div className="flex items-center justify-between gap-2">
           <span>Subscriptions</span>
           <span data-testid="subscription-count">{subscriptions.length}</span>
@@ -171,6 +172,6 @@ export function ServerRail({
           <span data-testid="anti-dpi-status">{antiDpi}</span>
         </div>
       </div>
-    </div>
+    </Card>
   );
 }

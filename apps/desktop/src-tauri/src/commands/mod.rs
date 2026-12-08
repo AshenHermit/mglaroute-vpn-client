@@ -1198,7 +1198,7 @@ mod tests {
     async fn connect_port_in_use_returns_distinct_error_without_faulted_event() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = conn_with_profiles();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let listener = TcpListener::bind(("0.0.0.0", 0)).expect("bind all interfaces");
         let port = listener.local_addr().expect("local addr").port();
         let mut settings = settings_repo::get(&conn).expect("settings");
         settings.local_proxy_port = i64::from(port);

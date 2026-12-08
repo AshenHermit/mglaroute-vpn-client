@@ -146,7 +146,7 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
 
   return (
     <Card className="flex h-auto flex-col gap-4 lg:h-full">
-      <CardHeader className="sm:hidden lg:flex">
+      <CardHeader className="hidden lg:flex">
         <CardTitle>Connection</CardTitle>
         <span
           data-testid="connection-status"
@@ -158,30 +158,37 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
       <CardContent className="flex flex-col gap-3">
         <div
           data-testid="connection-compact"
-          className="hidden min-w-0 items-center gap-1.5 sm:flex lg:hidden"
+          className="min-w-0 items-center gap-4 flex lg:hidden"
         >
           <span className="min-w-0 flex-1 truncate text-sm font-semibold">
             {connectedAbsentServer
               ? "Connected server (not in list)"
               : (activeProfile?.remarks ?? activeProfile?.address ?? "No active server")}
           </span>
-          <span
-            className="hidden shrink-0 text-xs font-medium text-muted-foreground @min-[420px]:inline"
-          >
-            {labels[state.status]}
-          </span>
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {latencyLabel(activeProfile)}
-          </span>
-          <Button
-            aria-label={`Compact: ${powerName}`}
+          <div className="gap-1.5 flex">
+            <span
+              className="hidden shrink-0 text-xs font-medium text-muted-foreground @min-[420px]:inline"
+            >
+              {labels[state.status]}
+            </span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {latencyLabel(activeProfile)}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label={powerName}
             aria-pressed={connected}
             onClick={() => void (connected || connecting ? disconnect() : connect())}
             disabled={busy}
-            className={cn("px-3", connected && "ring-2 ring-primary ring-offset-2 ring-offset-background")}
+            className={cn(
+              "flex size-11 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
+              connected &&
+                "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary ring-offset-2 ring-offset-background shadow-[0_0_0_8px_color-mix(in_oklch,var(--primary)_12%,transparent)]",
+            )}
           >
-            <Power aria-hidden="true" className="size-4" />
-          </Button>
+            <Power className="size-4" aria-hidden="true" />
+          </button>
           <button
             type="button"
             aria-expanded={expanded}
@@ -197,9 +204,9 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
         </div>
         <div
           data-testid="connection-details"
-          className={cn(expanded ? "block" : "hidden lg:block")}
+          className={cn("flex-col gap-4", expanded ? "flex" : "hidden lg:flex")}
         >
-          <div className="flex flex-col items-center gap-3">
+          <div className="hidden lg:flex flex-col items-center gap-3">
             <button
               type="button"
               aria-label={powerName}
@@ -207,7 +214,7 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
               onClick={() => void (connected || connecting ? disconnect() : connect())}
               disabled={busy}
               className={cn(
-                "flex size-28 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
+                "flex size-28 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
                 connected &&
                   "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary ring-offset-2 ring-offset-background shadow-[0_0_0_8px_color-mix(in_oklch,var(--primary)_12%,transparent)]",
               )}
