@@ -7,14 +7,9 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
+import { Select } from "../../components/ui/field";
 import { Input } from "../../components/ui/input";
-import {
-  Tabs,
-  TabsContent,
-  TabsContents,
-  TabsList,
-  TabsTrigger,
-} from "../../components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger, TabsContent, TabsContents, TabsHighlight, TabsHighlightItem } from "../../components/ui/tabs";
 import { invoke } from "../../lib/invoke";
 import { useAppStore } from "../../stores/app.store";
 
@@ -192,15 +187,12 @@ export function SubscriptionDialog({
     }
   };
 
-  const selectClass =
-    "w-full min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground";
-
   return (
     <Dialog
       open={open}
       onClose={onClose}
       title={mode === "add" ? "Add subscription" : "Edit subscription"}
-      contentClassName="inset-0 m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-6 text-foreground"
+      contentClassName="inset-0 m-auto max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-4 text-foreground sm:w-[calc(100%-2rem)] sm:p-6"
     >
       <div className="space-y-4">
         <div className="space-y-1">
@@ -216,11 +208,17 @@ export function SubscriptionDialog({
         </div>
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as "url" | "mglaroute")}>
-          <TabsList className="grid grid-cols-2 gap-1 border-b border-border p-1">
-            <TabsTrigger value="url">URL</TabsTrigger>
-            <TabsTrigger value="mglaroute">Mglaroute</TabsTrigger>
-          </TabsList>
-          <TabsContents className="pt-4">
+          <TabsHighlight className="absolute inset-0 rounded-md bg-muted">
+            <TabsList variant="line" className="relative grid w-full grid-cols-2 gap-1 border-b border-border p-1">
+              <TabsHighlightItem value="url" className="flex-1">
+                <TabsTrigger value="url">URL</TabsTrigger>
+              </TabsHighlightItem>
+              <TabsHighlightItem value="mglaroute" className="flex-1">
+                <TabsTrigger value="mglaroute">Mglaroute</TabsTrigger>
+              </TabsHighlightItem>
+            </TabsList>
+          </TabsHighlight>
+          <TabsContents>
             <TabsContent value="url" className="space-y-1">
               <label htmlFor="subscription-url" className="block text-xs text-muted-foreground">
                 Subscription URL
@@ -239,9 +237,8 @@ export function SubscriptionDialog({
                   <label htmlFor="feed-protocol" className="block text-xs text-muted-foreground">
                     Protocol
                   </label>
-                  <select
+                  <Select
                     id="feed-protocol"
-                    className={selectClass}
                     value={form.protocol}
                     onChange={(event) => setForm({ ...form, protocol: event.target.value })}
                   >
@@ -250,45 +247,42 @@ export function SubscriptionDialog({
                     <option value="vmess">VMess</option>
                     <option value="ss">SS</option>
                     <option value="trojan">Trojan</option>
-                  </select>
+                  </Select>
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="feed-reachable" className="block text-xs text-muted-foreground">
                     Reachable
                   </label>
-                  <select
+                  <Select
                     id="feed-reachable"
-                    className={selectClass}
                     value={form.reachable}
                     onChange={(event) => setForm({ ...form, reachable: event.target.value })}
                   >
                     <option value="">All</option>
                     <option value="true">Yes</option>
                     <option value="false">No</option>
-                  </select>
+                  </Select>
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="feed-anycast" className="block text-xs text-muted-foreground">
                     Anycast
                   </label>
-                  <select
+                  <Select
                     id="feed-anycast"
-                    className={selectClass}
                     value={form.anycast}
                     onChange={(event) => setForm({ ...form, anycast: event.target.value })}
                   >
                     <option value="">All</option>
                     <option value="true">Yes</option>
                     <option value="false">No</option>
-                  </select>
+                  </Select>
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="feed-sort" className="block text-xs text-muted-foreground">
                     Sort
                   </label>
-                  <select
+                  <Select
                     id="feed-sort"
-                    className={selectClass}
                     value={form.sort}
                     onChange={(event) => setForm({ ...form, sort: event.target.value })}
                   >
@@ -297,7 +291,7 @@ export function SubscriptionDialog({
                         {sort}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
 

@@ -1,13 +1,5 @@
 import { useState } from "react";
-import {
-  Tabs,
-  TabsContent,
-  TabsContents,
-  TabsHighlight,
-  TabsHighlightItem,
-  TabsList,
-  TabsTrigger,
-} from "../components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger, TabsContent, TabsContents, TabsHighlight, TabsHighlightItem } from "../components/ui/tabs";
 import { RoutingEditor } from "../features/routing-editor/RoutingEditor";
 import { ServiceProfileEditor } from "../features/service-profile-editor/ServiceProfileEditor";
 import { SettingsForm } from "../features/settings-form/SettingsForm";
@@ -35,45 +27,46 @@ export default function Settings({ mobile }: { mobile: boolean }) {
   const visibleTabs = mobile ? tabs.filter(({ value }) => value !== "updates") : tabs;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div className="@container flex h-full min-h-0 flex-col gap-3">
       <h2 className="text-lg font-semibold">Settings</h2>
       <Tabs
         value={tab}
         onValueChange={(value) => setTab(value as SettingsTab)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <TabsList
-          className={`grid shrink-0 gap-1 border-b border-border p-2 ${mobile ? "grid-cols-4" : "grid-cols-5"}`}
-        >
-          <TabsHighlight className="rounded-md bg-muted">
-            {visibleTabs.map(({ value, label }) => (
-              <TabsHighlightItem key={value} value={value} className="min-h-11">
-                <TabsTrigger
-                  value={value}
-                  className="min-h-11 w-full rounded-md px-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:text-foreground"
-                >
-                  {label}
-                </TabsTrigger>
-              </TabsHighlightItem>
-            ))}
-          </TabsHighlight>
-        </TabsList>
+        <TabsHighlight className="absolute inset-0 rounded-md bg-muted">
+          <TabsList
+            variant="line"
+            className={`relative grid w-full shrink-0 gap-1 p-2 mb-4 grid-cols-2 !h-fit ${mobile ? "@min-[500px]:grid-cols-4" : "@min-[500px]:grid-cols-5"}`}
+          >
+              {visibleTabs.map(({ value, label }) => (
+                <TabsHighlightItem key={value} value={value} className="flex-1">
+                  <TabsTrigger
+                    value={value}
+                    className="min-h-11 w-full min-w-0 whitespace-nowrap rounded-md px-1 py-1 text-left text-xs leading-tight font-medium @min-[500px]:text-center"
+                  >
+                    {label}
+                  </TabsTrigger>
+                </TabsHighlightItem>
+              ))}
+          </TabsList>
+        </TabsHighlight>
 
-        <TabsContents className="min-h-0 flex-1 px-1 pb-2 pt-3">
-          <TabsContent value="subscriptions">
+        <TabsContents className="min-h-0 flex-1">
+          <TabsContent value="subscriptions" className="min-h-0 flex-1">
             <SubscriptionList />
           </TabsContent>
-          <TabsContent value="serviceProfiles">
+          <TabsContent value="serviceProfiles" className="min-h-0 flex-1">
             <ServiceProfileEditor />
           </TabsContent>
-          <TabsContent value="routing">
+          <TabsContent value="routing" className="min-h-0 flex-1">
             <RoutingEditor />
           </TabsContent>
-          <TabsContent value="settings">
+          <TabsContent value="settings" className="min-h-0 flex-1">
             <SettingsForm />
           </TabsContent>
           {!mobile && (
-            <TabsContent value="updates">
+            <TabsContent value="updates" className="min-h-0 flex-1">
               <UpdatePanel />
             </TabsContent>
           )}

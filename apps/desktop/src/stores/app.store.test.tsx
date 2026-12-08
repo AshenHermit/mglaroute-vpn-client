@@ -221,6 +221,26 @@ describe("app store backend events", () => {
     });
     expect(useAppStore.getState().profiles[0]?.reachable).toBe(false);
   });
+    
+  it("shows not tested yet on unprobed rows while a test runs", async () => {
+    act(() => {
+      useAppStore.setState({
+        profiles: [server, { ...importedServer, id: "p-2", serverId: "p-2" }],
+      });
+      useAppStore.getState().setProbeStarted(2);
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "testing",
+        latencyMs: null,
+        serviceResults: [],
+      });
+    });
+    render(<Servers />);
+
+    const rows = screen.getAllByTestId("server-row");
+    expect(rows[0]?.textContent).toContain("Testing...");
+    expect(rows[1]?.textContent).toContain("not tested yet");
+  });
 
   it("shows per-server testing and disables Run test", async () => {
     act(() => {

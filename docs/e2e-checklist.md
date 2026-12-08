@@ -55,8 +55,13 @@ version. All steps are manual.
    `10808`); xray process runs with a temporary config; registry
    `ProxyEnable=1`, `ProxyServer=127.0.0.1:<port>`, `ProxyOverride` contains the
    configured exclusions with `<local>` prepended; browser traffic reaches the
-   internet through the proxy. Previous proxy state is written to
-   `proxy_previous.json` in app data and is not rewritten while connected.
+   internet through the proxy. The xray config inbound listens on `0.0.0.0:<port>`,
+   so the same proxy also works through the machine's LAN address (for example
+   `192.168.0.100:<port>`) and `localhost:<port>`. From another device on the same
+   trusted LAN, set HTTP/HTTPS proxy to `192.168.0.100:<port>` and confirm internet
+   access. Previous proxy state is written to `proxy_previous.json` in app data and
+   is not rewritten while connected. Proxy has no authentication: restrict access
+   with the OS firewall to trusted devices only.
 
 5. **Kill xray process → state `Faulted`.** (binary, Windows)
    Terminate the spawned xray process externally.

@@ -1,6 +1,7 @@
 import { ConnectionStateSchema, type Profile } from "@mglaroute/contracts";
-import { Power } from "lucide-react";
+import { Power, ChevronDown } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { commandErrorCode, invoke } from "../../lib/invoke";
 import { cn } from "../../lib/utils";
@@ -34,8 +35,8 @@ function Fact({
 }) {
   return (
     <div className="flex items-start justify-between gap-3">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd data-testid={testId} className="break-words text-right text-foreground">
+      <dt className="min-w-0 shrink-0 text-muted-foreground">{label}</dt>
+      <dd data-testid={testId} className="min-w-0 break-words text-right text-foreground">
         {value}
       </dd>
     </div>
@@ -141,9 +142,11 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
   const connectedAbsentServer = connected && activeProfile === null && activeId !== null;
   const activeState = connected ? "connected" : activeProfile ? "active" : "none";
 
+  const [expanded, setExpanded] = useState(false);
+
   return (
     <Card className="flex h-auto flex-col gap-4 lg:h-full">
-      <CardHeader>
+      <CardHeader className="hidden lg:flex">
         <CardTitle>Connection</CardTitle>
         <span
           data-testid="connection-status"
@@ -152,18 +155,68 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
           {labels[state.status]}
         </span>
       </CardHeader>
-      <CardContent>
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-col items-center gap-3">
+      <CardContent className="flex flex-col gap-3">
+        <div
+          data-testid="connection-compact"
+          className="min-w-0 items-center gap-4 flex lg:hidden"
+        >
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+            {connectedAbsentServer
+              ? "Connected server (not in list)"
+              : (activeProfile?.remarks ?? activeProfile?.address ?? "No active server")}
+          </span>
+          <div className="gap-1.5 flex">
+            <span
+              className="hidden shrink-0 text-xs font-medium text-muted-foreground @min-[420px]:inline"
+            >
+              {labels[state.status]}
+            </span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {latencyLabel(activeProfile)}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label={powerName}
+            aria-pressed={connected}
+            onClick={() => void (connected || connecting ? disconnect() : connect())}
+            disabled={busy}
+            className={cn(
+              "flex size-11 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
+              connected &&
+                "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary ring-offset-2 ring-offset-background shadow-[0_0_0_8px_color-mix(in_oklch,var(--primary)_12%,transparent)]",
+            )}
+          >
+            <Power className="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? "Hide details" : "Details"}
+            onClick={() => setExpanded((value) => !value)}
+            className="inline-flex min-h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className={cn("size-4 transition-transform", expanded && "rotate-180")}
+            />
+          </button>
+        </div>
+        <div
+          data-testid="connection-details"
+          className={cn("flex-col gap-4", expanded ? "flex" : "hidden lg:flex")}
+        >
+          <div className="hidden lg:flex flex-col items-center gap-3">
             <button
               type="button"
               aria-label={powerName}
+              aria-pressed={connected}
               onClick={() => void (connected || connecting ? disconnect() : connect())}
               disabled={busy}
               className={cn(
-                "flex size-28 min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+                "flex size-28 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
                 connected &&
-                  "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary shadow-[0_0_0_8px_oklch(0.72_0.17_150_/_0.12)]",
+                  "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary ring-offset-2 ring-offset-background shadow-[0_0_0_8px_color-mix(in_oklch,var(--primary)_12%,transparent)]",
               )}
             >
               <Power className="size-10" aria-hidden="true" />

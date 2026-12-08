@@ -119,11 +119,13 @@ export default function Servers() {
   };
 
   return (
-    <Card className="h-full grid grid-rows-[auto_auto]">
-      <CardHeader>
+    <Card className="flex h-full min-h-0 min-w-0 flex-col">
+      <CardHeader className="min-w-0 shrink-0 flex flex-wrap">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>Servers</CardTitle>
-          <div className="flex items-center gap-3">
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {(probeTesting || total > 0) && (
               <span className="text-xs text-muted-foreground">
                 {tested} / {total}
@@ -152,15 +154,13 @@ export default function Servers() {
               </Button>
             )}
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
           <Input
             type="search"
             aria-label="Search servers"
             placeholder="Search servers"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="min-w-0 max-w-xs flex-1"
+            className="min-w-0 max-w-xs flex-1 hidden sm:block"
           />
           <span className="text-xs text-muted-foreground">
             {visibleProfiles.length} shown
@@ -175,10 +175,11 @@ export default function Servers() {
           </p>
         )}
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ServerTable
           profiles={visibleProfiles}
           testingIds={probeTestingIds}
+          probeRunning={probeTesting}
           selectedId={selectedProfileId}
           connectedId={connection.profileId}
           favorites={favorites}
@@ -193,6 +194,10 @@ export default function Servers() {
             detailsProfile?.id === connection.profileId
           }
           onClose={() => setDetailsProfile(null)}
+          favorite={detailsProfile ? favorites.includes(detailsProfile.id) : false}
+          onToggleFavorite={() => {
+            if (detailsProfile) toggleFavorite(detailsProfile.id);
+          }}
           onSetActive={(id) => {
             setDetailsProfile(null);
             void setActive(id);

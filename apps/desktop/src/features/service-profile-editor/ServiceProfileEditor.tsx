@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
+import { Textarea } from "../../components/ui/field";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { invoke } from "../../lib/invoke";
@@ -84,11 +85,11 @@ export function ServiceProfileEditor() {
   };
 
   return (
-    <Card>
+    <Card className="max-h-full grid grid-rows-[auto_1fr]">
       <CardHeader>
         <CardTitle>Service profiles</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="overflow-y-auto">
         <div className="@container mb-4">
           <div className="grid gap-3 @lg:grid-cols-2">
             <div className="min-w-0">
@@ -107,12 +108,11 @@ export function ServiceProfileEditor() {
               <label htmlFor="service-profile-urls" className="mb-1 block text-xs text-muted-foreground">
                 Test URLs (one per line)
               </label>
-              <textarea
+              <Textarea
                 id="service-profile-urls"
                 value={urlsText}
                 onChange={(event) => setUrlsText(event.target.value)}
                 rows={3}
-                className="w-full min-h-11 min-w-0 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground outline-hidden focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 placeholder="https://example.com/health"
               />
             </div>

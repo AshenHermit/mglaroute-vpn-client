@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { z } from "zod";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
+import { Select, Textarea } from "../../components/ui/field";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { invoke } from "../../lib/invoke";
@@ -47,9 +48,6 @@ const ruleDraft = (rule: RoutingRule): Draft => ({
   domains: rule.domains.join("\n"),
   ips: rule.ips.join("\n"),
 });
-
-const textareaClass =
-  "w-full min-h-11 min-w-0 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground outline-hidden focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
 
 /** Local-only editor: routing state lives in SQLite, never in Zustand persist. */
 export function RoutingEditor() {
@@ -224,11 +222,11 @@ export function RoutingEditor() {
   };
 
   return (
-    <Card>
+    <Card className="max-h-full grid grid-rows-[auto_1fr]">
       <CardHeader>
         <CardTitle>Routing profiles</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="overflow-y-auto max-h-full">
         <div className="@container grid min-w-0 gap-4 @lg:grid-cols-2">
           <div className="min-w-0">
             <label htmlFor="routing-new-profile" className="mb-1 block text-xs text-muted-foreground">
@@ -294,7 +292,8 @@ export function RoutingEditor() {
             {rules.length === 0 ? (
               <p className="text-sm text-muted-foreground">No rules in this profile.</p>
             ) : (
-              <table className="w-full border-collapse text-left text-sm">
+              <div className="w-full min-w-0 overflow-x-auto">
+                <table className="w-full min-w-[360px] border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-border text-xs text-muted-foreground">
                     <th className="p-2">Enabled</th>
@@ -330,7 +329,8 @@ export function RoutingEditor() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+                </table>
+              </div>
             )}
           </div>
         </div>
@@ -358,9 +358,8 @@ export function RoutingEditor() {
               <label htmlFor="routing-rule-outbound" className="mb-1 block text-xs text-muted-foreground">
                 Outbound
               </label>
-              <select
+              <Select
                 id="routing-rule-outbound"
-                className={textareaClass}
                 value={draft.outbound}
                 onChange={(event) =>
                   setDraft({ ...draft, outbound: event.target.value as Outbound })
@@ -369,15 +368,14 @@ export function RoutingEditor() {
                 <option value="proxy">proxy</option>
                 <option value="direct">direct</option>
                 <option value="block">block</option>
-              </select>
+              </Select>
             </div>
             <div className="min-w-0">
               <label htmlFor="routing-rule-domains" className="mb-1 block text-xs text-muted-foreground">
                 Domains
               </label>
-              <textarea
+              <Textarea
                 id="routing-rule-domains"
-                className={textareaClass}
                 rows={3}
                 value={draft.domains}
                 onChange={(event) => setDraft({ ...draft, domains: event.target.value })}
@@ -388,9 +386,8 @@ export function RoutingEditor() {
               <label htmlFor="routing-rule-ips" className="mb-1 block text-xs text-muted-foreground">
                 IP / CIDR
               </label>
-              <textarea
+              <Textarea
                 id="routing-rule-ips"
-                className={textareaClass}
                 rows={3}
                 value={draft.ips}
                 onChange={(event) => setDraft({ ...draft, ips: event.target.value })}

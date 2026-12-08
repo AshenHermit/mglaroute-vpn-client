@@ -3,6 +3,8 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-primary: var(--primary);
@@ -25,12 +27,46 @@
   --ring: var(--primary);
   --destructive: oklch(0.70 0.19 22);  /* danger red */
   --radius: 0.75rem;
+
+  --bottom-nav-bar-height: 50px;
 }
+
+@media (min-width: theme('screens.sm')) { /* or 640px / 40rem */
+  :root {
+      --bottom-nav-bar-height: 0px;
+  }
+}
+
 @utility glass {
-  background-color: oklch(0.21 0 0 / 0.72);
+  background-color: color-mix(in oklch, var(--card) 72%, transparent);
   backdrop-filter: blur(16px);
 }
+
+/* Shared base for native textareas and selects: matches the Input primitive
+   so form controls have one height, border, focus ring and typography. */
+@utility field {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background-color: var(--background);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--foreground);
+  outline: none;
+}
+
+@utility field-focus {
+  &:focus-visible {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
+  }
+}
 @layer base {
+
+
   * {
     scrollbar-width: thin;
     scrollbar-color: oklch(0.55 0 0) transparent;
@@ -70,6 +106,25 @@
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
+  }
+
+  /* Long unbroken URLs and bind addresses must never force horizontal
+     overflow inside flex/grid children. */
+  input,
+  textarea,
+  select {
+    min-width: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 

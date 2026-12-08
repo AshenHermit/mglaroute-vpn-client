@@ -137,11 +137,11 @@ export function SettingsForm() {
   const numberValue = (field: NumberField) => drafts[field] ?? String(form[field]);
 
   return (
-    <Card>
+    <Card className="max-h-full grid grid-rows-[auto_1fr]">
       <CardHeader>
         <CardTitle>Settings</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="overflow-y-auto max-h-full">
         <div className="@container">
           <div className="grid gap-4 @lg:grid-cols-2">
           <Switch
