@@ -143,7 +143,7 @@ export function ServiceProfileEditor() {
                 <div className="flex items-center gap-3">
                   <Switch
                     checked={profile.isEnabled}
-                    label={`Enable ${profile.name}`}
+                    aria-label={`Enable ${profile.name}`}
                     onCheckedChange={(checked) => void toggle(profile.id, checked)}
                   />
                   <Button

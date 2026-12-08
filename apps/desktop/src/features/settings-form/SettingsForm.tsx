@@ -47,7 +47,7 @@ function SettingSwitch({
 }) {
   return (
     <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm text-foreground">
-      <Switch checked={checked} onCheckedChange={onCheckedChange} aria-label={label} />
+      <Switch checked={checked} aria-label={label} onCheckedChange={onCheckedChange} />
       <span>{label}</span>
     </label>
   );
