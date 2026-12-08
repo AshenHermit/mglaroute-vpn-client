@@ -32,6 +32,40 @@ function profile(
 describe("ServerTable", () => {
   afterEach(cleanup);
 
+  it("marks rows without a probe result as not tested yet while a test runs", () => {
+    const { rerender, unmount } = render(
+      <ServerTable
+        profiles={[
+          profile("p-tested", 10, true, 0),
+          profile("p-stale-fail", 5, false, 1),
+          profile("p-untested", null, false, 2),
+        ]}
+        probeRunning
+        testingIds={["p-stale-fail"]}
+      />,
+    );
+
+    const rows = screen.getAllByTestId("server-row");
+    const byId = new Map(
+      rows.map((row) => [row.getAttribute("data-profile-id"), row]),
+    );
+    expect(byId.get("p-tested")?.textContent).toContain("ok");
+    expect(byId.get("p-stale-fail")?.textContent).toContain("Testing...");
+    expect(byId.get("p-untested")?.textContent).toContain("not tested yet");
+
+    rerender(
+      <ServerTable
+        profiles={[
+          profile("p-tested", 10, true, 0),
+          profile("p-stale-fail", 5, false, 1),
+          profile("p-untested", null, false, 2),
+        ]}
+      />,
+    );
+    expect(screen.queryByText("not tested yet")).toBeNull();
+    unmount();
+  });
+
   it("sorts by ascending delay and pushes failed servers last, greyed out", () => {
     render(
       <ServerTable
@@ -62,7 +96,6 @@ describe("ServerTable", () => {
     const item = { ...profile("p-1", 10, true, 0), remarks: name };
     const { container } = render(<ServerTable profiles={[item]} />);
 
-    expect(container.querySelector("div.overflow-x-auto")).toBeTruthy();
     expect(container.querySelector("table")?.className).toContain("table-fixed");
 
     const cell = screen.getByText(name).closest("td")!;
@@ -112,39 +145,27 @@ describe("ServerTable", () => {
     expect(screen.getByTestId("server-power").getAttribute("data-state")).toBe("connected");
   });
 
-  it("toggles a favorite from the star without selecting the server", () => {
-    const onToggleFavorite = vi.fn();
-    const onSelect = vi.fn();
-    const { rerender } = render(
-      <ServerTable
-        profiles={[profile("p-1", 10, true, 0)]}
-        favorites={[]}
-        onToggleFavorite={onToggleFavorite}
-        onSelect={onSelect}
-      />,
-    );
-
-    const star = screen.getByTestId("server-favorite");
-    expect(star.getAttribute("aria-label")).toBe("Add favorite: p-1");
-    fireEvent.click(star);
-    expect(onToggleFavorite).toHaveBeenCalledWith("p-1");
-    expect(onSelect).not.toHaveBeenCalled();
-
-    rerender(
+  it("does not render a per-row favorite button and marks favorites inline", () => {
+    render(
       <ServerTable
         profiles={[profile("p-1", 10, true, 0)]}
         favorites={["p-1"]}
-        onToggleFavorite={onToggleFavorite}
-        onSelect={onSelect}
+        onToggleFavorite={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("server-favorite").getAttribute("aria-label")).toBe(
-      "Remove favorite: p-1",
-    );
+    expect(screen.queryByTestId("server-favorite")).toBeNull();
+    expect(screen.getByTestId("server-favorite-marker")).toBeTruthy();
   });
 
-  it("opens details with the clicked profile", () => {
-    const onOpenDetails = vi.fn();
+  it("renders the rows in their own scroll region", () => {
+    render(<ServerTable profiles={[profile("p-1", 10, true, 0)]} />);
+    const region = screen.getByTestId("server-rows");
+    expect(region.className.split(" ")).toContain("overflow-y-auto");
+    expect(region.querySelector("table")).toBeTruthy();
+    expect(screen.getByText("Delay").closest("thead")?.className).toContain("sticky");
+  });
+
+  it("opens details with the clicked profile", () => {    const onOpenDetails = vi.fn();
     const item = profile("p-1", 10, true, 0);
     render(<ServerTable profiles={[item]} onOpenDetails={onOpenDetails} />);
 
@@ -154,18 +175,21 @@ describe("ServerTable", () => {
     expect(onOpenDetails).toHaveBeenCalledWith(item);
   });
 
-  it("hides Protocol and Address columns below sm but keeps a single table", () => {
+  it("hides Protocol, Address and State below the 640px container but keeps a single table", () => {
     const { container } = render(<ServerTable profiles={[profile("p-1", 10, true, 0)]} />);
 
     expect(container.querySelectorAll("table")).toHaveLength(1);
-    const hiddenBelowSm = (className: string) => {
+    const hiddenBelowContainer = (className: string) => {
       const tokens = className.split(" ");
-      return tokens.includes("hidden") && tokens.includes("sm:table-cell");
+      return tokens.includes("hidden") && tokens.includes("@min-[640px]:table-cell");
     };
-    for (const heading of ["Protocol", "Address"]) {
-      expect(hiddenBelowSm(screen.getByText(heading).className)).toBe(true);
+    for (const heading of ["Protocol", "Address", "State"]) {
+      expect(hiddenBelowContainer(screen.getByText(heading).className)).toBe(true);
     }
-    expect(hiddenBelowSm(screen.getByText("vless").className)).toBe(true);
-    expect(hiddenBelowSm(screen.getByText("node.example.com").className)).toBe(true);
+    expect(hiddenBelowContainer(screen.getByText("vless").className)).toBe(true);
+    expect(hiddenBelowContainer(screen.getByText("node.example.com").className)).toBe(true);
+    for (const always of ["Server", "Delay"]) {
+      expect(hiddenBelowContainer(screen.getByText(always).className)).toBe(false);
+    }
   });
 });

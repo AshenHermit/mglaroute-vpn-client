@@ -51,6 +51,25 @@ render as separate cards. URL edits do not auto-refetch. Design (status
 `accepted`): `docs/superpowers/specs/2026-11-28-subscription-manager-feed-design.md`.
 Plan: `docs/superpowers/plans/2026-11-28-subscription-manager-feed.md`.
 
+Responsive layout pass implemented on `refactor/fix-ui`: center-panel
+breakpoints are container queries on the `@container` center zone — server rows
+show Protocol/Address/State only at `@min-[560px]`, the Servers toolbar wraps
+below `@min-[640px]`, the Settings tab list is a vertical list below
+`@min-[500px]` and `grid-cols-5` above; rail filter labels show only at `lg`
+and the rail header stacks at `sm`. The server card is a flex column whose
+card header and sticky table head stay put while only the rows scroll
+(`data-testid="server-rows"`). The connection panel is a full card at `lg`
+(and below `sm`) and a compact header (active server, latency, power button,
+chevron) at `sm`/`md`, with the right zone as its `@container` so the compact status label appears from 420px; expanded state is session-only component state. From
+`sm` up the center zone is the single page scroller and the shell root is
+`overflow-hidden`. The rail gear is a toggle from `sm` up: first click opens
+Settings, second click restores the previous view; clicking another tab or a rail
+filter exits Settings. Bottom nav "More" stays non-toggle on narrow screens.
+Favorite is toggled from the details dialog, not the row.
+Design (status `accepted`):
+`docs/superpowers/specs/2026-12-07-responsive-ui-fixes-design.md`. Plan:
+`docs/superpowers/plans/2026-12-07-responsive-ui-fixes.md`.
+
 Android VpnService TUN pass implemented but **not accepted**: real system VPN
 via Android `VpnService` + Xray native `tun` inbound, Kotlin/Rust VPN plugin,
 Android xray sidecars, gated desktop-only UI. CI compile gate `check-android`
@@ -272,6 +291,11 @@ docs/superpowers/specs/   design docs
   `GITHUB_TOKEN` from Actions. `tauri-action` uses `uploadUpdaterJson: true`,
   `updaterJsonPreferNsis: true` so `latest.json` points at NSIS
   (`windows-x86_64`). Private key stays in GitHub Secrets, never in the repo.
+- Desktop connection xray inbound listens on `0.0.0.0:<local_proxy_port>` (default
+  `10808`), so the proxy is reachable via `localhost`, `127.0.0.1` and the
+  machine's LAN address (for example `192.168.0.100`). Probe cores remain on
+  `127.0.0.1` with ephemeral ports. The inbound has `noauth: true`: firewall must
+  restrict LAN access to trusted devices.
 - Proxy backend is chosen at compile time: `bootstrap` calls `default_proxy`
   (`WindowsProxy` on Windows, `LinuxProxy` on Linux). Both share
   `proxy_previous.json` and the `PreviousProxy` shape, so crash/startup restore
@@ -315,6 +339,12 @@ docs/superpowers/specs/   design docs
   its terminal event removes the highlight and immediately patches `latencyMs`
   and `reachable` in the table. `cancelled` removes the highlight but keeps the
   previous result. Payload shapes live in `packages/contracts/src/schemas.ts`.
+- During a probe run, rows without a positive `latencyMs` and outside
+  `probeTestingIds` show a dimmed `not tested yet` state in the State column;
+  their Delay stays `—`. Rows with `Testing...` or an existing result keep
+  their own state. The label is session-only UI state driven by
+  `probeTesting`: no new contract field, no `checkedAt` read, no write to
+  durable profile data. It disappears when the run settles or is cancelled.
 - Manual Run test sets only optimistic `probeTesting` on click (spinner, Stop
   test) and clears it in `finally`; it starts with `probeTestingIds: []` and
   never reads `test_concurrency`. A fast `probe_busy` or cycle error emits no

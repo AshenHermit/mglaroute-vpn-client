@@ -14,6 +14,8 @@ type ServerTableProps = {
   profiles: Profile[];
   /** Ids currently being probed, supplied by the probe UI. */
   testingIds?: string[];
+  /** True while a probe cycle is active; untested rows get a placeholder. */
+  probeRunning?: boolean;
   /** Session-only active target; drives the next Connect while disconnected. */
   selectedId?: string | null;
   /** Actual connected server from backend state; wins over selectedId. */
@@ -21,6 +23,7 @@ type ServerTableProps = {
   onSelect?: (id: string) => void;
   /** UI-only favorites; never written back to a profile or an API payload. */
   favorites?: string[];
+  /** Kept for callers; favorites are toggled from the details dialog. */
   onToggleFavorite?: (id: string) => void;
   onOpenDetails?: (profile: Profile) => void;
 };
@@ -31,18 +34,22 @@ function isFailed(profile: Profile): boolean {
   );
 }
 
+function hasResult(profile: Profile): boolean {
+  return profile.latencyMs !== null && profile.latencyMs > 0;
+}
+
 const iconButtonClass =
-  "inline-flex min-h-11 min-w-11 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+  "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
 
 /** Pure presentation: eligibility and reconnect decisions stay in Rust. */
 export function ServerTable({
   profiles,
   testingIds,
+  probeRunning = false,
   selectedId,
   connectedId,
   onSelect,
   favorites = [],
-  onToggleFavorite,
   onOpenDetails,
 }: ServerTableProps) {
   const testing = new Set(testingIds ?? []);
@@ -58,37 +65,40 @@ export function ServerTable({
   });
 
   return (
-    <div className="w-full min-w-0 overflow-x-auto">
-      <Table className="table-fixed min-w-[560px]">
+    <div
+      data-testid="server-rows"
+      className="min-h-0 w-full flex-1 overflow-y-auto [&_td]:px-2 [&_th]:px-2 @min-[640px]:[&_td]:px-3 @min-[640px]:[&_th]:px-3"
+    >
+      <Table aria-label="Servers" className="table-fixed">
         <colgroup>
-          <col className="w-10" />
-          <col className="w-[40%]" />
-          <col className="w-[90px]" />
-          <col className="w-[120px]" />
-          <col className="w-[70px]" />
-          <col className="w-[80px]" />
+          <col className="w-14" />
+          <col className="w-auto" />
+          <col className="hidden @min-[640px]:table-column w-[90px]" />
+          <col className="hidden @min-[640px]:table-column w-[120px]" />
+          <col className="w-[64px] @min-[640px]:w-[70px]" />
+          <col className="hidden @min-[640px]:table-column w-[120px] @min-[640px]:w-[120px]" />
         </colgroup>
-        <TableHead>
+        <TableHead className="sticky top-0 z-10">
           <TableRow>
             <TableHeaderCell className="whitespace-nowrap" />
             <TableHeaderCell className="whitespace-nowrap">
               Server
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap sm:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               Protocol
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap sm:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               Address
             </TableHeaderCell>
             <TableHeaderCell className="whitespace-nowrap">
               Delay
             </TableHeaderCell>
-            <TableHeaderCell className="whitespace-nowrap">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               State
             </TableHeaderCell>
           </TableRow>
         </TableHead>
-        <TableBody className="overflow-y-auto overscroll-contain h-full">
+        <TableBody>
           {sorted.length === 0 ? (
             <TableRow>
               <TableCell colSpan={6} className="text-muted-foreground">
@@ -99,6 +109,8 @@ export function ServerTable({
             sorted.map((profile) => {
               const failed = isFailed(profile);
               const isTesting = testing.has(profile.id);
+              const notTestedYet =
+                probeRunning && !isTesting && !hasResult(profile);
               const isConnected = connectedId === profile.id;
               const isActive = activeId === profile.id;
               const isFavorite = favoriteIds.has(profile.id);
@@ -125,10 +137,12 @@ export function ServerTable({
                   data-profile-id={profile.id}
                   data-active={isActive ? "true" : "false"}
                   className={`${isActive ? "bg-muted" : ""} ${
-                    failed ? "opacity-60 text-muted-foreground" : ""
+                    failed || notTestedYet
+                      ? "opacity-60 text-muted-foreground"
+                      : ""
                   }`}
                 >
-                  <TableCell>
+                  <TableCell className="px-0 text-center h-11 w-11">
                     <button
                       type="button"
                       data-testid="server-power"
@@ -137,33 +151,27 @@ export function ServerTable({
                       aria-label={label}
                       onClick={() => onSelect?.(profile.id)}
                       className={cn(
-                        "inline-flex min-h-11 min-w-11 touch-manipulation items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                        "inline-flex h-11 w-11 touch-manipulation items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                         buttonClass,
                       )}
                     >
                       <Power aria-hidden="true" className="h-4 w-4" />
                     </button>
                   </TableCell>
-                  <TableCell className="truncate" title={name}>
+                  <TableCell className="truncate pl-4" title={name}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="min-w-0 truncate" title={name}>
                         {name}
                       </span>
                       <span className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          data-testid="server-favorite"
-                          aria-label={`${isFavorite ? "Remove" : "Add"} favorite: ${name}`}
-                          aria-pressed={isFavorite}
-                          onClick={() => onToggleFavorite?.(profile.id)}
-                          className={iconButtonClass}
-                        >
+                        {isFavorite && (
                           <Star
                             aria-hidden="true"
-                            className="h-4 w-4"
-                            fill={isFavorite ? "currentColor" : "none"}
+                            data-testid="server-favorite-marker"
+                            className="h-3 w-3 shrink-0 text-primary"
+                            fill="currentColor"
                           />
-                        </button>
+                        )}
                         <button
                           type="button"
                           data-testid="server-details"
@@ -180,22 +188,34 @@ export function ServerTable({
                     </div>
                   </TableCell>
                   <TableCell
-                    className="hidden truncate sm:table-cell"
+                    className="hidden truncate @min-[640px]:table-cell"
                     title={profile.protocol ?? undefined}
                   >
                     {profile.protocol ?? "—"}
                   </TableCell>
                   <TableCell
-                    className="hidden truncate sm:table-cell"
+                    className="hidden truncate @min-[640px]:table-cell"
                     title={profile.address ?? undefined}
                   >
                     {profile.address ?? "—"}
                   </TableCell>
-                  <TableCell>
-                    {isTesting ? "…" : failed ? "—" : `${profile.latencyMs} ms`}
+                  <TableCell className="whitespace-nowrap">
+                    {isTesting
+                      ? "…"
+                      : notTestedYet
+                        ? "—"
+                        : failed
+                          ? "—"
+                          : `${profile.latencyMs} ms`}
                   </TableCell>
-                  <TableCell>
-                    {isTesting ? "Testing..." : failed ? "failed" : "ok"}
+                  <TableCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
+                    {isTesting
+                      ? "Testing..."
+                      : notTestedYet
+                        ? "not tested yet"
+                        : failed
+                          ? "failed"
+                          : "ok"}
                   </TableCell>
                 </TableRow>
               );

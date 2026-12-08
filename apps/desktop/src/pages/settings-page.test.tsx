@@ -82,11 +82,20 @@ describe("Settings page navigation", () => {
     render(<AppShell />);
     fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
 
-    expect(screen.getByRole("tablist").className).toContain("grid-cols-5");
+    expect(screen.getByRole("tablist").className).toContain("@min-[500px]:grid-cols-5");
+    expect(screen.getByRole("tablist").className).toContain("grid-cols-1");
     expect(screen.getByRole("tablist").className).not.toContain("grid-cols-4");
 
     fireEvent.click(screen.getByRole("tab", { name: "Routing" }));
     expect(screen.getByTestId("routing-marker")).toBeTruthy();
+  });
+
+  it("keeps tab labels on one line in the vertical list", () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab.className.split(" ")).toContain("whitespace-nowrap");
+    }
   });
 
   it("opens the same settings page from the bottom-nav More tab", () => {

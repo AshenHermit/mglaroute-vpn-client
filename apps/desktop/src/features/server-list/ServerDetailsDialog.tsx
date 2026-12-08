@@ -1,12 +1,16 @@
 import type { Profile } from "@mglaroute/contracts";
+import { Star } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
 
 export type ServerDetailsDialogProps = {
   profile: Profile | null;
   connected: boolean;
+  /** UI-only favorite state from the UI store; never sent to the backend. */
+  favorite: boolean;
   onClose: () => void;
   onSetActive: (id: string) => void;
+  onToggleFavorite: () => void;
 };
 
 function Fact({ label, value }: { label: string; value: string }) {
@@ -25,8 +29,10 @@ function Fact({ label, value }: { label: string; value: string }) {
 export function ServerDetailsDialog({
   profile,
   connected,
+  favorite,
   onClose,
   onSetActive,
+  onToggleFavorite,
 }: ServerDetailsDialogProps) {
   if (!profile) return null;
 
@@ -50,6 +56,19 @@ export function ServerDetailsDialog({
             </span>
           )}
         </div>
+        <Button
+          variant="secondary"
+          aria-label={favorite ? "Remove favorite" : "Favorite"}
+          aria-pressed={favorite}
+          onClick={onToggleFavorite}
+        >
+          <Star
+            aria-hidden="true"
+            className="mr-2 h-4 w-4"
+            fill={favorite ? "currentColor" : "none"}
+          />
+          {favorite ? "Favorited" : "Favorite"}
+        </Button>
         <Button onClick={() => onSetActive(profile.id)}>Set active</Button>
       </div>
     </Dialog>
