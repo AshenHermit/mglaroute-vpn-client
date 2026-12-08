@@ -62,7 +62,10 @@ card header and sticky table head stay put while only the rows scroll
 (and below `sm`) and a compact header (active server, latency, power button,
 chevron) at `sm`/`md`, with the right zone as its `@container` so the compact status label appears from 420px; expanded state is session-only component state. From
 `sm` up the center zone is the single page scroller and the shell root is
-`overflow-hidden`. Favorite is toggled from the details dialog, not the row.
+`overflow-hidden`. The rail gear is a toggle from `sm` up: first click opens
+Settings, second click restores the previous view; clicking another tab or a rail
+filter exits Settings. Bottom nav "More" stays non-toggle on narrow screens.
+Favorite is toggled from the details dialog, not the row.
 Design (status `accepted`):
 `docs/superpowers/specs/2026-12-07-responsive-ui-fixes-design.md`. Plan:
 `docs/superpowers/plans/2026-12-07-responsive-ui-fixes.md`.
