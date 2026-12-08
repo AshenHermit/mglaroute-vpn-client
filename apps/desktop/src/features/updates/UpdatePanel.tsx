@@ -19,11 +19,11 @@ export function UpdatePanel() {
 
   if (!update) {
     return (
-      <Card data-testid="update-panel">
+      <Card data-testid="update-panel" className="max-h-full grid grid-rows-[auto_1fr]">
         <CardHeader>
           <CardTitle>Updates</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="overflow-y-auto max-h-full">
           <p className="text-sm text-muted-foreground">Current version {clientVersion ?? "—"}</p>
           <p className="text-sm text-muted-foreground">No update available</p>
         </CardContent>

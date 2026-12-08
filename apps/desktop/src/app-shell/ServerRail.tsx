@@ -5,6 +5,7 @@ import { invoke } from "../lib/invoke";
 import { cn } from "../lib/utils";
 import { useAppStore } from "../stores/app.store";
 import { useUiStore } from "../stores/ui.store";
+import { Card } from "@/components/ui/card";
 
 function RailButton({
   active,
@@ -41,11 +42,13 @@ function RailButton({
 /** Left navigation rail: real filters only, real durable-data counters. */
 export function ServerRail({
   mobile,
-  onOpenSettings,
+  isSettingsOpen,
+  onToggleSettings,
   onOpenServers,
 }: {
   mobile: boolean;
-  onOpenSettings: () => void;
+  isSettingsOpen: boolean;
+  onToggleSettings: () => void;
   onOpenServers: () => void;
 }) {
   const subscriptions = useAppStore((store) => store.subscriptions);
@@ -79,31 +82,39 @@ export function ServerRail({
   }, [mobile]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
+    <Card className="flex h-full min-h-0 flex-col gap-4 bg-card p-4 sm:rounded-[0px] sm:border-y-0 sm:border-l-0">
+      <div
+        data-testid="rail-header"
+        className="sm:flex min-w-0 items-center justify-between gap-2 sm:flex-col sm:items-stretch lg:flex-row lg:items-center hidden "
+      >
         <h1 className="sr-only text-base font-semibold tracking-wide text-foreground lg:not-sr-only">
           mglaroute
         </h1>
         {clientVersion !== null && (
-          <span data-testid="client-version" className="text-xs text-muted-foreground">
+          <span
+            data-testid="client-version"
+            className="min-w-0 truncate text-center text-xs text-muted-foreground lg:text-left"
+          >
             v{clientVersion}
           </span>
         )}
         <button
           type="button"
           aria-label="Open settings"
-          onClick={onOpenSettings}
+          aria-pressed={isSettingsOpen}
+          onClick={onToggleSettings}
           className={cn(
-            "flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border",
+            "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-border",
             "text-muted-foreground hover:bg-muted hover:text-foreground",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            isSettingsOpen && "bg-muted text-primary",
           )}
         >
           <Settings aria-hidden="true" className="h-5 w-5" />
         </button>
       </div>
 
-      <nav aria-label="Server filters" className="flex flex-row gap-1 overflow-x-auto sm:flex-col">
+      <nav aria-label="Server filters" className="flex flex-row gap-1 sm:flex-col">
         <RailButton
           active={filter.kind === "all"}
           label="All servers"
@@ -151,7 +162,7 @@ export function ServerRail({
         ))}
       </nav>
 
-      <div className="mt-auto hidden flex-col gap-2 border-t border-border pt-3 text-xs text-muted-foreground sm:hidden lg:flex">
+      <div className="mt-auto hidden flex-col gap-2 pt-3 text-xs text-muted-foreground sm:hidden lg:flex">
         <div className="flex items-center justify-between gap-2">
           <span>Subscriptions</span>
           <span data-testid="subscription-count">{subscriptions.length}</span>
@@ -165,6 +176,6 @@ export function ServerRail({
           <span data-testid="anti-dpi-status">{antiDpi}</span>
         </div>
       </div>
-    </div>
+    </Card>
   );
 }
