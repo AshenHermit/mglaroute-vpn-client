@@ -25,6 +25,14 @@ describe("sanitizeFrontendError", () => {
     expect(summary).not.toContain("?q=1");
   });
 
+  it("keeps a plain ampersand in ordinary text while stripping query separators", () => {
+    const summary = sanitizeFrontendError(
+      new Error("connect failed for A&B; retry /path?token=abc"),
+    );
+    expect(summary).toContain("A&B");
+    expect(summary).not.toContain("token=abc");
+  });
+
   it("redacts bare credential assignments and POSIX absolute paths", () => {
     const summary = sanitizeFrontendError(
       new Error("token=abc123 authorization: Bearer xyz /home/user/app.js"),
