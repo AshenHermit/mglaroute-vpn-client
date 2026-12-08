@@ -84,6 +84,7 @@ export function AppShell() {
   const onOpenSettings = () => {
     setView("settings");
     setBottomTab("more");
+    scrollToZone("center-zone");
   };
   const onOpenServers = () => {
     setView("servers");
