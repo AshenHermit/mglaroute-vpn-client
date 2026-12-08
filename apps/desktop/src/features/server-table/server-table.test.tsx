@@ -32,6 +32,40 @@ function profile(
 describe("ServerTable", () => {
   afterEach(cleanup);
 
+  it("marks rows without a probe result as not tested yet while a test runs", () => {
+    const { rerender, unmount } = render(
+      <ServerTable
+        profiles={[
+          profile("p-tested", 10, true, 0),
+          profile("p-stale-fail", 5, false, 1),
+          profile("p-untested", null, false, 2),
+        ]}
+        probeRunning
+        testingIds={["p-stale-fail"]}
+      />,
+    );
+
+    const rows = screen.getAllByTestId("server-row");
+    const byId = new Map(
+      rows.map((row) => [row.getAttribute("data-profile-id"), row]),
+    );
+    expect(byId.get("p-tested")?.textContent).toContain("ok");
+    expect(byId.get("p-stale-fail")?.textContent).toContain("Testing...");
+    expect(byId.get("p-untested")?.textContent).toContain("not tested yet");
+
+    rerender(
+      <ServerTable
+        profiles={[
+          profile("p-tested", 10, true, 0),
+          profile("p-stale-fail", 5, false, 1),
+          profile("p-untested", null, false, 2),
+        ]}
+      />,
+    );
+    expect(screen.queryByText("not tested yet")).toBeNull();
+    unmount();
+  });
+
   it("sorts by ascending delay and pushes failed servers last, greyed out", () => {
     render(
       <ServerTable
@@ -141,13 +175,13 @@ describe("ServerTable", () => {
     expect(onOpenDetails).toHaveBeenCalledWith(item);
   });
 
-  it("hides Protocol, Address and State below the 560px container but keeps a single table", () => {
+  it("hides Protocol, Address and State below the 640px container but keeps a single table", () => {
     const { container } = render(<ServerTable profiles={[profile("p-1", 10, true, 0)]} />);
 
     expect(container.querySelectorAll("table")).toHaveLength(1);
     const hiddenBelowContainer = (className: string) => {
       const tokens = className.split(" ");
-      return tokens.includes("hidden") && tokens.includes("@min-[560px]:table-cell");
+      return tokens.includes("hidden") && tokens.includes("@min-[640px]:table-cell");
     };
     for (const heading of ["Protocol", "Address", "State"]) {
       expect(hiddenBelowContainer(screen.getByText(heading).className)).toBe(true);
