@@ -493,7 +493,30 @@ pub(crate) async fn run_impl(
     cancel: watch::Receiver<bool>,
     progress: &dyn ProbeProgress,
 ) -> Result<ProbeOutcome, CommandError> {
-    let result = run_impl_inner(state, apply_reconnect, cancel, progress).await;
+    let inputs = {
+        let conn = state.inner.conn.lock().await;
+        Ok::<_, CommandError>((
+            settings_repo::get(&conn)?,
+            profile_repo::list_present_enabled(&conn)?,
+            service_profile_repo::list_enabled(&conn)?,
+        ))
+    };
+    let result = match inputs {
+        Ok((settings, profiles, services)) => {
+            run_profiles_impl(
+                state,
+                settings,
+                profiles,
+                services,
+                apply_reconnect,
+                cancel,
+                progress,
+                true,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     if result.is_err() {
         progress.on_finished(&ProbeOutcome {
             tested: 0,
@@ -505,24 +528,16 @@ pub(crate) async fn run_impl(
     result
 }
 
-async fn run_impl_inner(
+async fn run_profiles_impl(
     state: &AppState,
+    settings: Settings,
+    profiles: Vec<Profile>,
+    services: Vec<crate::storage::models::ServiceProfile>,
     apply_reconnect: bool,
     cancel: watch::Receiver<bool>,
     progress: &dyn ProbeProgress,
+    sort: bool,
 ) -> Result<ProbeOutcome, CommandError> {
-    // Read inputs in a short lock scope. The probe itself can take seconds per
-    // server; holding the shared SQLite mutex across it makes `settings_get`
-    // block forever and leaves the Settings UI on "Loading settings…".
-    let (settings, profiles, services) = {
-        let conn = state.inner.conn.lock().await;
-        (
-            settings_repo::get(&conn)?,
-            profile_repo::list_present_enabled(&conn)?,
-            service_profile_repo::list_enabled(&conn)?,
-        )
-    };
-
     // Android: APK resources are assets, not filesystem paths. Stage geo dat
     // into the app dir and resolve the executable nativeLibraryDir for
     // `libxray.so`; a probe can run before any Connect, so it stages here too.
@@ -565,7 +580,7 @@ async fn run_impl_inner(
             &samples,
             progress,
             PersistOptions {
-                sort: !cancelled,
+                sort: sort && !cancelled,
                 cancelled,
             },
         )?
@@ -582,6 +597,60 @@ async fn run_impl_inner(
     }
 
     Ok(outcome)
+}
+
+/// Probe exactly one connected profile. Used by the periodic current-server
+/// loop; the caller holds the probe permit and owns the cancel watch.
+pub(crate) async fn run_current_impl(
+    state: &AppState,
+    profile_id: &str,
+    apply_reconnect: bool,
+    cancel: watch::Receiver<bool>,
+    progress: &dyn ProbeProgress,
+) -> Result<ProbeOutcome, CommandError> {
+    let inputs = {
+        let conn = state.inner.conn.lock().await;
+        let settings = settings_repo::get(&conn)?;
+        let profile = profile_repo::list_present_enabled(&conn)?
+            .into_iter()
+            .find(|profile| profile.id == profile_id);
+        Ok::<_, CommandError>((settings, profile, service_profile_repo::list_enabled(&conn)?))
+    };
+    let result = match inputs {
+        Ok((settings, Some(profile), services)) => {
+            run_profiles_impl(
+                state,
+                settings,
+                vec![profile],
+                services,
+                apply_reconnect,
+                cancel,
+                progress,
+                false,
+            )
+            .await
+        }
+        Ok((_, None, _)) => {
+            let outcome = ProbeOutcome {
+                tested: 0,
+                sorted: 0,
+                finished_at: Utc::now(),
+                cancelled: false,
+            };
+            progress.on_finished(&outcome);
+            Ok(outcome)
+        }
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        progress.on_finished(&ProbeOutcome {
+            tested: 0,
+            sorted: 0,
+            finished_at: Utc::now(),
+            cancelled: false,
+        });
+    }
+    result
 }
 
 #[tauri::command]
@@ -1153,5 +1222,27 @@ mod tests {
             runtime2.connection.status,
             ConnectionStatus::Connected
         );
+    }
+
+    #[tokio::test]
+    async fn current_probe_skips_absent_profile() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let outcome = run_current_impl(&state, "missing", false, rx, &TauriProgress)
+            .await
+            .expect("skip absent profile");
+        assert_eq!(outcome.tested, 0);
+        assert_eq!(outcome.sorted, 0);
+        assert!(!stopped.load(Ordering::SeqCst));
     }
 }
