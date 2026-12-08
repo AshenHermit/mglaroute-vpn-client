@@ -137,6 +137,28 @@ describe("AppShell portrait navigation", () => {
     expect(screen.queryByRole("tab", { name: "Subscriptions" })).toBeNull();
   });
 
+  it("toggles settings off when rail gear clicked again", () => {
+    render(<AppShell />);
+    const gear = screen.getByRole("button", { name: "Open settings" });
+
+    fireEvent.click(gear);
+    expect(screen.getByRole("tab", { name: "Subscriptions" })).toBeTruthy();
+    expect(gear.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(gear);
+    expect(screen.queryByRole("tab", { name: "Subscriptions" })).toBeNull();
+    expect(gear.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("exits settings when a filter is clicked", () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+    expect(screen.getByRole("tab", { name: "Subscriptions" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Favorites" }));
+    expect(screen.queryByRole("tab", { name: "Subscriptions" })).toBeNull();
+  });
+
   it("scrolls the center zone from sm up and only the root on portrait", () => {
     render(<AppShell />);
 
