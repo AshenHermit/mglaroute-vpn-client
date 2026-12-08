@@ -10,6 +10,11 @@ connect/disconnect with restore-on-crash and startup restore. Linux, Android and
 iOS are deferred. Design: `docs/superpowers/specs/2026-11-24-mglaroute-vpn-client-design.md`.
 Manual end-to-end pass: `docs/e2e-checklist.md`.
 
+Current-server testing pass implemented: optional periodic probe of only the
+connected server (`test_current_server_enabled`, interval in seconds), reusing
+the shared probe permit and existing auto-reconnect rules. Design (status
+`accepted`): `docs/superpowers/specs/2026-12-08-current-server-testing-design.md`.
+
 Release + in-app updater pass implemented: signed NSIS installer via
 `pnpm installer:build`, tag-triggered GitHub Actions release publishing setup,
 `.sig` and `latest.json`, update check on startup and every 6 h, and an
@@ -18,7 +23,7 @@ Release + in-app updater pass implemented: signed NSIS installer via
 
 ## Stack
 
-- pnpm workspace + Nx, Node 20+
+- pnpm workspace + Nx, Node 22+
 - Desktop: Tauri v2 (Rust), Vite, React 18, TypeScript strict
 - UI: shadcn-style local Radix wrappers + Tailwind 3
 - State: Zustand 5 (preferences only); durable data in SQLite
@@ -43,8 +48,8 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 Nx daemon can disconnect in this environment: use
 `$env:NX_DAEMON='false'; pnpm test` and `$env:NX_DAEMON='false'; pnpm build`
-(PowerShell; on POSIX use `NX_DAEMON=false`). The `Cannot switch to pnpm@9`
-warning and zod `@__PURE__` annotation warnings are pre-existing.
+(PowerShell; on POSIX use `NX_DAEMON=false`). Zod `@__PURE__` annotation
+warnings are pre-existing; use pnpm 10.12.1 from `packageManager`.
 
 `cargo test` runs `tauri_build`, which validates `bundle.externalBin` paths
 before any test runs. With no binary in `apps/desktop/src-tauri/binaries/`, the

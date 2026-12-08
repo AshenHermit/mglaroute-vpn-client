@@ -1,6 +1,6 @@
 # Current server testing — design
 
-Status: proposed
+Status: accepted
 
 ## Intent
 
@@ -24,14 +24,19 @@ switching behaviour if the current server fails or disappears.
     re-sort (single row).
   - Reuse `ReconnectProgress` / `apply_reconnect` so a failing sample can switch
     by existing rules (`reconnect_instant_on_failed_test`, `auto_reconnect_enabled`,
-    cooldown, vanished-server path). Never call `disconnect_impl`.
+    cooldown, vanished-server path). Never call `disconnect_impl`. A single
+    current-server cycle has no other fresh sample, so its failover uses the
+    cached passing results of the other servers as candidates. Both terminal
+    probe statuses (`Failed`, `Done` with failed checks) are eligible for the
+    instant-failover path.
   - UI: two new fields under Settings → connection/testing section, patchable
     through `settings_get` / `settings_update`.
 - Non-goals:
   - No new probe implementation; no new command; no new Tauri event shape.
   - No change to mass auto-test cadence (`AUTO_TEST_TICK`,
     `test_interval_minutes`).
-  - No forced switch on failed sample when switching features are off.
+  - No forced switch on failed sample when switching features are off; no forced
+  disconnect or proxy restore on failover.
   - No persisted per-loop timestamp, no new SQLite table.
 
 ## Constraints / current state

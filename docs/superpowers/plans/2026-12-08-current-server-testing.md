@@ -44,27 +44,27 @@
 **Interfaces:**
 - Produces: `Settings.test_current_server_enabled: bool`, `Settings.test_current_server_interval_seconds: i64` (clamped on read/write); `SettingsPayload` camelCase fields; `SettingsUpdatePatch` optional fields.
 
-- [ ] **Step 1: Write failing Rust migration/default test in `storage/mod.rs`**
+- [x] **Step 1: Write failing Rust migration/default test in `storage/mod.rs`**
 
 Assert a fresh DB has `user_version = 4`, `settings_repo::get` returns `test_current_server_enabled == false` and `test_current_server_interval_seconds == 30`, and a v3 DB with `0` interval migrates to `1`.
 
-- [ ] **Step 2: Run it, confirm FAIL**
+- [x] **Step 2: Run it, confirm FAIL**
 
 `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml storage::tests:: -- --test-threads=1` with test-only `$env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'`. Expect missing field/version mismatch.
 
-- [ ] **Step 3: Add columns, migration, model, repo mapping**
+- [x] **Step 3: Add columns, migration, model, repo mapping**
 
 Set `PRAGMA user_version = 4`; v3→v4 `ALTER TABLE settings ADD COLUMN ... DEFAULT 0/30`; clamp on `settings_repo::get` and `settings_repo::update`; add fields to `Settings`, `Default`, SQL SELECT/INSERT/UPDATE lists, and `SettingsPayload` + `SettingsUpdatePatch`.
 
-- [ ] **Step 4: Add failing TS schema test**
+- [x] **Step 4: Add failing TS schema test**
 
 In `packages/contracts/src/schemas.test.ts`: `SettingsSchema.parse` accepts the two new fields with values `false`/`30`; `SettingsPatchSchema.parse({ testCurrentServerIntervalSeconds: 30 })` equals that object and does not add defaults.
 
-- [ ] **Step 5: Update `schemas.ts` to pass**
+- [x] **Step 5: Update `schemas.ts` to pass**
 
 Add boolean and `z.number().int()` fields to `SettingsSchema`; add both optional fields to `SettingsPatchSchema`.
 
-- [ ] **Step 6: Run both suites**
+- [x] **Step 6: Run both suites**
 
 `pnpm vitest run packages/contracts/src/schemas.test.ts` and the Rust command from Step 2. Expected PASS.
 
@@ -81,19 +81,19 @@ Add boolean and `z.number().int()` fields to `SettingsSchema`; add both optional
 **Interfaces:**
 - Produces: `pub const CURRENT_SERVER_TEST_TICK: StdDuration = StdDuration::from_secs(1)`, `pub fn should_test_current_server(settings: &Settings, connected: bool, proxy_on: bool, last_started: Option<Instant>, now: Instant) -> bool`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Assert: false when flag off, Disconnected, or proxy off; true on first eligible tick; false before `interval_seconds`; true at or after it; interval `0` behaves as `1`.
 
-- [ ] **Step 2: Run, confirm FAIL**
+- [x] **Step 2: Run, confirm FAIL**
 
 Same Rust command with `probe::scheduler::tests`.
 
-- [ ] **Step 3: Implement gate**
+- [x] **Step 3: Implement gate**
 
 Use `Duration::seconds(settings.test_current_server_interval_seconds.clamp(1, 86400))`, `last_started` map-or-none, same Instant comparison style as `should_auto_test`.
 
-- [ ] **Step 4: Run, confirm PASS**
+- [x] **Step 4: Run, confirm PASS**
 
 - [ ] **Step 5: Commit**
 
@@ -106,19 +106,19 @@ Use `Duration::seconds(settings.test_current_server_interval_seconds.clamp(1, 86
 **Interfaces:**
 - Produces: `pub(crate) async fn run_current_impl(state: &AppState, profile_id: &str, apply_reconnect: bool, cancel: watch::Receiver<bool>, progress: &dyn ProbeProgress) -> Result<ProbeOutcome, CommandError>`.
 
-- [ ] **Step 1: Write failing test**
+- [x] **Step 1: Write failing test**
 
 With a temp SQLite DB, insert one enabled profile with a known id and settings with proxy on; call `run_current_impl` using the existing mock proxy test support; assert exactly one `probe-server` event for that id, stored latency/service result exists, and no rows for other profiles. Also test absent id returns `Ok(ProbeOutcome { tested: 0, .. })` with no core spawn.
 
-- [ ] **Step 2: Run, confirm FAIL**
+- [x] **Step 2: Run, confirm FAIL**
 
 Rust test filter `commands::probe::tests::current_`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Refactor `run_impl_inner` to call a shared `run_profiles_impl` taking `Vec<Profile>`; `run_current_impl` reads settings, `profile_repo::get_by_id` (or filter from `list_present_enabled`), returns early when absent/disabled/present false, then delegates with `sort: false`. Keep `apply_reconnect` argument semantics identical.
 
-- [ ] **Step 4: Run, confirm PASS**
+- [x] **Step 4: Run, confirm PASS**
 
 - [ ] **Step 5: Commit**
 
@@ -133,17 +133,17 @@ Refactor `run_impl_inner` to call a shared `run_profiles_impl` taking `Vec<Profi
 - Consumes: `should_test_current_server`, `run_current_impl`, `ReconnectProgress::new`, `state.probe_permit()`, `state.start_probe()`, `state.finish_probe()`.
 - Produces: `pub async fn current_server_test_loop(state: AppState)`.
 
-- [ ] **Step 1: Write failing loop-tick test**
+- [x] **Step 1: Write failing loop-tick test**
 
 Factor a testable `current_server_test_tick(state, &mut last_started)` helper; assert it skips when disconnected/proxy off/flag off and starts once when enabled and due. Use existing test state helpers.
 
-- [ ] **Step 2: Run, confirm FAIL**
+- [x] **Step 2: Run, confirm FAIL**
 
-- [ ] **Step 3: Implement loop**
+- [x] **Step 3: Implement loop**
 
 1 s ticker with `MissedTickBehavior::Skip`, re-read settings each tick, read runtime connection status + profile id under short lock, call gate, take probe permit (skip if busy), `start_probe()`, set `last_started`, call `run_current_impl(..., true, ...)`, `finish_probe()` after. Spawn in `lib.rs` next to `auto_test_loop`.
 
-- [ ] **Step 4: Run, confirm PASS**
+- [x] **Step 4: Run, confirm PASS**
 
 - [ ] **Step 5: Commit**
 
@@ -158,19 +158,19 @@ Factor a testable `current_server_test_tick(state, &mut last_started)` helper; a
 **Interfaces:**
 - Consumes: `SettingsPatchSchema` with `testCurrentServerEnabled` and `testCurrentServerIntervalSeconds`.
 
-- [ ] **Step 1: Write failing UI test**
+- [x] **Step 1: Write failing UI test**
 
 Render `SettingsForm` with `testCurrentServerEnabled: false`, `testCurrentServerIntervalSeconds: 30`; assert switch and numeric input exist, toggling emits patch, changing number emits numeric patch.
 
-- [ ] **Step 2: Run, confirm FAIL**
+- [x] **Step 2: Run, confirm FAIL**
 
 `pnpm vitest run apps/desktop/src/features/settings-form/settings-form.test.tsx`
 
-- [ ] **Step 3: Implement form fields**
+- [x] **Step 3: Implement form fields**
 
 Follow existing Auto test controls; patch keys exact. Disable interval input when flag off (session-only UI choice).
 
-- [ ] **Step 4: Run tests, then full suites**
+- [x] **Step 4: Run tests, then full suites**
 
 `pnpm test`, Rust tests with test-only `TAURI_CONFIG`. Expected PASS.
 
