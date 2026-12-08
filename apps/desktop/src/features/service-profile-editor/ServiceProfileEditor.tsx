@@ -1,6 +1,5 @@
-import { ServiceProfileSchema } from "@mglaroute/contracts";
+
 import { useEffect, useState } from "react";
-import { z } from "zod";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Textarea } from "../../components/ui/field";
@@ -19,7 +18,7 @@ export function ServiceProfileEditor() {
 
   useEffect(() => {
     let active = true;
-    void invoke("service_profile_list", ServiceProfileSchema.array())
+    void invoke("service_profile_list")
       .then((rows) => {
         if (active) setServiceProfiles(rows);
       })
@@ -47,7 +46,7 @@ export function ServiceProfileEditor() {
     }
     setError(null);
     try {
-      const created = await invoke("service_profile_create", ServiceProfileSchema, {
+      const created = await invoke("service_profile_create", {
         name: trimmedName,
         testUrls,
       });
@@ -61,7 +60,7 @@ export function ServiceProfileEditor() {
 
   const toggle = async (id: string, isEnabled: boolean) => {
     try {
-      const updated = await invoke("service_profile_update", ServiceProfileSchema, {
+      const updated = await invoke("service_profile_update", {
         id,
         isEnabled,
       });
@@ -77,7 +76,7 @@ export function ServiceProfileEditor() {
 
   const remove = async (id: string) => {
     try {
-      await invoke("service_profile_remove", z.null(), { id });
+      await invoke("service_profile_remove", { id });
       setServiceProfiles(serviceProfiles.filter((profile) => profile.id !== id));
     } catch {
       setNotice("Could not remove service profile");

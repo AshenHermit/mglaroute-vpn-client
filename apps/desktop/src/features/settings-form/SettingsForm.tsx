@@ -1,4 +1,4 @@
-import { SettingsSchema, type Settings, type SettingsPatch } from "@mglaroute/contracts";
+import { type Settings, type SettingsPatch } from "@mglaroute/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
@@ -62,7 +62,7 @@ export function SettingsForm() {
 
   useEffect(() => {
     let active = true;
-    void invoke("settings_get", SettingsSchema)
+    void invoke("settings_get")
       .then((settings) => {
         if (active) {
           setForm(settings);
@@ -84,7 +84,7 @@ export function SettingsForm() {
     setLoadFailed(false);
     setForm(null);
     setDrafts({});
-    void invoke("settings_get", SettingsSchema)
+    void invoke("settings_get")
       .then((settings) => setForm(settings))
       .catch(() => {
         setLoadFailed(true);
@@ -94,7 +94,7 @@ export function SettingsForm() {
 
   const persist = async (patch: SettingsPatch) => {
     try {
-      const saved = await invoke("settings_update", SettingsSchema, patch);
+      const saved = await invoke("settings_update", patch);
       setForm(saved);
       setSettings(saved);
       return true;

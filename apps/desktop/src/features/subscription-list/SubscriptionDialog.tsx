@@ -1,9 +1,4 @@
-import {
-  FeedServiceListSchema,
-  SubscriptionSchema,
-  type FeedService,
-  type Subscription,
-} from "@mglaroute/contracts";
+import { type FeedService, type Subscription } from "@mglaroute/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
@@ -125,7 +120,7 @@ export function SubscriptionDialog({
   useEffect(() => {
     if (tab !== "mglaroute" || services !== null) return;
     let active = true;
-    void invoke("feed_services", FeedServiceListSchema)
+    void invoke("feed_services")
       .then((rows) => {
         if (active) setServices(rows);
       })
@@ -168,14 +163,13 @@ export function SubscriptionDialog({
     try {
       const saved =
         mode === "edit"
-          ? await invoke("subscription_update", SubscriptionSchema, {
+          ? await invoke("subscription_update", {
               id: subscription!.id,
               name: name.trim(),
               url: trimmed,
             })
           : await invoke(
               "subscription_add",
-              SubscriptionSchema,
               name.trim() ? { url: trimmed, name: name.trim() } : { url: trimmed },
             );
       onSaved(saved);

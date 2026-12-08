@@ -264,6 +264,13 @@ docs/superpowers/specs/   design docs
 
 ## Contracts
 
+- Typed Tauri command surface: `packages/contracts/src/commands.ts` exports a
+  closed `COMMANDS` registry (`CommandName`, `CommandArgs`, `CommandResponse`).
+  Frontend `invoke(name, args?)` in `apps/desktop/src/lib/invoke.ts` derives args
+  and response schema from the name; generic `invokeWithSchemas` is module-private.
+  Design (status `accepted`):
+  `docs/superpowers/specs/2026-12-08-typed-tauri-command-surface-design.md`. Plan:
+  `docs/superpowers/plans/2026-12-08-typed-tauri-command-surface.md`.
 - Android asset + probe paths: geo `*.dat` are APK assets; Kotlin
   `MglarouteVpnPlugin.stageAssets()` copies them into `filesDir/binaries`.
   xray itself is packaged as `<abi>/libxray.so` (jniLibs, extracted by the

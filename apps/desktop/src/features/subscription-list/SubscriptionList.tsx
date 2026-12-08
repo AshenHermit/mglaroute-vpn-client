@@ -1,10 +1,5 @@
-import {
-  RefreshResultSchema,
-  SubscriptionSchema,
-  type Subscription,
-} from "@mglaroute/contracts";
+import { type Subscription } from "@mglaroute/contracts";
 import { useEffect, useState } from "react";
-import { z } from "zod";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
@@ -38,7 +33,7 @@ export function SubscriptionList() {
 
   useEffect(() => {
     let active = true;
-    void invoke("subscription_list", SubscriptionSchema.array())
+    void invoke("subscription_list")
       .then((rows) => {
         if (active) showRows(rows);
       })
@@ -64,8 +59,8 @@ export function SubscriptionList() {
 
   const refresh = async (id: string) => {
     try {
-      await invoke("subscription_refresh", RefreshResultSchema, { id });
-      const rows = await invoke("subscription_list", SubscriptionSchema.array());
+      await invoke("subscription_refresh", { id });
+      const rows = await invoke("subscription_list");
       showRows(rows);
     } catch (error) {
       const code = commandErrorCode(error);
@@ -85,7 +80,7 @@ export function SubscriptionList() {
 
   const remove = async (id: string) => {
     try {
-      await invoke("subscription_remove", z.null(), { id });
+      await invoke("subscription_remove", { id });
       showRows(subscriptions.filter((subscription) => subscription.id !== id));
     } catch {
       setNotice("Could not remove subscription");
@@ -94,7 +89,7 @@ export function SubscriptionList() {
 
   const setEnabled = async (subscription: Subscription, enabled: boolean) => {
     try {
-      const updated = await invoke("subscription_update", SubscriptionSchema, {
+      const updated = await invoke("subscription_update", {
         id: subscription.id,
         enabled,
       });
@@ -118,7 +113,7 @@ export function SubscriptionList() {
       return;
     }
     try {
-      const updated = await invoke("subscription_update", SubscriptionSchema, {
+      const updated = await invoke("subscription_update", {
         id: subscription.id,
         autoRefetchMinutes: minutes,
       });

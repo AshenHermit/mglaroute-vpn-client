@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { CommandInvocationError, invoke } from "../../lib/invoke";
@@ -57,11 +56,11 @@ export function UpdatePanel() {
   // a best-effort basis, so the user must be told the connection was affected.
   const install = () =>
     void perform(
-      () => invoke("update_install", z.null()),
+      () => invoke("update_install"),
       "Update failed — VPN was disconnected; reconnect if needed",
     );
   const openReleasePage = () =>
-    void perform(() => invoke("update_open_releases", z.null(), { url: update.releaseUrl }));
+    void perform(() => invoke("update_open_releases", { url: update.releaseUrl }));
 
   return (
     <Card data-testid="update-panel">
