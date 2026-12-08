@@ -927,11 +927,11 @@ async fn reconnect_tick(state: &AppState) -> bool {
         return false;
     }
 
+    // Re-read before the permit: another switch may have completed while this
+    // tick read the DB, and a probe cycle can persist new samples at any time.
     let Some(_permit) = state.try_connection_permit() else {
         return false;
     };
-    // Re-read under the permit: another switch may have completed while this
-    // tick waited for the connection slot or the DB lock.
     let (current_id, current_status, last_switch) = {
         let runtime = state.inner.runtime.lock().await;
         (
@@ -2188,6 +2188,45 @@ mod tests {
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
         assert!(runtime.last_switch.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_switches_while_probe_guard_held() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+        let _probe_permit = state.probe_permit().expect("hold probe permit");
+
+        assert!(reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+        assert!(runtime.last_switch.is_some());
     }
 
     #[tokio::test]
