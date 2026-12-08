@@ -346,10 +346,10 @@ fn build_outbound(profile: &Profile, tag: &str) -> Result<Value> {
     }))
 }
 
-fn mixed_inbound(tag: &str, port: u16) -> Value {
+fn mixed_inbound(tag: &str, port: u16, listen: &str) -> Value {
     json!({
         "tag": tag,
-        "listen": "127.0.0.1",
+        "listen": listen,
         "port": port,
         "protocol": "mixed",
         "noauth": true,
@@ -408,7 +408,7 @@ pub fn build_probe_config_with_asset_dir(
     let out_tag = "probe-out";
     let mut config = json!({
         "log": {"loglevel": "warning"},
-        "inbounds": [mixed_inbound(in_tag, port)],
+        "inbounds": [mixed_inbound(in_tag, port, "127.0.0.1")],
         "outbounds": [build_outbound(profile, out_tag)?],
         "routing": routing(vec![json!({
             "type": "field",
@@ -468,7 +468,7 @@ pub fn build_connection_config_for<'a>(
 ) -> Result<Value> {
     let (inbound, catch_all_tag, dns_upstreams) = match platform {
         ConnectionPlatform::Desktop => (
-            mixed_inbound("proxy-in", snapshot.proxy_port),
+            mixed_inbound("proxy-in", snapshot.proxy_port, "0.0.0.0"),
             "proxy-in",
             None,
         ),
@@ -731,7 +731,7 @@ mod tests {
         let inbounds = config["inbounds"].as_array().expect("inbounds array");
         assert_eq!(inbounds.len(), 1);
         assert_eq!(inbounds[0]["tag"], "proxy-in");
-        assert_eq!(inbounds[0]["listen"], "127.0.0.1");
+        assert_eq!(inbounds[0]["listen"], "0.0.0.0");
         assert_eq!(inbounds[0]["port"], 10808);
         assert_eq!(inbounds[0]["protocol"], "mixed");
 
@@ -1250,7 +1250,7 @@ mod tests {
         let profile = vless_profile("a", 443);
         let snapshot = snapshot_for(&profile, 10808, Path::new("C:/tmp/xray"));
         let config = build_connection_config(&snapshot, &[], &[], None).expect("config");
-        let expected = r#"{"inbounds":[{"listen":"127.0.0.1","noauth":true,"port":10808,"protocol":"mixed","settings":{"auth":"noauth","noauth":true,"udp":true},"sniffing":{"enabled":false},"tag":"proxy-in"}],"log":{"loglevel":"warning"},"outbounds":[{"mux":{"enabled":false},"protocol":"vless","settings":{"vnext":[{"address":"node.example.com","port":443,"users":[{"encryption":"none","flow":"","id":"a","level":0}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"tls.example.com"},"wsSettings":{"headers":{"Host":"h.example.com"},"path":"/p"}},"tag":"proxy-out"},{"protocol":"freedom","settings":{},"tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"ip":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","::1/128","fc00::/7","fe80::/10"],"outboundTag":"direct","type":"field"},{"inboundTag":["proxy-in"],"outboundTag":"proxy-out","type":"field"}]}}"#;
+        let expected = r#"{"inbounds":[{"listen":"0.0.0.0","noauth":true,"port":10808,"protocol":"mixed","settings":{"auth":"noauth","noauth":true,"udp":true},"sniffing":{"enabled":false},"tag":"proxy-in"}],"log":{"loglevel":"warning"},"outbounds":[{"mux":{"enabled":false},"protocol":"vless","settings":{"vnext":[{"address":"node.example.com","port":443,"users":[{"encryption":"none","flow":"","id":"a","level":0}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"tls.example.com"},"wsSettings":{"headers":{"Host":"h.example.com"},"path":"/p"}},"tag":"proxy-out"},{"protocol":"freedom","settings":{},"tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"ip":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","::1/128","fc00::/7","fe80::/10"],"outboundTag":"direct","type":"field"},{"inboundTag":["proxy-in"],"outboundTag":"proxy-out","type":"field"}]}}"#;
         assert_eq!(serde_json::to_string(&config).expect("serialize"), expected);
         assert!(config.get("dns").is_none(), "desktop config must have no dns key");
     }

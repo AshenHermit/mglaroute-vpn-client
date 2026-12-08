@@ -30,8 +30,10 @@ describe("ServerDetailsDialog", () => {
       <ServerDetailsDialog
         profile={profile}
         connected={false}
+        favorite={false}
         onClose={vi.fn()}
         onSetActive={vi.fn()}
+        onToggleFavorite={vi.fn()}
       />,
     );
     const dialog = within(screen.getByRole("dialog"));
@@ -50,8 +52,10 @@ describe("ServerDetailsDialog", () => {
       <ServerDetailsDialog
         profile={profile}
         connected={false}
+        favorite={false}
         onClose={vi.fn()}
         onSetActive={onSetActive}
+        onToggleFavorite={vi.fn()}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Set active" }));
@@ -63,8 +67,10 @@ describe("ServerDetailsDialog", () => {
       <ServerDetailsDialog
         profile={profile}
         connected={false}
+        favorite={false}
         onClose={vi.fn()}
         onSetActive={vi.fn()}
+        onToggleFavorite={vi.fn()}
       />,
     );
     expect(screen.queryByText("Connected")).toBeNull();
@@ -73,11 +79,44 @@ describe("ServerDetailsDialog", () => {
       <ServerDetailsDialog
         profile={profile}
         connected
+        favorite={false}
         onClose={vi.fn()}
         onSetActive={vi.fn()}
+        onToggleFavorite={vi.fn()}
       />,
     );
     expect(screen.getByText("Connected")).toBeTruthy();
+  });
+
+  it("toggles favorite from the details dialog", () => {
+    const onToggleFavorite = vi.fn();
+    const { rerender } = render(
+      <ServerDetailsDialog
+        profile={profile}
+        connected={false}
+        favorite={false}
+        onClose={vi.fn()}
+        onSetActive={vi.fn()}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Favorite" });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button);
+    expect(onToggleFavorite).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ServerDetailsDialog
+        profile={profile}
+        connected={false}
+        favorite
+        onClose={vi.fn()}
+        onSetActive={vi.fn()}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+    const pressed = screen.getByRole("button", { name: "Remove favorite" });
+    expect(pressed.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("closes from the close button", () => {
@@ -86,8 +125,10 @@ describe("ServerDetailsDialog", () => {
       <ServerDetailsDialog
         profile={profile}
         connected={false}
+        favorite={false}
         onClose={onClose}
         onSetActive={vi.fn()}
+        onToggleFavorite={vi.fn()}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
@@ -99,10 +140,16 @@ describe("ServerDetailsDialog", () => {
       <ServerDetailsDialog
         profile={null}
         connected={false}
+        favorite={false}
         onClose={vi.fn()}
         onSetActive={vi.fn()}
+        onToggleFavorite={vi.fn()}
       />,
     );
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
+
+
+
+
