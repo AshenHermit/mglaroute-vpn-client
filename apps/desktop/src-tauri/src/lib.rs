@@ -202,6 +202,7 @@ pub fn run() {
             state::install_tauri_sink(app.handle().clone());
             handle.spawn(commands::refetch_loop(state.clone()));
             handle.spawn(commands::auto_test_loop(state.clone()));
+            handle.spawn(commands::current_server_test_loop(state.clone()));
             handle.spawn(commands::reconnect_loop(state.clone()));
             handle.spawn(commands::child_exit_watch(state));
             #[cfg(desktop)]

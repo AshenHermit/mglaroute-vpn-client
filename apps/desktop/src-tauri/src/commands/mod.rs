@@ -28,7 +28,10 @@ use crate::platform::proxy_windows::WindowsProxy;
 use crate::platform::vpn::{NoopVpnBackend, VpnBackend};
 use crate::commands::connection::connect_impl;
 use crate::commands::probe::ReconnectProgress;
-use crate::probe::scheduler::{should_auto_test, should_refetch, AUTO_TEST_TICK};
+use crate::probe::scheduler::{
+    should_auto_test, should_refetch, should_test_current_server, AUTO_TEST_TICK,
+    CURRENT_SERVER_TEST_TICK,
+};
 use crate::reconnect::{decide_reconnect, ReconnectDecision};
 use crate::service_profiles::ensure_defaults_on_empty;
 use crate::state::{emit, MutationGuard, MutationPermit};
@@ -873,6 +876,74 @@ pub async fn auto_test_loop(state: AppState) {
     }
 }
 
+/// One tick of the periodic current-server test. Returns `true` when a probe
+/// was started. Gating failures leave `last_started` untouched so the next tick
+/// can start immediately once the conditions are met again.
+async fn current_server_test_tick(state: &AppState, last_started: &mut Option<Instant>) -> bool {
+    let settings = {
+        let conn = state.inner.conn.lock().await;
+        let Ok(settings) = settings_repo::get(&conn) else {
+            return false;
+        };
+        settings
+    };
+    let (connected, profile_id) = {
+        let runtime = state.inner.runtime.lock().await;
+        (
+            runtime.connection.status == ConnectionStatus::Connected,
+            runtime.connection.profile_id.clone(),
+        )
+    };
+    if !should_test_current_server(
+        &settings,
+        connected,
+        settings.system_proxy_enabled,
+        *last_started,
+        Instant::now(),
+    ) {
+        return false;
+    }
+    let Some(profile_id) = profile_id else {
+        return false;
+    };
+    if state.probe_permit().is_err() {
+        return false;
+    }
+    let cancel = state.start_probe();
+    *last_started = Some(Instant::now());
+    if let Err(error) = probe::run_current_impl(
+        state,
+        &profile_id,
+        true,
+        cancel,
+        &ReconnectProgress::new(state.clone(), settings),
+    )
+    .await
+    {
+        crate::logging::debug_error("current_server_test", &error);
+        crate::logging::warn_code(
+            "current_server_test",
+            crate::logging::error_code(&error),
+        );
+    }
+    state.finish_probe();
+    true
+}
+
+/// Periodic probe of the single connected server. Ticks once a second; the
+/// user-facing `test_current_server_interval_seconds` gate owns when a run
+/// starts. Shares the probe permit with manual and mass auto-tests.
+pub async fn current_server_test_loop(state: AppState) {
+    let mut ticker = tokio::time::interval(CURRENT_SERVER_TEST_TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    ticker.tick().await;
+    let mut last_started: Option<Instant> = None;
+    loop {
+        ticker.tick().await;
+        current_server_test_tick(&state, &mut last_started).await;
+    }
+}
+
 /// Resolve a reconnect target from one runtime snapshot. Called both before
 /// taking the connection permit (cheap early exit) and again after it (to
 /// re-check cooldown against a possible concurrent switch).
@@ -1416,6 +1487,66 @@ mod tests {
                 stopped: Arc::new(AtomicBool::new(false)),
             }),
         )
+    }
+
+    async fn enable_current_server_test(state: &AppState, interval_seconds: i64) {
+        let mut settings = {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::get(&conn).expect("settings")
+        };
+        settings.test_current_server_enabled = true;
+        settings.test_current_server_interval_seconds = interval_seconds;
+        settings.system_proxy_enabled = false;
+        {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+    }
+
+    async fn mark_connected(state: &AppState) {
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.connection.status = ConnectionStatus::Connected;
+        runtime.connection.profile_id = Some("p-1".to_string());
+    }
+
+    #[tokio::test]
+    async fn current_server_tick_skips_when_disabled_disconnected_or_proxy_off() {
+        let state = state_with_fake_launcher();
+        let mut last_started = None;
+        assert!(!current_server_test_tick(&state, &mut last_started).await);
+        assert!(last_started.is_none());
+
+        enable_current_server_test(&state, 30).await;
+        assert!(!current_server_test_tick(&state, &mut last_started).await);
+        mark_connected(&state).await;
+        assert!(!current_server_test_tick(&state, &mut last_started).await);
+        assert!(last_started.is_none());
+
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.system_proxy_enabled = true;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        assert!(current_server_test_tick(&state, &mut last_started).await);
+        assert!(last_started.is_some());
+    }
+
+    #[tokio::test]
+    async fn current_server_tick_respects_probe_permit() {
+        let state = state_with_fake_launcher();
+        let mut last_started = None;
+        enable_current_server_test(&state, 30).await;
+        mark_connected(&state).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.system_proxy_enabled = true;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let _permit = state.probe_permit().expect("hold probe permit");
+        assert!(!current_server_test_tick(&state, &mut last_started).await);
+        assert!(last_started.is_none());
     }
 
     #[tokio::test]
