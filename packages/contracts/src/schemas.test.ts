@@ -140,6 +140,8 @@ describe("contract schemas", () => {
         refetchIntervalMinutes: 15,
         autoTestEnabled: true,
         testIntervalMinutes: 15,
+        testCurrentServerEnabled: false,
+        testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
         autoReconnectEnabled: false,
         reconnectCooldownSeconds: 60,
@@ -157,6 +159,8 @@ describe("contract schemas", () => {
         refetchIntervalMinutes: 15,
         autoTestEnabled: true,
         testIntervalMinutes: 15,
+        testCurrentServerEnabled: false,
+        testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
         autoReconnectEnabled: true,
         reconnectCooldownSeconds: 60,
@@ -170,6 +174,9 @@ describe("contract schemas", () => {
     expect(SettingsPatchSchema.parse({ reconnectInstantOnFailedTest: false })).toEqual({
       reconnectInstantOnFailedTest: false,
     });
+    expect(
+      SettingsPatchSchema.parse({ testCurrentServerIntervalSeconds: 30 }),
+    ).toEqual({ testCurrentServerIntervalSeconds: 30 });
 
     for (const status of ["disconnected", "connecting", "connected", "faulted"] as const) {
       expect(

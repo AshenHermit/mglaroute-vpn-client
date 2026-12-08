@@ -12,6 +12,8 @@ pub struct SettingsPayload {
     pub refetch_interval_minutes: i64,
     pub auto_test_enabled: bool,
     pub test_interval_minutes: i64,
+    pub test_current_server_enabled: bool,
+    pub test_current_server_interval_seconds: i64,
     pub test_timeout_ms: i64,
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
@@ -30,6 +32,8 @@ impl From<Settings> for SettingsPayload {
             refetch_interval_minutes: value.refetch_interval_minutes,
             auto_test_enabled: value.auto_test_enabled,
             test_interval_minutes: value.test_interval_minutes,
+            test_current_server_enabled: value.test_current_server_enabled,
+            test_current_server_interval_seconds: value.test_current_server_interval_seconds,
             test_timeout_ms: value.test_timeout_ms,
             test_concurrency: value.test_concurrency,
             auto_reconnect_enabled: value.auto_reconnect_enabled,
@@ -57,6 +61,8 @@ pub async fn settings_update(
     refetch_interval_minutes: Option<i64>,
     auto_test_enabled: Option<bool>,
     test_interval_minutes: Option<i64>,
+    test_current_server_enabled: Option<bool>,
+    test_current_server_interval_seconds: Option<i64>,
     test_timeout_ms: Option<i64>,
     test_concurrency: Option<i64>,
     auto_reconnect_enabled: Option<bool>,
@@ -99,6 +105,12 @@ pub async fn settings_update(
     }
     if let Some(input) = test_interval_minutes {
         value.test_interval_minutes = input;
+    }
+    if let Some(input) = test_current_server_enabled {
+        value.test_current_server_enabled = input;
+    }
+    if let Some(input) = test_current_server_interval_seconds {
+        value.test_current_server_interval_seconds = input.clamp(1, 86_400);
     }
     if let Some(input) = test_timeout_ms {
         value.test_timeout_ms = input;

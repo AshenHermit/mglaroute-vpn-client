@@ -95,6 +95,8 @@ export const SettingsSchema = z.object({
   refetchIntervalMinutes: z.number().int(),
   autoTestEnabled: z.boolean(),
   testIntervalMinutes: z.number().int(),
+  testCurrentServerEnabled: z.boolean(),
+  testCurrentServerIntervalSeconds: z.number().int(),
   testTimeoutMs: z.number().int(),
   // Default keeps older callers valid; settings_get always returns the field.
   testConcurrency: testConcurrency.default(10),
