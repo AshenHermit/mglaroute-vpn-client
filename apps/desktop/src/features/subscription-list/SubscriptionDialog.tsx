@@ -211,7 +211,7 @@ export function SubscriptionDialog({
             id="subscription-name"
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="Optional"
+            placeholder="e.g. My subscription"
           />
         </div>
 
@@ -309,6 +309,7 @@ export function SubscriptionDialog({
                   <Input
                     id="feed-limit"
                     type="number"
+                    placeholder="1-1000"
                     min={1}
                     max={1000}
                     value={form.limit}
@@ -359,6 +360,7 @@ export function SubscriptionDialog({
                 <Input
                   readOnly
                   aria-label="Generated feed URL"
+                  placeholder="Generated link appears here"
                   value={generatedUrl}
                   onFocus={(event) => event.target.select()}
                 />
