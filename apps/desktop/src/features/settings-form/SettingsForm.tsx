@@ -10,6 +10,7 @@ import { useAppStore } from "../../stores/app.store";
 type BooleanField =
   | "autoRefetchEnabled"
   | "autoTestEnabled"
+  | "testCurrentServerEnabled"
   | "autoReconnectEnabled"
   | "systemProxyEnabled"
   | "reconnectInstantOnFailedTest";
@@ -18,6 +19,7 @@ type BooleanField =
 // surfaced here: refetch cadence is per subscription (`autoRefetchMinutes`).
 type NumberField =
   | "testIntervalMinutes"
+  | "testCurrentServerIntervalSeconds"
   | "testTimeoutMs"
   | "testConcurrency"
   | "reconnectCooldownSeconds"
@@ -25,6 +27,7 @@ type NumberField =
 
 const NUMBER_FIELDS: readonly NumberField[] = [
   "testIntervalMinutes",
+  "testCurrentServerIntervalSeconds",
   "testTimeoutMs",
   "testConcurrency",
   "reconnectCooldownSeconds",
@@ -32,6 +35,23 @@ const NUMBER_FIELDS: readonly NumberField[] = [
 ];
 
 type TextField = "pingUrl" | "proxyExclusions";
+
+function SettingSwitch({
+  checked,
+  label,
+  onCheckedChange,
+}: {
+  checked: boolean;
+  label: string;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm text-foreground">
+      <Switch checked={checked} onCheckedChange={onCheckedChange} aria-label={label} />
+      <span>{label}</span>
+    </label>
+  );
+}
 
 export function SettingsForm() {
   const setSettings = useAppStore((store) => store.setSettings);
@@ -144,27 +164,32 @@ export function SettingsForm() {
       <CardContent className="overflow-y-auto max-h-full">
         <div className="@container">
           <div className="grid gap-4 @lg:grid-cols-2">
-          <Switch
+          <SettingSwitch
             checked={form.autoRefetchEnabled}
             label="Auto refetch enabled"
             onCheckedChange={toggle("autoRefetchEnabled")}
           />
-          <Switch
+          <SettingSwitch
             checked={form.autoTestEnabled}
             label="Auto test enabled"
             onCheckedChange={toggle("autoTestEnabled")}
           />
-          <Switch
+          <SettingSwitch
+            checked={form.testCurrentServerEnabled}
+            label="Test current server"
+            onCheckedChange={toggle("testCurrentServerEnabled")}
+          />
+          <SettingSwitch
             checked={form.autoReconnectEnabled}
             label="Auto reconnect enabled"
             onCheckedChange={toggle("autoReconnectEnabled")}
           />
-          <Switch
+          <SettingSwitch
             checked={form.reconnectInstantOnFailedTest}
             label="Reconnect instantly on failed test"
             onCheckedChange={toggle("reconnectInstantOnFailedTest")}
           />
-          <Switch
+          <SettingSwitch
             checked={form.systemProxyEnabled}
             label="System proxy enabled"
             onCheckedChange={toggle("systemProxyEnabled")}
@@ -175,6 +200,15 @@ export function SettingsForm() {
             placeholder="e.g. 15 minutes"
             value={numberValue("testIntervalMinutes")}
             onChange={setNumber("testIntervalMinutes")}
+          />
+          <NumberInput
+            label="Current server probe interval (seconds)"
+            placeholder="e.g. 30 seconds"
+            value={numberValue("testCurrentServerIntervalSeconds")}
+            onChange={setNumber("testCurrentServerIntervalSeconds")}
+            min={1}
+            max={86400}
+            disabled={!form.testCurrentServerEnabled}
           />
           <NumberInput
             label="Test timeout (ms)"
@@ -243,6 +277,7 @@ function NumberInput({
   placeholder,
   min = 0,
   max,
+  disabled = false,
 }: {
   label: string;
   value: number | string;
@@ -250,6 +285,7 @@ function NumberInput({
   placeholder?: string;
   min?: number;
   max?: number;
+  disabled?: boolean;
 }) {
   const id = label.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   return (
@@ -263,6 +299,7 @@ function NumberInput({
         type="number"
         min={min}
         max={max}
+        disabled={disabled}
         placeholder={placeholder}
         value={value}
         onChange={(event) => onChange(event.target.value)}
