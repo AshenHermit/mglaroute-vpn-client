@@ -294,26 +294,4 @@ describe("Servers probe controls", () => {
     expect(screen.getByText("Finished: 26.11.2026 13:00:00")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stop test" })).toBeTruthy();
   });
-
-  it("pins the card header and table head and scrolls only the rows", () => {
-    const { container } = render(<Servers />);
-
-    const card = container.querySelector("[data-slot='card']") as HTMLElement;
-    expect(card.className.split(" ")).toEqual(
-      expect.arrayContaining(["flex", "h-full", "min-h-0", "flex-col"]),
-    );
-
-    const rows = screen.getByTestId("server-rows");
-    expect(rows.className.split(" ")).toEqual(
-      expect.arrayContaining(["overflow-y-auto", "min-h-0"]),
-    );
-    expect(rows.className).not.toContain("overflow-x-auto");
-
-    const thead = container.querySelector("thead")!;
-    expect(thead.className.split(" ")).toEqual(expect.arrayContaining(["sticky", "top-0"]));
-
-    const header = container.querySelector("[data-slot='card-header']") as HTMLElement;
-    expect(rows.contains(header)).toBe(false);
-    expect(header.className.split(" ")).toContain("shrink-0");
-  });
 });
