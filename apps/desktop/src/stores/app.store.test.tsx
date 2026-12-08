@@ -222,12 +222,16 @@ describe("app store backend events", () => {
     expect(useAppStore.getState().profiles[0]?.reachable).toBe(false);
   });
     
-  it("shows not tested yet on unprobed rows while a test runs", async () => {
+  it("shows not tested yet only on rows never probed while a test runs", async () => {
     act(() => {
       useAppStore.setState({
-        profiles: [server, { ...importedServer, id: "p-2", serverId: "p-2" }],
+        profiles: [
+          server,
+          importedServer,
+          { ...server, id: "p-checked", serverId: "p-checked", checkedAt: "2026-12-08T00:00:00Z" },
+        ],
       });
-      useAppStore.getState().setProbeStarted(["p-1", "p-2"]);
+      useAppStore.getState().setProbeStarted(["p-1", "p-2", "p-checked"]);
       useAppStore.getState().setProbeServer({
         profileId: "p-1",
         status: "testing",
@@ -240,6 +244,8 @@ describe("app store backend events", () => {
     const rows = screen.getAllByTestId("server-row");
     expect(rows[0]?.textContent).toContain("Testing...");
     expect(rows[1]?.textContent).toContain("not tested yet");
+    expect(rows[2]?.textContent).toContain("failed");
+    expect(rows[2]?.textContent).not.toContain("not tested yet");
   });
 
   it("shows per-server testing and disables Run test", async () => {

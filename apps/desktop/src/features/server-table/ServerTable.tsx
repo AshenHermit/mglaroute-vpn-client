@@ -110,7 +110,7 @@ export function ServerTable({
               const failed = isFailed(profile);
               const isTesting = testing.has(profile.id);
               const notTestedYet =
-                probeRunning && !isTesting && !hasResult(profile);
+                probeRunning && !isTesting && !hasResult(profile) && !profile.checkedAt;
               const isConnected = connectedId === profile.id;
               const isActive = activeId === profile.id;
               const isFavorite = favoriteIds.has(profile.id);
