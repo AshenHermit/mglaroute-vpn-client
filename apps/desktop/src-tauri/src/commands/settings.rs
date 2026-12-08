@@ -94,6 +94,7 @@ pub async fn settings_update(
 
     let conn = state.inner.conn.lock().await;
     let mut value = settings_repo::get(&conn)?;
+    let was_current_server_testing = value.test_current_server_enabled;
     if let Some(input) = auto_refetch_enabled {
         value.auto_refetch_enabled = input;
     }
@@ -140,5 +141,8 @@ pub async fn settings_update(
         value.system_proxy_enabled = input;
     }
     settings_repo::update(&conn, &value)?;
+    if !was_current_server_testing && value.test_current_server_enabled {
+        state.reset_current_server_schedule();
+    }
     Ok(value.into())
 }
