@@ -81,21 +81,28 @@ pub fn decide_reconnect(
 /// A sample fails when it finished but has no positive latency, or when any
 /// enabled service profile is missing from the results or reported
 /// unreachable. Non-`Done` statuses are not a sample failure.
-pub fn is_failed_sample(event: &ProbeServerEvent, enabled_service_ids: &HashSet<String>) -> bool {
+pub fn is_failed_sample(
+    event: &ProbeServerEvent,
+    enabled_service_ids: Option<&HashSet<String>>,
+) -> bool {
     if event.status != ProbeServerStatus::Done {
         return false;
     }
     if event.latency_ms.unwrap_or(0) == 0 {
         return true;
     }
-    enabled_service_ids.iter().any(|id| {
-        event
-            .service_results
-            .iter()
-            .find(|result| &result.service_profile_id == id)
-            .map(|result| !result.reachable)
-            .unwrap_or(true)
-    })
+    enabled_service_ids
+        .map(|ids| {
+            ids.iter().any(|id| {
+                event
+                    .service_results
+                    .iter()
+                    .find(|result| &result.service_profile_id == id)
+                    .map(|result| !result.reachable)
+                    .unwrap_or(true)
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// Best passing candidate other than `current_id`: lowest latency, id breaks
@@ -276,19 +283,19 @@ mod tests {
     #[test]
     fn failed_sample_when_latency_missing() {
         let event = done_event(None, &[]);
-        assert!(is_failed_sample(&event, &ids(&[])));
+        assert!(is_failed_sample(&event, Some(&ids(&[]))));
     }
 
     #[test]
     fn failed_sample_when_service_unreachable() {
         let event = done_event(Some(10), &[("service", false)]);
-        assert!(is_failed_sample(&event, &ids(&["service"])));
+        assert!(is_failed_sample(&event, Some(&ids(&["service"]))));
     }
 
     #[test]
     fn passing_sample_when_all_services_reachable() {
         let event = done_event(Some(10), &[("service", true)]);
-        assert!(!is_failed_sample(&event, &ids(&["service"])));
+        assert!(!is_failed_sample(&event, Some(&ids(&["service"]))));
     }
 
     #[test]
