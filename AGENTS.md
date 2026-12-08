@@ -288,6 +288,11 @@ docs/superpowers/specs/   design docs
   `GITHUB_TOKEN` from Actions. `tauri-action` uses `uploadUpdaterJson: true`,
   `updaterJsonPreferNsis: true` so `latest.json` points at NSIS
   (`windows-x86_64`). Private key stays in GitHub Secrets, never in the repo.
+- Desktop connection xray inbound listens on `0.0.0.0:<local_proxy_port>` (default
+  `10808`), so the proxy is reachable via `localhost`, `127.0.0.1` and the
+  machine's LAN address (for example `192.168.0.100`). Probe cores remain on
+  `127.0.0.1` with ephemeral ports. The inbound has `noauth: true`: firewall must
+  restrict LAN access to trusted devices.
 - Proxy backend is chosen at compile time: `bootstrap` calls `default_proxy`
   (`WindowsProxy` on Windows, `LinuxProxy` on Linux). Both share
   `proxy_previous.json` and the `PreviousProxy` shape, so crash/startup restore

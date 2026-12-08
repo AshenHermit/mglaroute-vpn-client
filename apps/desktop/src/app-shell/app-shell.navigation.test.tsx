@@ -184,6 +184,12 @@ describe("AppShell portrait navigation", () => {
     expect(compactStatus?.getAttribute("aria-hidden")).toBeNull();
   });
 
+  it("pads the portrait shell below the native status bar", () => {
+    render(<AppShell />);
+    const root = screen.getByTestId("center-zone").parentElement!;
+    expect(root.className).toContain("pt-[env(safe-area-inset-top)]");
+  });
+
   it("labels every rail filter, including subscriptions, for the icon-only rail", async () => {
     render(<AppShell />);
 

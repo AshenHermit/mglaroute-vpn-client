@@ -39,7 +39,7 @@ export function Dialog({
           className={cn(
             "fixed z-50 shadow-xl focus:outline-hidden",
             contentClassName ??
-              "inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-4 text-foreground sm:p-6",
+              "inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-xl border border-border bg-card p-4 text-foreground sm:p-6",
           )}
         >
           <div className="mb-4 flex items-center justify-between gap-4">
