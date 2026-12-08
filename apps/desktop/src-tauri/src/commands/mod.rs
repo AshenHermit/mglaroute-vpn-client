@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use tokio::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
@@ -16,30 +15,19 @@ use serde::Serialize;
 use tokio::sync::{watch, Mutex};
 use tokio::time::MissedTickBehavior;
 
-use crate::anti_dpi::AntiDpiStatus;
 use crate::core::job::JobHandle;
 use crate::core::snapshot::ConfigSnapshot;
 use crate::core::supervisor::{binary_path_with_resource_dir, ChildGuard, SupervisorError};
-use crate::platform::proxy::{load_previous, PreviousProxy, ProxyBackend};
-#[cfg(target_os = "linux")]
-use crate::platform::proxy_linux::LinuxProxy;
-#[cfg(windows)]
-use crate::platform::proxy_windows::WindowsProxy;
+use crate::platform::proxy::{PreviousProxy, ProxyBackend};
 use crate::platform::vpn::{NoopVpnBackend, VpnBackend};
-use crate::commands::connection::connect_impl;
-use crate::commands::probe::ReconnectProgress;
-use crate::probe::scheduler::{
-    should_auto_test, should_refetch, should_test_current_server, AUTO_TEST_TICK,
-    CURRENT_SERVER_TEST_TICK,
-};
-use crate::reconnect::{decide_reconnect, ReconnectDecision};
-use crate::service_profiles::ensure_defaults_on_empty;
-use crate::state::{emit, MutationGuard, MutationPermit};
-use crate::storage::migrate;
-use crate::storage::models::Settings;
+use crate::probe::scheduler::should_refetch;
+use crate::state::{MutationGuard, MutationPermit};
 use crate::storage::repos::{settings_repo, subscription_repo};
 
 pub mod connection;
+pub mod platform;
+pub mod shared;
+pub mod reconnect;
 pub mod feed;
 pub mod probe;
 pub mod routing;
@@ -67,6 +55,10 @@ pub use subscription::{
 };
 pub(crate) use update::{update_check, update_install, update_open_releases};
 pub use version::app_version;
+pub(crate) use platform::{
+    anti_dpi_start, anti_dpi_status, anti_dpi_stop, bootstrap, child_exit_watch, platform_info,
+};
+pub use reconnect::{auto_test_loop, current_server_test_loop, reconnect_loop};
 
 /// Generic, secret-free command errors. Underlying library errors are never
 /// forwarded: reqwest messages can echo a subscription URL and its token.
@@ -554,265 +546,6 @@ impl AppState {
     }
 }
 
-/// Concrete system-proxy backend for the host platform.
-///
-/// Unsupported targets still get a handle so the trait object exists, but
-/// every call reports `ProxyError::Unsupported`.
-fn default_proxy(state_file: PathBuf) -> Box<dyn ProxyBackend + Send + Sync> {
-    #[cfg(windows)]
-    {
-        Box::new(WindowsProxy::with_state_file(state_file))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Box::new(LinuxProxy::with_state_file(state_file))
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = state_file;
-        Box::new(crate::platform::proxy_windows::WindowsProxy::new())
-    }
-}
-
-/// Open storage, seed defaults, then restore a proxy captured before a prior
-/// process exit. Stale probe-core cleanup runs in a background task: probe
-/// cores bind their own loopback proxy and never touch the system proxy, so
-/// cleanup ordering relative to proxy restore is irrelevant. No auto-connect:
-/// the operator decides when to reconnect.
-pub fn bootstrap(
-    dir: &Path,
-    asset_dir: Option<PathBuf>,
-    temp_dir: Option<PathBuf>,
-    vpn: Box<dyn VpnBackend>,
-) -> std::result::Result<AppState, Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(dir)?;
-    let mut conn = Connection::open(dir.join("client.db"))?;
-    migrate(&conn)?;
-    ensure_defaults_on_empty(&mut conn)?;
-
-    let job = Arc::new(JobHandle::create()?);
-
-    let proxy_path = dir.join("proxy_previous.json");
-    let proxy: Box<dyn ProxyBackend + Send + Sync> = default_proxy(proxy_path.clone());
-    if proxy_path.exists() {
-        let previous = load_previous(&proxy_path)?;
-        proxy.restore(&previous)?;
-    }
-
-    let mut state = AppState::new_with_vpn(
-        conn,
-        dir.to_path_buf(),
-        proxy,
-        Box::new(XrayLauncher::new(job.clone(), asset_dir.clone())),
-        job,
-        vpn,
-        cfg!(target_os = "android"),
-        Box::new(RealFdCloser),
-    );
-    // The production state is still uniquely owned here, so install the
-    // bundled asset directory and the probe temp base without widening the
-    // public constructors. A clone before this point would silently drop geo
-    // assets or write probes into an unwritable system temp dir, so fail loudly.
-    if asset_dir.is_some() || temp_dir.is_some() {
-        let inner = Arc::get_mut(&mut state.inner)
-            .expect("bootstrap state must be uniquely owned when installing asset_dir/temp_dir");
-        inner.asset_dir = asset_dir;
-        inner.temp_dir = temp_dir;
-    }
-    Ok(state)
-}
-
-fn exclusions(settings: &Settings) -> Vec<String> {
-    serde_json::from_str::<Vec<String>>(&settings.proxy_exclusions).unwrap_or_default()
-}
-
-pub(crate) fn emit_connection(state: &ConnectionStatePayload) {
-    emit("connection-state", state.clone());
-}
-
-async fn mark_faulted(state: &AppState) {
-    let mut runtime = state.inner.runtime.lock().await;
-    runtime.connection.status = ConnectionStatus::Faulted;
-    emit_connection(&runtime.connection);
-}
-
-/// Caller holds the connection permit. When the connected core has exited,
-/// restore the captured proxy, drop the temp config and report `Faulted`.
-/// No restart is attempted — the operator reconnects explicitly.
-pub(crate) async fn handle_exited_child(
-    state: &AppState,
-) -> std::result::Result<bool, CommandError> {
-    let (child, previous, config_path, profile_id) = {
-        let mut runtime = state.inner.runtime.lock().await;
-        if runtime.connection.status != ConnectionStatus::Connected {
-            return Ok(false);
-        }
-        let exited = match runtime.child.as_mut() {
-            Some(handle) => handle.try_wait().map_err(|_| CommandError::Core)?,
-            None => return Ok(false),
-        };
-        if !exited {
-            return Ok(false);
-        }
-        (
-            runtime.child.take(),
-            runtime.previous.take(),
-            runtime.config_path.take(),
-            runtime.connection.profile_id.clone(),
-        )
-    };
-
-    // The process already exited; dropping the handle just frees the slot.
-    drop(child);
-    if state.inner.android {
-        // No proxy to restore: VpnService owns the routes. The TUN fd was
-        // consumed by the launcher at connect, so only an unconsumed fd is
-        // closed here (never a second close of a live core's descriptor).
-        let fd = state.inner.runtime.lock().await.tun_fd.take();
-        if let Some(fd) = fd {
-            state.inner.fd_closer.close(fd);
-        }
-        if state.inner.runtime.lock().await.vpn_active {
-            let _ = state.inner.vpn.stop();
-        }
-        remove_config(&config_path);
-        let mut runtime = state.inner.runtime.lock().await;
-        runtime.vpn_active = false;
-        runtime.connection = ConnectionStatePayload {
-            status: ConnectionStatus::Faulted,
-            profile_id,
-            proxy_port: None,
-        };
-        emit_connection(&runtime.connection);
-        return Ok(true);
-    }
-    let mut restore_ok = true;
-    if let Some(previous) = previous {
-        for _ in 0..2 {
-            let runtime = state.inner.runtime.lock().await;
-            if runtime.proxy.restore(&previous).is_ok() {
-                restore_ok = true;
-                break;
-            }
-            restore_ok = false;
-        }
-    }
-    remove_config(&config_path);
-
-    let mut runtime = state.inner.runtime.lock().await;
-    runtime.connection = ConnectionStatePayload {
-        status: ConnectionStatus::Faulted,
-        profile_id,
-        proxy_port: None,
-    };
-    emit_connection(&runtime.connection);
-    if !restore_ok {
-        // Generic only: proxy errors never carry subscription data.
-        return Err(CommandError::Proxy);
-    }
-    Ok(true)
-}
-
-/// Non-blocking probe of the connected core. No permit: a probe cycle can hold
-/// the single mutation permit for a while and must not delay crash detection.
-pub(crate) fn child_has_exited(state: &AppState) -> bool {
-    let mut runtime = match state.inner.runtime.try_lock() {
-        Ok(runtime) => runtime,
-        Err(_) => return false,
-    };
-    if runtime.connection.status != ConnectionStatus::Connected {
-        return false;
-    }
-    runtime
-        .child
-        .as_mut()
-        .is_some_and(|handle| handle.try_wait().unwrap_or(false))
-}
-
-/// Polls the connected core every 500 ms. `try_wait` needs no permit; the
-/// connection guard is taken only for the state/proxy transition, and a tick
-/// that cannot get it is skipped so an in-flight connect is never delayed.
-pub async fn child_exit_watch(state: AppState) {
-    let mut ticker = tokio::time::interval(StdDuration::from_millis(500));
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    ticker.tick().await;
-    loop {
-        ticker.tick().await;
-        if !child_has_exited(&state) {
-            continue;
-        }
-        let Some(_permit) = state.try_connection_permit() else {
-            continue;
-        };
-        if let Err(error) = handle_exited_child(&state).await {
-            if error == CommandError::Proxy {
-                // Code only: proxy errors never carry secrets.
-                crate::logging::warn_code("proxy_restore_after_core_exit", "proxy");
-            }
-        }
-    }
-}
-
-/// Stops the child, retrying once. A handle whose stop failed is put back into
-/// `child` so the caller can retry; `ChildGuard`'s `Drop` is only a panic/early-
-/// return backstop that kills the process if the handle is truly dropped.
-fn stop_child(child: &mut Option<Box<dyn CoreHandle>>) -> bool {
-    let Some(mut handle) = child.take() else {
-        return true;
-    };
-    if handle.try_wait().unwrap_or(false) {
-        return true;
-    }
-    if handle.stop().is_ok() {
-        return true;
-    }
-    if handle.try_wait().unwrap_or(false) {
-        return true;
-    }
-    *child = Some(handle);
-    false
-}
-
-fn remove_config(path: &Option<PathBuf>) {
-    if let Some(path) = path {
-        if let Err(error) = std::fs::remove_file(path) {
-            // Code only; the config path may embed a subscription link.
-            crate::logging::warn_code("remove_config", crate::logging::io_code(&error));
-        }
-    }
-}
-
-/// Runtime platform flag for the frontend. No state, no arguments, no secrets;
-/// derived from the compile-time Tauri `mobile` cfg so mobile builds hide
-/// desktop-only surfaces (updater, anti-DPI actions).
-#[tauri::command]
-pub fn platform_info() -> PlatformInfoPayload {
-    PlatformInfoPayload {
-        mobile: cfg!(mobile),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlatformInfoPayload {
-    pub mobile: bool,
-}
-
-#[tauri::command]
-pub fn anti_dpi_status() -> AntiDpiStatus {
-    crate::anti_dpi::status()
-}
-
-#[tauri::command]
-pub fn anti_dpi_start() -> AntiDpiStatus {
-    crate::anti_dpi::start()
-}
-
-#[tauri::command]
-pub fn anti_dpi_stop() -> AntiDpiStatus {
-    crate::anti_dpi::stop()
-}
-
 /// One-minute auto-refetch tick. Each eligibility check and refresh shares the
 /// command mutation guard, so a manual action cannot race the scheduler.
 pub async fn refetch_loop(state: AppState) {
@@ -842,255 +575,6 @@ pub async fn refetch_loop(state: AppState) {
     }
 }
 
-/// Decision cadence for the independent reconnect loop. Deliberately much
-/// shorter than the probe cadence: this loop only re-evaluates persisted
-/// samples and never starts a probe or a disconnect.
-pub const RECONNECT_TICK: StdDuration = StdDuration::from_secs(1);
-
-/// Periodic auto-test loop. Ticks once a minute, but the user-facing
-/// `test_interval_minutes` gate owns when a cycle starts. An overdue cycle
-/// cancels the previous one through `start_probe()` so a stale stop cannot land
-/// in the next cycle; `probe::run_impl` owns the reconnect decision and records
-/// the switch timestamp.
-pub async fn auto_test_loop(state: AppState) {
-    let mut ticker = tokio::time::interval(AUTO_TEST_TICK);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    ticker.tick().await;
-    let mut last_started: Option<Instant> = None;
-    loop {
-        ticker.tick().await;
-        let Ok(settings) = ({
-            let conn = state.inner.conn.lock().await;
-            settings_repo::get(&conn)
-        }) else {
-            continue;
-        };
-        if !should_auto_test(&settings, last_started, Instant::now()) {
-            continue;
-        }
-        if state.probe_permit().is_err() {
-            // Manual Run test or another cycle owns the domain. Ownership stays
-            // with its starter; the next scheduled tick can try again.
-            continue;
-        }
-        // start_probe resets the cancel flag under the same lock as probe_cancel,
-        // so a stale stop cannot land in the freshly started cycle.
-        let cancel = state.start_probe();
-        last_started = Some(Instant::now());
-        if let Err(error) = probe::run_impl(
-            &state,
-            true,
-            cancel,
-            &ReconnectProgress::new(state.clone(), settings),
-        )
-        .await
-        {
-            crate::logging::debug_error("auto_test", &error);
-            crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
-        }
-        state.finish_probe();
-    }
-}
-
-#[derive(Default)]
-struct CurrentServerSchedule {
-    last_started: Option<Instant>,
-    generation: u64,
-}
-
-/// One tick of the periodic current-server test. Returns `true` when a probe
-/// was started. Gating failures leave `last_started` untouched so the next tick
-/// can start immediately once the conditions are met again. A settings update
-/// that enables the feature bumps the generation and clears the old timestamp.
-async fn current_server_test_tick(state: &AppState, schedule: &mut CurrentServerSchedule) -> bool {
-    let generation = state.current_server_schedule_generation();
-    if schedule.generation != generation {
-        schedule.last_started = None;
-        schedule.generation = generation;
-    }
-    let settings = {
-        let conn = state.inner.conn.lock().await;
-        let Ok(settings) = settings_repo::get(&conn) else {
-            return false;
-        };
-        settings
-    };
-    let (connected, profile_id) = {
-        let runtime = state.inner.runtime.lock().await;
-        (
-            runtime.connection.status == ConnectionStatus::Connected,
-            runtime.connection.profile_id.clone(),
-        )
-    };
-    if !should_test_current_server(
-        &settings,
-        connected,
-        settings.system_proxy_enabled,
-        schedule.last_started,
-        Instant::now(),
-    ) {
-        return false;
-    }
-    let Some(profile_id) = profile_id else {
-        return false;
-    };
-    if state.probe_permit().is_err() {
-        return false;
-    }
-    let cancel = state.start_probe();
-    schedule.last_started = Some(Instant::now());
-    if let Err(error) = probe::run_current_impl(
-        state,
-        &profile_id,
-        true,
-        cancel,
-        &ReconnectProgress::new(state.clone(), settings),
-    )
-    .await
-    {
-        crate::logging::debug_error("current_server_test", &error);
-        crate::logging::warn_code(
-            "current_server_test",
-            crate::logging::error_code(&error),
-        );
-    }
-    state.finish_probe();
-    true
-}
-
-/// Periodic probe of the single connected server. Ticks once a second; the
-/// user-facing `test_current_server_interval_seconds` gate owns when a run
-/// starts. Shares the probe permit with manual and mass auto-tests.
-pub async fn current_server_test_loop(state: AppState) {
-    let mut ticker = tokio::time::interval(CURRENT_SERVER_TEST_TICK);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    ticker.tick().await;
-    let mut schedule = CurrentServerSchedule::default();
-    loop {
-        ticker.tick().await;
-        current_server_test_tick(&state, &mut schedule).await;
-    }
-}
-
-/// Resolve a reconnect target from one runtime snapshot. Called both before
-/// taking the connection permit (cheap early exit) and again after it (to
-/// re-check cooldown against a possible concurrent switch).
-fn reconnect_target(
-    current_id: Option<&str>,
-    current_status: ConnectionStatus,
-    last_switch: Option<DateTime<Utc>>,
-    settings: &Settings,
-    reconnect_candidates: &[(String, u64, bool)],
-    now: DateTime<Utc>,
-) -> Option<String> {
-    if current_status != ConnectionStatus::Connected {
-        return None;
-    }
-    match decide_reconnect(
-        current_id,
-        reconnect_candidates,
-        settings,
-        now,
-        last_switch,
-    ) {
-        ReconnectDecision::Switch { profile_id } => Some(profile_id),
-        ReconnectDecision::None => None,
-    }
-}
-
-/// One reconnect tick. Returns `true` only when a switch was started. Kept
-/// separate from the timer so the gate and timestamp behaviour can be tested
-/// deterministically. No probe or disconnect path is used.
-async fn reconnect_tick(state: &AppState) -> bool {
-    let settings = {
-        let conn = state.inner.conn.lock().await;
-        match settings_repo::get(&conn) {
-            Ok(settings) => settings,
-            Err(_) => {
-                // rusqlite messages can echo inputs; log a stable code only.
-                crate::logging::warn_code("reconnect_loop", CommandError::Storage.code());
-                return false;
-            }
-        }
-    };
-    if !settings.auto_reconnect_enabled {
-        return false;
-    }
-
-    let (current_id, current_status, last_switch) = {
-        let runtime = state.inner.runtime.lock().await;
-        (
-            runtime.connection.profile_id.clone(),
-            runtime.connection.status,
-            runtime.last_switch,
-        )
-    };
-
-    // Only servers passing the current probe cycle are eligible. Outside a
-    // cycle the pool is empty, so persisted results from an older run cannot
-    // move the connection.
-    let reconnect_candidates = state.fresh_reconnect_candidates();
-    if reconnect_target(
-        current_id.as_deref(),
-        current_status,
-        last_switch,
-        &settings,
-        &reconnect_candidates,
-        Utc::now(),
-    )
-    .is_none()
-    {
-        return false;
-    }
-
-    // Re-read before the permit: another switch may have completed while this
-    // tick read the DB, and a probe cycle can persist new samples at any time.
-    let Some(_permit) = state.try_connection_permit() else {
-        return false;
-    };
-    let (current_id, current_status, last_switch) = {
-        let runtime = state.inner.runtime.lock().await;
-        (
-            runtime.connection.profile_id.clone(),
-            runtime.connection.status,
-            runtime.last_switch,
-        )
-    };
-    let Some(profile_id) = reconnect_target(
-        current_id.as_deref(),
-        current_status,
-        last_switch,
-        &settings,
-        &reconnect_candidates,
-        Utc::now(),
-    ) else {
-        return false;
-    };
-    if let Err(error) = connect_impl(state, Some(profile_id)).await {
-        crate::logging::debug_error("reconnect_loop", &error);
-        crate::logging::warn_code("reconnect_loop", crate::logging::error_code(&error));
-        return false;
-    }
-    let mut runtime = state.inner.runtime.lock().await;
-    runtime.last_switch = Some(Utc::now());
-    true
-}
-
-/// Independent one-second reconnect decision loop. Re-evaluates persisted
-/// candidates against the current connection and cooldown; it never probes,
-/// never disconnects, and only switches while auto-reconnect is enabled and a
-/// passing candidate exists. A busy connection slot skips the tick rather than
-/// stealing the permit from a manual command.
-pub async fn reconnect_loop(state: AppState) {
-    let mut ticker = tokio::time::interval(RECONNECT_TICK);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    ticker.tick().await;
-    loop {
-        ticker.tick().await;
-        let _ = reconnect_tick(&state).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
@@ -1103,6 +587,13 @@ mod tests {
 
     use super::*;
     use crate::anti_dpi;
+    use crate::commands::platform::{default_proxy, handle_exited_child};
+    use crate::commands::shared::emit_connection;
+    use crate::commands::reconnect::{
+        current_server_test_tick, reconnect_target, reconnect_tick, CurrentServerSchedule,
+    };
+    use crate::storage::migrate;
+    use crate::storage::models::Settings;
 
     #[test]
     fn default_proxy_reports_supported_backend_per_platform() {

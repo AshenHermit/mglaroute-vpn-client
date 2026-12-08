@@ -4,10 +4,8 @@ use rusqlite::Connection;
 use tauri::State;
 
 use super::probe::best_eligible_profile;
-use super::{
-    emit_connection, exclusions, mark_faulted, remove_config, stop_child, AppState, CommandError,
-    ConnectionStatePayload, ConnectionStatus,
-};
+use super::shared::{emit_connection, exclusions, mark_faulted, remove_config, stop_child};
+use super::{AppState, CommandError, ConnectionStatePayload, ConnectionStatus};
 use crate::core::config::{build_connection_config, build_connection_config_for, ConnectionPlatform};
 use crate::core::snapshot::snapshot_for;
 use crate::core::supervisor::wait_for_port;
@@ -617,8 +615,9 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+    use crate::commands::platform::handle_exited_child;
     use crate::commands::{
-        handle_exited_child, AppState, CommandError, ConnectionStatePayload, ConnectionStatus,
+        AppState, CommandError, ConnectionStatePayload, ConnectionStatus,
         CoreHandle, CoreLauncher, FdCloser,
     };
     use crate::core::snapshot::ConfigSnapshot;
