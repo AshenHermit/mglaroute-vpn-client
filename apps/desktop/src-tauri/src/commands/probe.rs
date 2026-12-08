@@ -1395,19 +1395,22 @@ mod tests {
             let mut runtime = state.inner.runtime.lock().await;
             runtime.last_switch = Some(Utc::now());
         }
-        {
-            let conn = state.inner.conn.lock().await;
-            profile_repo::set_result(&conn, "current", Some(99), true, Utc::now())
-                .expect("seed cached current");
-            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
-                .expect("seed cached fast");
-        }
         let settings = Settings {
+            local_proxy_port: i64::from(port),
+            system_proxy_enabled: true,
             auto_reconnect_enabled: true,
             reconnect_instant_on_failed_test: true,
             reconnect_cooldown_seconds: 3600,
             ..Settings::default()
         };
+        {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::update(&conn, &settings).expect("update settings");
+            profile_repo::set_result(&conn, "current", Some(99), true, Utc::now())
+                .expect("seed cached current");
+            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+                .expect("seed cached fast");
+        }
 
         reconnect_on_failed_test(&state, &settings, &failed_event("current"))
             .await
