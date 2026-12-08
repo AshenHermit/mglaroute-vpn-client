@@ -129,14 +129,14 @@ export function SubscriptionList() {
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 max-h-full grid grid-rows-[auto_1fr]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">Subscriptions</h2>
         <Button onClick={() => setDialog({ mode: "add", subscription: null })}>
           Add subscription
         </Button>
       </div>
-
+      <div className="relative overflow-x-auto max-h-full">
       {subscriptions.length === 0 ? (
         <p className="text-sm text-muted-foreground">No subscriptions yet.</p>
       ) : (
@@ -175,36 +175,39 @@ export function SubscriptionList() {
                   Remove
                 </Button>
               </div>
-              <div className="flex flex-wrap items-end gap-3">
+              <div className="flex flex-col gap-3">
                 <Switch
                   checked={subscription.enabled}
                   label={`Enabled for ${subscription.name}`}
                   onCheckedChange={(checked) => void setEnabled(subscription, checked)}
                 />
-                <label
-                  htmlFor={`subscription-interval-${subscription.id}`}
-                  className="min-w-0 break-words text-xs text-muted-foreground"
-                >
-                  Refetch interval for {subscription.name} (minutes)
-                </label>
-                <Input
-                  id={`subscription-interval-${subscription.id}`}
-                  aria-label={`Refetch interval for ${subscription.name} (minutes)`}
-                  type="number"
-                  placeholder="e.g. 15 minutes"
-                  min={0}
-                  className="w-20 shrink-0"
-                  value={intervals[subscription.id] ?? String(subscription.autoRefetchMinutes)}
-                  onChange={(event) =>
-                    setIntervals({ ...intervals, [subscription.id]: event.target.value })
-                  }
-                  onBlur={(event) => void commitInterval(subscription, event.target.value)}
-                />
+                <div className="flex flex-wrap gap-3 items-center">
+                  <label
+                    htmlFor={`subscription-interval-${subscription.id}`}
+                    className="min-w-0 break-words text-xs text-muted-foreground"
+                  >
+                    Refetch interval for {subscription.name} (minutes)
+                  </label>
+                  <Input
+                    id={`subscription-interval-${subscription.id}`}
+                    aria-label={`Refetch interval for ${subscription.name} (minutes)`}
+                    type="number"
+                    placeholder="e.g. 15 minutes"
+                    min={0}
+                    className="w-20 shrink-0"
+                    value={intervals[subscription.id] ?? String(subscription.autoRefetchMinutes)}
+                    onChange={(event) =>
+                      setIntervals({ ...intervals, [subscription.id]: event.target.value })
+                    }
+                    onBlur={(event) => void commitInterval(subscription, event.target.value)}
+                  />
+                </div>
               </div>
             </CardContent>
           </Card>
         ))
-      )}
+        )}
+        </div>
 
       {dialog && (
         <SubscriptionDialog

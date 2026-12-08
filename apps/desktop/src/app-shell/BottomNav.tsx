@@ -16,7 +16,7 @@ export function BottomNav({ active, onConnect, onServers, onMore }: BottomNavPro
     <nav
       aria-label="Bottom navigation"
       data-testid="bottom-nav"
-      className="pb-safe fixed inset-x-0 bottom-0 z-50 flex items-stretch justify-around border-t border-border bg-card sm:hidden"
+      className="pb-safe fixed inset-x-0 bottom-0 z-50 flex items-stretch justify-around border-t border-border bg-card sm:hidden `h-(--bottom-nav-bar-height)"
     >
       <button
         type="button"
@@ -26,7 +26,7 @@ export function BottomNav({ active, onConnect, onServers, onMore }: BottomNavPro
         onClick={onConnect}
         className={`${tabClass} ${active === "connect" ? "text-primary" : ""}`}
       >
-        <Power aria-hidden="true" className="size-5" />
+        <Power aria-hidden="true" className="size-4" />
         <span>Connect</span>
       </button>
       <button
@@ -37,7 +37,7 @@ export function BottomNav({ active, onConnect, onServers, onMore }: BottomNavPro
         onClick={onServers}
         className={`${tabClass} ${active === "servers" ? "text-primary" : ""}`}
       >
-        <Server aria-hidden="true" className="size-5" />
+        <Server aria-hidden="true" className="size-4" />
         <span>Servers</span>
       </button>
       <button
@@ -48,7 +48,7 @@ export function BottomNav({ active, onConnect, onServers, onMore }: BottomNavPro
         onClick={onMore}
         className={`${tabClass} ${active === "more" ? "text-primary" : ""}`}
       >
-        <Ellipsis aria-hidden="true" className="size-5" />
+        <Ellipsis aria-hidden="true" className="size-4" />
         <span>More</span>
       </button>
     </nav>

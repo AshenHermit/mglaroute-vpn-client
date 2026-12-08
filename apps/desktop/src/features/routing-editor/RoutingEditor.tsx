@@ -222,11 +222,11 @@ export function RoutingEditor() {
   };
 
   return (
-    <Card>
+    <Card className="max-h-full grid grid-rows-[auto_1fr]">
       <CardHeader>
         <CardTitle>Routing profiles</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="overflow-y-auto max-h-full">
         <div className="@container grid min-w-0 gap-4 @lg:grid-cols-2">
           <div className="min-w-0">
             <label htmlFor="routing-new-profile" className="mb-1 block text-xs text-muted-foreground">
