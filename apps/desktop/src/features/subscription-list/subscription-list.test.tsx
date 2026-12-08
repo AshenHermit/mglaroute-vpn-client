@@ -107,6 +107,39 @@ describe("SubscriptionList", () => {
     );
   });
 
+  it("keeps an emptied refetch interval empty and omits it on blur", async () => {
+    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+      if (command === "subscription_update") {
+        const payload = args as Record<string, unknown> | undefined;
+        return {
+          ...errored,
+          enabled: typeof payload?.enabled === "boolean" ? payload.enabled : errored.enabled,
+          autoRefetchMinutes:
+            typeof payload?.autoRefetchMinutes === "number"
+              ? payload.autoRefetchMinutes
+              : errored.autoRefetchMinutes,
+        } as never;
+      }
+      return [errored] as never;
+    });
+
+    const { container } = render(<SubscriptionList />);
+    const ui = within(container);
+    await waitFor(() => expect(ui.getByText("Primary feed")).toBeTruthy());
+
+    const interval = ui.getByLabelText(/refetch interval for primary feed/i) as HTMLInputElement;
+    expect(interval.placeholder).toBe("e.g. 15 minutes");
+    fireEvent.change(interval, { target: { value: "" } });
+    expect(interval.value).toBe("");
+    fireEvent.blur(interval);
+
+    expect(mockedInvoke).not.toHaveBeenCalledWith(
+      "subscription_update",
+      SubscriptionSchema,
+      expect.objectContaining({ autoRefetchMinutes: expect.anything() }),
+    );
+  });
+
   it("subscription_enable_and_interval_wired", async () => {
     mockedInvoke.mockImplementation(async (command, _schema, args) => {
       if (command === "subscription_update") {
