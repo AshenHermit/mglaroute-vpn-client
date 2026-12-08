@@ -94,6 +94,10 @@ fn settings_from_row(row: &Row<'_>) -> Result<Settings> {
         refetch_interval_minutes: row.get("refetch_interval_minutes")?,
         auto_test_enabled: row.get("auto_test_enabled")?,
         test_interval_minutes: row.get("test_interval_minutes")?,
+        test_current_server_enabled: row.get("test_current_server_enabled")?,
+        test_current_server_interval_seconds: row
+            .get::<_, i64>("test_current_server_interval_seconds")?
+            .clamp(1, 86_400),
         test_timeout_ms: row.get("test_timeout_ms")?,
         test_concurrency: row.get("test_concurrency")?,
         auto_reconnect_enabled: row.get("auto_reconnect_enabled")?,
@@ -415,16 +419,19 @@ pub mod settings_repo {
     fn insert_row(conn: &Connection, value: &Settings) -> Result<()> {
         conn.execute(
             "INSERT INTO settings (id, auto_refetch_enabled, refetch_interval_minutes, \
-             auto_test_enabled, test_interval_minutes, test_timeout_ms, test_concurrency, \
+             auto_test_enabled, test_interval_minutes, test_current_server_enabled, \
+              test_current_server_interval_seconds, test_timeout_ms, test_concurrency, \
              auto_reconnect_enabled, reconnect_cooldown_seconds, \
              reconnect_instant_on_failed_test, ping_url, local_proxy_port, \
              proxy_exclusions, system_proxy_enabled) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 value.auto_refetch_enabled,
                 value.refetch_interval_minutes,
                 value.auto_test_enabled,
                 value.test_interval_minutes,
+                value.test_current_server_enabled,
+                value.test_current_server_interval_seconds,
                 value.test_timeout_ms,
                 value.test_concurrency,
                 value.auto_reconnect_enabled,
@@ -452,18 +459,25 @@ pub mod settings_repo {
     }
 
     pub fn update(conn: &Connection, value: &Settings) -> Result<()> {
+        let mut value = value.clone();
+        value.test_current_server_interval_seconds = value
+            .test_current_server_interval_seconds
+            .clamp(1, 86_400);
         let changed = conn.execute(
             "UPDATE settings SET auto_refetch_enabled = ?1, refetch_interval_minutes = ?2, \
-             auto_test_enabled = ?3, test_interval_minutes = ?4, test_timeout_ms = ?5, \
-             test_concurrency = ?6, auto_reconnect_enabled = ?7, reconnect_cooldown_seconds = ?8, \
-             reconnect_instant_on_failed_test = ?9, ping_url = ?10, local_proxy_port = ?11, \
-             proxy_exclusions = ?12, system_proxy_enabled = ?13 \
+             auto_test_enabled = ?3, test_interval_minutes = ?4, test_current_server_enabled = ?5, \
+              test_current_server_interval_seconds = ?6, test_timeout_ms = ?7, \
+             test_concurrency = ?8, auto_reconnect_enabled = ?9, reconnect_cooldown_seconds = ?10, \
+             reconnect_instant_on_failed_test = ?11, ping_url = ?12, local_proxy_port = ?13, \
+             proxy_exclusions = ?14, system_proxy_enabled = ?15 \
              WHERE id = 1",
             params![
                 value.auto_refetch_enabled,
                 value.refetch_interval_minutes,
                 value.auto_test_enabled,
                 value.test_interval_minutes,
+                value.test_current_server_enabled,
+                value.test_current_server_interval_seconds,
                 value.test_timeout_ms,
                 value.test_concurrency,
                 value.auto_reconnect_enabled,
@@ -476,7 +490,7 @@ pub mod settings_repo {
             ],
         )?;
         if changed == 0 {
-            insert_row(conn, value)?;
+            insert_row(conn, &value)?;
         }
         Ok(())
     }
