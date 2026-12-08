@@ -360,6 +360,9 @@ struct AppStateInner {
     /// Passing samples received during the current probe cycle, used by
     /// event-driven reconnect before persistence writes them to SQLite.
     fresh_reconnect_candidates: std::sync::Mutex<Option<Vec<(String, u64, bool)>>>,
+    /// Invalidated by settings updates that enable current-server testing; the
+    /// loop discards its prior `last_started` when this generation changes.
+    current_server_schedule_generation: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Clone)]
@@ -444,6 +447,7 @@ impl AppState {
                 probe_running: std::sync::Mutex::new(false),
                 probe_cancel_tx: watch::Sender::new(false),
                 fresh_reconnect_candidates: std::sync::Mutex::new(None),
+                current_server_schedule_generation: std::sync::atomic::AtomicU64::new(0),
             }),
         }
     }
@@ -518,6 +522,18 @@ impl AppState {
             .fresh_reconnect_candidates
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    pub(crate) fn current_server_schedule_generation(&self) -> u64 {
+        self.inner
+            .current_server_schedule_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn reset_current_server_schedule(&self) {
+        self.inner
+            .current_server_schedule_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
@@ -876,10 +892,22 @@ pub async fn auto_test_loop(state: AppState) {
     }
 }
 
+#[derive(Default)]
+struct CurrentServerSchedule {
+    last_started: Option<Instant>,
+    generation: u64,
+}
+
 /// One tick of the periodic current-server test. Returns `true` when a probe
 /// was started. Gating failures leave `last_started` untouched so the next tick
-/// can start immediately once the conditions are met again.
-async fn current_server_test_tick(state: &AppState, last_started: &mut Option<Instant>) -> bool {
+/// can start immediately once the conditions are met again. A settings update
+/// that enables the feature bumps the generation and clears the old timestamp.
+async fn current_server_test_tick(state: &AppState, schedule: &mut CurrentServerSchedule) -> bool {
+    let generation = state.current_server_schedule_generation();
+    if schedule.generation != generation {
+        schedule.last_started = None;
+        schedule.generation = generation;
+    }
     let settings = {
         let conn = state.inner.conn.lock().await;
         let Ok(settings) = settings_repo::get(&conn) else {
@@ -898,7 +926,7 @@ async fn current_server_test_tick(state: &AppState, last_started: &mut Option<In
         &settings,
         connected,
         settings.system_proxy_enabled,
-        *last_started,
+        schedule.last_started,
         Instant::now(),
     ) {
         return false;
@@ -910,7 +938,7 @@ async fn current_server_test_tick(state: &AppState, last_started: &mut Option<In
         return false;
     }
     let cancel = state.start_probe();
-    *last_started = Some(Instant::now());
+    schedule.last_started = Some(Instant::now());
     if let Err(error) = probe::run_current_impl(
         state,
         &profile_id,
@@ -937,10 +965,10 @@ pub async fn current_server_test_loop(state: AppState) {
     let mut ticker = tokio::time::interval(CURRENT_SERVER_TEST_TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ticker.tick().await;
-    let mut last_started: Option<Instant> = None;
+    let mut schedule = CurrentServerSchedule::default();
     loop {
         ticker.tick().await;
-        current_server_test_tick(&state, &mut last_started).await;
+        current_server_test_tick(&state, &mut schedule).await;
     }
 }
 
@@ -1512,15 +1540,15 @@ mod tests {
     #[tokio::test]
     async fn current_server_tick_skips_when_disabled_disconnected_or_proxy_off() {
         let state = state_with_fake_launcher();
-        let mut last_started = None;
-        assert!(!current_server_test_tick(&state, &mut last_started).await);
-        assert!(last_started.is_none());
+        let mut schedule = CurrentServerSchedule::default();
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_none());
 
         enable_current_server_test(&state, 30).await;
-        assert!(!current_server_test_tick(&state, &mut last_started).await);
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
         mark_connected(&state).await;
-        assert!(!current_server_test_tick(&state, &mut last_started).await);
-        assert!(last_started.is_none());
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_none());
 
         {
             let conn = state.inner.conn.lock().await;
@@ -1528,14 +1556,14 @@ mod tests {
             settings.system_proxy_enabled = true;
             settings_repo::update(&conn, &settings).expect("update settings");
         }
-        assert!(current_server_test_tick(&state, &mut last_started).await);
-        assert!(last_started.is_some());
+        assert!(current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_some());
     }
 
     #[tokio::test]
     async fn current_server_tick_respects_probe_permit() {
         let state = state_with_fake_launcher();
-        let mut last_started = None;
+        let mut schedule = CurrentServerSchedule::default();
         enable_current_server_test(&state, 30).await;
         mark_connected(&state).await;
         {
@@ -1545,8 +1573,31 @@ mod tests {
             settings_repo::update(&conn, &settings).expect("update settings");
         }
         let _permit = state.probe_permit().expect("hold probe permit");
-        assert!(!current_server_test_tick(&state, &mut last_started).await);
-        assert!(last_started.is_none());
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_none());
+    }
+
+    #[tokio::test]
+    async fn current_server_tick_clears_stale_schedule_after_enable_transition() {
+        let state = state_with_fake_launcher();
+        let mut schedule = CurrentServerSchedule::default();
+        enable_current_server_test(&state, 30).await;
+        mark_connected(&state).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.system_proxy_enabled = true;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        assert!(current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_some());
+
+        // A false -> true settings patch bumps this generation in
+        // `settings_update`; the loop must drop the pre-disable timestamp.
+        // With a stale timestamp the permit gate would skip this tick, so a
+        // successful start proves the schedule was cleared.
+        state.reset_current_server_schedule();
+        assert!(current_server_test_tick(&state, &mut schedule).await);
     }
 
     #[tokio::test]
