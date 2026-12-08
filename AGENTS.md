@@ -364,14 +364,21 @@ docs/superpowers/specs/   design docs
   it starts no new probe cores. Cooldown = 1 s means one decision per second.
   `reconnect_instant_on_failed_test` (default off, UI switch `Reconnect instantly
   on failed test`, patch key `reconnectInstantOnFailedTest`) switches immediately
-  on a failed result for the connected server to the best passing candidate,
-  ignoring cooldown. It never disconnects; with no passing candidate the current
-  connection stays up.
+  on a failed result for the connected server to the best passing candidate from
+  this cycle's already-received `probe-server` samples, ignoring cooldown. It
+  never reads SQLite for the instant target: cycle samples are persisted only
+  after the run, so stored results may be stale. It never disconnects; with no
+  fresh passing candidate the current connection stays up.
 
 - Auto-reconnect never disconnects on its own: `ReconnectDecision` has only
   `None` and `Switch { profile_id }`. With no passing candidate it returns
   `None`, so the live proxy stays up. Deliberate teardown stays limited to
-  Disconnect, tray Exit and updater install.
+  Disconnect, tray Exit and updater install. Targets are restricted to passing
+  samples from the **current** probe cycle (`fresh_reconnect_candidates`), not
+  cached SQLite results from older runs. A fresh sample is recorded only when
+  its subscription is enabled, and `apply_probe_switch_plan` rechecks the
+  target's subscription/presence after taking the connection permit. Outside a
+  cycle the pool is empty, so no stale cached server can become the target.
 - Immediate absent-server switch: `ReconnectProgress` wraps probe progress and,
   on each `probe-server` event with `status: done`, spawns
   `switch_if_current_missing`. Under the connection permit, gated by

@@ -27,7 +27,7 @@ use crate::platform::proxy_linux::LinuxProxy;
 use crate::platform::proxy_windows::WindowsProxy;
 use crate::platform::vpn::{NoopVpnBackend, VpnBackend};
 use crate::commands::connection::connect_impl;
-use crate::commands::probe::{candidates, ReconnectProgress};
+use crate::commands::probe::ReconnectProgress;
 use crate::probe::scheduler::{should_auto_test, should_refetch, AUTO_TEST_TICK};
 use crate::reconnect::{decide_reconnect, ReconnectDecision};
 use crate::service_profiles::ensure_defaults_on_empty;
@@ -354,6 +354,9 @@ struct AppStateInner {
     // required because the cancel command is sync (no await while held).
     probe_running: std::sync::Mutex<bool>,
     probe_cancel_tx: watch::Sender<bool>,
+    /// Passing samples received during the current probe cycle, used by
+    /// event-driven reconnect before persistence writes them to SQLite.
+    fresh_reconnect_candidates: std::sync::Mutex<Option<Vec<(String, u64, bool)>>>,
 }
 
 #[derive(Clone)]
@@ -437,6 +440,7 @@ impl AppState {
                 fd_closer,
                 probe_running: std::sync::Mutex::new(false),
                 probe_cancel_tx: watch::Sender::new(false),
+                fresh_reconnect_candidates: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -478,8 +482,23 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *running = true;
+        *self
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Vec::new());
         self.inner.probe_cancel_tx.send_replace(false);
         self.inner.probe_cancel_tx.subscribe()
+    }
+
+    /// Passing samples from the current probe cycle. Empty outside a cycle.
+    pub fn fresh_reconnect_candidates(&self) -> Vec<(String, u64, bool)> {
+        self.inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .unwrap_or_default()
     }
 
     /// End a cycle. `probe-cancelled` is emitted by `probe_cancel` when the
@@ -491,6 +510,11 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *running = false;
+        *self
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
@@ -903,17 +927,10 @@ async fn reconnect_tick(state: &AppState) -> bool {
         )
     };
 
-    let reconnect_candidates = {
-        let conn = state.inner.conn.lock().await;
-        match candidates(&conn) {
-            Ok(candidates) => candidates,
-            Err(_) => {
-                crate::logging::debug_error("reconnect_loop", &CommandError::Storage);
-                crate::logging::warn_code("reconnect_loop", CommandError::Storage.code());
-                return false;
-            }
-        }
-    };
+    // Only servers passing the current probe cycle are eligible. Outside a
+    // cycle the pool is empty, so persisted results from an older run cannot
+    // move the connection.
+    let reconnect_candidates = state.fresh_reconnect_candidates();
     if reconnect_target(
         current_id.as_deref(),
         current_status,
@@ -1623,6 +1640,19 @@ mod tests {
         conn
     }
 
+    fn seed_fresh_candidates(state: &AppState, samples: &[(&str, u64)]) {
+        let _cancel = state.start_probe();
+        let mut candidates = state
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .expect("lock fresh candidates");
+        let pool = candidates.as_mut().expect("cycle candidates");
+        for (id, latency) in samples {
+            pool.push(((*id).to_string(), *latency, true));
+        }
+    }
+
     async fn prepare_connected(
         state: &AppState,
         profile_id: &str,
@@ -2191,6 +2221,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconnect_tick_ignores_untested_cached_candidates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        // Current has a stale better result; it was not tested in this cycle.
+        profile_repo::set_result(&conn, "p-1", Some(1), true, Utc::now())
+            .expect("seed stale current result");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+        seed_fresh_candidates(&state, &[("p-best", 10)]);
+
+        assert!(reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+    }
+
+    #[tokio::test]
     async fn reconnect_tick_switches_while_probe_guard_held() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = conn_with_reconnect_candidates();
@@ -2221,6 +2292,7 @@ mod tests {
             let mut runtime = state.inner.runtime.lock().await;
             runtime.last_switch = None;
         }
+        seed_fresh_candidates(&state, &[("p-1", 50), ("p-best", 10)]);
         let _probe_permit = state.probe_permit().expect("hold probe permit");
 
         assert!(reconnect_tick(&state).await);
@@ -2260,6 +2332,7 @@ mod tests {
             let mut runtime = state.inner.runtime.lock().await;
             runtime.last_switch = None;
         }
+        seed_fresh_candidates(&state, &[("p-1", 50), ("p-best", 10)]);
 
         assert!(reconnect_tick(&state).await);
         let runtime = state.inner.runtime.lock().await;
