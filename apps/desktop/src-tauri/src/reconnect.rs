@@ -80,12 +80,13 @@ pub fn decide_reconnect(
 ///
 /// A sample fails when it finished but has no positive latency, or when any
 /// enabled service profile is missing from the results or reported
-/// unreachable. Non-`Done` statuses are not a sample failure.
+/// unreachable. Both terminal `Done` and `Failed` statuses count; `Testing`
+/// and `Cancelled` do not.
 pub fn is_failed_sample(
     event: &ProbeServerEvent,
     enabled_service_ids: Option<&HashSet<String>>,
 ) -> bool {
-    if event.status != ProbeServerStatus::Done {
+    if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
         return false;
     }
     if event.latency_ms.unwrap_or(0) == 0 {
@@ -283,6 +284,13 @@ mod tests {
     #[test]
     fn failed_sample_when_latency_missing() {
         let event = done_event(None, &[]);
+        assert!(is_failed_sample(&event, Some(&ids(&[]))));
+    }
+
+    #[test]
+    fn failed_status_is_a_failed_sample() {
+        let mut event = done_event(None, &[]);
+        event.status = ProbeServerStatus::Failed;
         assert!(is_failed_sample(&event, Some(&ids(&[]))));
     }
 

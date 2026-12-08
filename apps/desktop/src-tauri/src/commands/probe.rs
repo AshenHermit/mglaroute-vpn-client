@@ -231,7 +231,9 @@ async fn probe_switch_plan(
     event: &ProbeServerEvent,
     failed_test: bool,
 ) -> Result<Option<ProbeSwitchPlan>, CommandError> {
-    if !settings.auto_reconnect_enabled || event.status != ProbeServerStatus::Done {
+    if !settings.auto_reconnect_enabled
+        || (event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed)
+    {
         return Ok(None);
     }
     let fresh_sample = event.latency_ms.unwrap_or(0) > 0;
@@ -260,13 +262,24 @@ async fn probe_switch_plan(
         }
         // Current failed. Pick best from samples already received in this
         // cycle, bypassing SQLite (new samples are persisted only at the end).
-        let target = state
+        // A single-profile cycle has no other fresh sample, so fall back to the
+        // last passing results cached for the other servers.
+        let mut samples = state
             .inner
             .fresh_reconnect_candidates
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .and_then(|samples| best_excluding_current(samples, current_id.as_deref()));
+            .clone()
+            .unwrap_or_default();
+        let conn = state.inner.conn.lock().await;
+        let cached = candidates(&conn).unwrap_or_default();
+        drop(conn);
+        for cached in cached {
+            if !samples.iter().any(|(id, _, _)| id == &cached.0) {
+                samples.push(cached);
+            }
+        }
+        let target = best_excluding_current(&samples, current_id.as_deref());
         return Ok(target.map(|target| ProbeSwitchPlan {
             current_id,
             target,
@@ -421,7 +434,7 @@ impl ReconnectProgress {
 impl ProbeProgress for ReconnectProgress {
     fn on_server(&self, event: &ProbeServerEvent) {
         ProbeProgress::on_server(&TauriProgress, event);
-        if event.status != ProbeServerStatus::Done {
+        if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
             return;
         }
         let state = self.state.clone();
@@ -1251,12 +1264,19 @@ mod tests {
         assert!(!stopped.load(Ordering::SeqCst));
     }
 
+    #[derive(Default)]
     struct RecordingProgress {
         finished: Arc<std::sync::Mutex<Vec<ProbeOutcome>>>,
+        servers: Arc<std::sync::Mutex<Vec<ProbeServerEvent>>>,
     }
 
     impl ProbeProgress for RecordingProgress {
-        fn on_server(&self, _event: &ProbeServerEvent) {}
+        fn on_server(&self, event: &ProbeServerEvent) {
+            self.servers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event.clone());
+        }
         fn on_progress(&self, _tested: usize, _total: usize) {}
         fn on_cancelled(&self) {}
         fn on_finished(&self, outcome: &ProbeOutcome) {
@@ -1287,6 +1307,7 @@ mod tests {
             let conn = state.inner.conn.lock().await;
             let mut settings = settings_repo::get(&conn).expect("settings");
             settings.auto_reconnect_enabled = true;
+            settings.reconnect_instant_on_failed_test = true;
             settings.reconnect_cooldown_seconds = 3600;
             settings_repo::update(&conn, &settings).expect("update settings");
         }
@@ -1305,23 +1326,31 @@ mod tests {
                 .expect("seed sort order");
         }
         let _listener = listener;
-        let finished = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let progress = RecordingProgress { finished: finished.clone() };
+        let progress = RecordingProgress::default();
         let (_tx, rx) = tokio::sync::watch::channel(false);
 
         let outcome = run_current_impl(&state, "current", true, rx, &progress)
             .await
             .expect("single current probe");
         assert_eq!(outcome.tested, 1, "outcome tested: {outcome:?}");
-        //assert_eq!(0, 1);
         assert_eq!(outcome.sorted, 0);
-        assert_eq!(
-            finished
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .len(),
-            1
+        let server_events = progress
+            .servers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(
+            server_events
+                .iter()
+                .all(|event| event.profile_id == "current"),
+            "server events: {server_events:?}"
         );
+        assert_eq!(server_events.len(), 2, "server events: {server_events:?}");
+        assert_eq!(
+            server_events.last().map(|event| &event.status),
+            Some(&ProbeServerStatus::Failed),
+            "server events: {server_events:?}"
+        );
+        drop(server_events);
         let stopped_flag = stopped.load(Ordering::SeqCst);
 
         {
@@ -1347,6 +1376,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_probe_event_uses_cached_candidates_ignoring_cooldown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(Utc::now());
+        }
+        {
+            let conn = state.inner.conn.lock().await;
+            profile_repo::set_result(&conn, "current", Some(99), true, Utc::now())
+                .expect("seed cached current");
+            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+                .expect("seed cached fast");
+        }
+        let settings = Settings {
+            auto_reconnect_enabled: true,
+            reconnect_instant_on_failed_test: true,
+            reconnect_cooldown_seconds: 3600,
+            ..Settings::default()
+        };
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("instant failover from cached candidates");
+
+        let _listener = listener;
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+    }
+
+    #[tokio::test]
+    async fn run_current_impl_failed_probe_sample_persists_without_sorting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped.clone()).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(Utc::now());
+        }
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.auto_reconnect_enabled = true;
+            settings.reconnect_instant_on_failed_test = true;
+            settings.reconnect_cooldown_seconds = 3600;
+            settings_repo::update(&conn, &settings).expect("update settings");
+            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+                .expect("seed cached fast");
+        }
+        let _listener = listener;
+        let progress = RecordingProgress::default();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+
+        let outcome = run_current_impl(&state, "current", true, rx, &progress)
+            .await
+            .expect("single current probe");
+        assert_eq!(outcome.tested, 1, "outcome tested: {outcome:?}");
+        assert_eq!(outcome.sorted, 0);
+        assert!(!stopped.load(Ordering::SeqCst));
+
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+            assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        }
+
+        let conn = state.inner.conn.lock().await;
+        let rows = profile_repo::list_present_enabled(&conn).expect("list profiles");
+        let current = rows
+            .iter()
+            .find(|profile| profile.id == "current")
+            .expect("current profile");
+        let fast = rows
+            .iter()
+            .find(|profile| profile.id == "fast")
+            .expect("fast profile");
+        assert_eq!(current.sort_index, 0);
+        assert_eq!(fast.sort_index, 0);
+        assert_ne!(current.latency_ms, Some(99));
+        assert_eq!(fast.latency_ms, Some(5));
+    }
+
+    #[tokio::test]
     async fn run_current_impl_emits_one_terminal_event_on_input_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = Connection::open_in_memory().expect("open in-memory db");
@@ -1360,7 +1496,10 @@ mod tests {
             }),
         );
         let finished = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let progress = RecordingProgress { finished: finished.clone() };
+        let progress = RecordingProgress {
+            finished: finished.clone(),
+            ..RecordingProgress::default()
+        };
         let (_tx, rx) = tokio::sync::watch::channel(false);
 
         let error = run_current_impl(&state, "current", false, rx, &progress)

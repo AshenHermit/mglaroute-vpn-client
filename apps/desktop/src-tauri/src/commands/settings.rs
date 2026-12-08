@@ -53,6 +53,10 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<SettingsPayload,
     Ok(settings_repo::get(&conn)?.into())
 }
 
+fn clamp_current_server_interval(input: i64) -> i64 {
+    input.clamp(1, 86_400)
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn settings_update(
@@ -111,7 +115,7 @@ pub async fn settings_update(
         value.test_current_server_enabled = input;
     }
     if let Some(input) = test_current_server_interval_seconds {
-        value.test_current_server_interval_seconds = input.clamp(1, 86_400);
+        value.test_current_server_interval_seconds = clamp_current_server_interval(input);
     }
     if let Some(input) = test_timeout_ms {
         value.test_timeout_ms = input;
@@ -145,4 +149,17 @@ pub async fn settings_update(
         state.reset_current_server_schedule();
     }
     Ok(value.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_current_server_interval;
+
+    #[test]
+    fn current_server_interval_patch_is_clamped() {
+        assert_eq!(clamp_current_server_interval(0), 1);
+        assert_eq!(clamp_current_server_interval(-5), 1);
+        assert_eq!(clamp_current_server_interval(30), 30);
+        assert_eq!(clamp_current_server_interval(86_401), 86_400);
+    }
 }

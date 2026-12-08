@@ -162,7 +162,12 @@ describe("SettingsForm", () => {
 
     const toggle = await screen.findByRole("switch", { name: /test current server/i });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+    const disabledInput = screen.getByRole("spinbutton", {
+      name: /current server probe interval/i,
+    }) as HTMLInputElement;
+    expect(disabledInput.disabled).toBe(true);
     fireEvent.click(toggle);
+    expect(disabledInput.disabled).toBe(false);
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "settings_update",

@@ -58,6 +58,9 @@ describe("release config wiring", () => {
 
   it("release workflow sets up pnpm, Node and the Tauri CLI", () => {
     contains(workflow, "pnpm/action-setup");
+    // pnpm/action-setup reads packageManager; a pinned `version:` would fail
+    // with ERR_PNPM_BAD_PM_VERSION against pnpm@10.12.1.
+    assert.doesNotMatch(workflow, /action-setup[\s\S]{0,80}version:\s*9/);
     contains(workflow, "tauri build --bundles nsis");
     contains(workflow, "working-directory: apps/desktop");
     contains(workflow, "--bundles nsis");
