@@ -12,7 +12,7 @@ describe("ui primitives", () => {
       <Switch
         checked
         onCheckedChange={onCheckedChange}
-        label="Auto refetch enabled"
+        aria-label="Auto refetch enabled"
       />,
     );
 

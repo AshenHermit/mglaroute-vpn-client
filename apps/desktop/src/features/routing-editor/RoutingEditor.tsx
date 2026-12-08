@@ -266,7 +266,7 @@ export function RoutingEditor() {
                     </Button>
                     <Switch
                       checked={profile.enabled}
-                      label={`Enable ${profile.name}`}
+                      aria-label={`Enable ${profile.name}`}
                       onCheckedChange={() => void toggleProfile(profile)}
                     />
                     {!profile.isActive && (
@@ -396,7 +396,7 @@ export function RoutingEditor() {
             </div>
             <Switch
               checked={draft.enabled}
-              label="Enabled"
+              aria-label="Enabled"
               onCheckedChange={(checked) => {
                 if (draft.id) {
                   const rule = rules.find((item) => item.id === draft.id);

@@ -12,9 +12,12 @@ use super::connection::connect_impl;
 use super::{AppState, CommandError, ConnectionStatus};
 use crate::probe::cycle::{
     persist_probe_samples, probe_cycle_detached, PersistOptions, ProbeOutcome, ProbeProgress,
-    ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress, XrayProbeTransport,
+    ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress,
+    XrayProbeTransport,
 };
-use crate::reconnect::{decide_reconnect, ReconnectDecision};
+use crate::reconnect::{
+    best_excluding_current, decide_reconnect, is_failed_sample, ReconnectDecision,
+};
 use crate::storage::models::{Profile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo, settings_repo};
 
@@ -201,53 +204,223 @@ pub(crate) async fn apply_reconnect(
     ) {
         ReconnectDecision::Switch { profile_id } => {
             connect_impl(state, Some(profile_id)).await?;
+            // Cooldown starts when the switch actually happened, not when the
+            // decision was computed (the 1 s loop may pass a stale timestamp).
             let mut runtime = state.inner.runtime.lock().await;
-            runtime.last_switch = Some(now);
+            runtime.last_switch = Some(Utc::now());
         }
         ReconnectDecision::None => {}
     }
     Ok(())
 }
 
+/// Cheap gates and target selection for one per-server event, computed before
+/// the connection permit is touched. `failed_test` selects the instant switch
+/// path; otherwise the vanished-server path is evaluated. Both need a live
+/// connection and a concrete target before a switch is even attempted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbeSwitchPlan {
+    current_id: Option<String>,
+    target: String,
+    failed_test: bool,
+}
+
+async fn probe_switch_plan(
+    state: &AppState,
+    settings: &Settings,
+    event: &ProbeServerEvent,
+    failed_test: bool,
+) -> Result<Option<ProbeSwitchPlan>, CommandError> {
+    if !settings.auto_reconnect_enabled
+        || (event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed)
+    {
+        return Ok(None);
+    }
+    let fresh_sample = event.latency_ms.unwrap_or(0) > 0;
+    let current_id = {
+        let runtime = state.inner.runtime.lock().await;
+        if runtime.connection.status != ConnectionStatus::Connected {
+            return Ok(None);
+        }
+        runtime.connection.profile_id.clone()
+    };
+    if failed_test {
+        if !settings.reconnect_instant_on_failed_test
+            || current_id.as_deref() != Some(event.profile_id.as_str())
+        {
+            return Ok(None);
+        }
+        let enabled_ids: HashSet<String> = {
+            let conn = state.inner.conn.lock().await;
+            service_profile_repo::list_enabled(&conn)?
+                .into_iter()
+                .map(|service| service.id)
+                .collect()
+        };
+        if !is_failed_sample(event, Some(&enabled_ids)) {
+            return Ok(None);
+        }
+        // Current failed. Pick best from samples already received in this
+        // cycle, bypassing SQLite (new samples are persisted only at the end).
+        // A single-profile cycle has no other fresh sample, so fall back to the
+        // last passing results cached for the other servers.
+        let mut samples = state
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .unwrap_or_default();
+        let conn = state.inner.conn.lock().await;
+        let cached = candidates(&conn).unwrap_or_default();
+        drop(conn);
+        for cached in cached {
+            if !samples.iter().any(|(id, _, _)| id == &cached.0) {
+                samples.push(cached);
+            }
+        }
+        let target = best_excluding_current(&samples, current_id.as_deref());
+        return Ok(target.map(|target| ProbeSwitchPlan {
+            current_id,
+            target,
+            failed_test: true,
+        }));
+    }
+
+    let fresh_passing = if fresh_sample {
+        let service_results: HashSet<&str> = event
+            .service_results
+            .iter()
+            .filter(|result| result.reachable)
+            .map(|result| result.service_profile_id.as_str())
+            .collect();
+        let conn = state.inner.conn.lock().await;
+        service_profile_repo::list_enabled(&conn)?
+            .iter()
+            .all(|service| service_results.contains(service.id.as_str()))
+    } else {
+        false
+    };
+    // Only servers probed in the current cycle are eligible. A fresh sample
+    // must also still belong to an active subscription before it can become a
+    // reconnect target.
+    if fresh_passing {
+        let still_enabled = {
+            let conn = state.inner.conn.lock().await;
+            profile_repo::list_present_enabled(&conn)?
+                .iter()
+                .any(|profile| profile.id == event.profile_id)
+        };
+        if still_enabled {
+            state
+                .inner
+                .fresh_reconnect_candidates
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert_with(Vec::new)
+                .push((
+                    event.profile_id.clone(),
+                    u64::try_from(event.latency_ms.unwrap_or(0)).unwrap_or(u64::MAX),
+                    true,
+                ));
+        }
+    }
+
+    let missing = {
+        let conn = state.inner.conn.lock().await;
+        !profile_repo::list_present_enabled(&conn)?
+            .iter()
+            .any(|profile| Some(profile.id.as_str()) == current_id.as_deref())
+    };
+    if !missing {
+        return Ok(None);
+    }
+    Ok(state
+        .inner
+        .fresh_reconnect_candidates
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|samples| best_excluding_current(samples, current_id.as_deref()))
+        .map(|target| ProbeSwitchPlan {
+            current_id,
+            target,
+            failed_test: false,
+        }))
+}
+
+/// Take the connection permit only for a real switch, then re-read the live
+/// connection state so a concurrent connect cannot be overwritten. No permit
+/// is held while a no-op decision is made.
+async fn apply_probe_switch_plan(
+    state: &AppState,
+    plan: ProbeSwitchPlan,
+) -> Result<(), CommandError> {
+    let Some(_permit) = state.try_connection_permit() else {
+        return Ok(());
+    };
+    let still_current = {
+        let runtime = state.inner.runtime.lock().await;
+        runtime.connection.status == ConnectionStatus::Connected
+            && runtime.connection.profile_id.as_deref() == plan.current_id.as_deref()
+    };
+    if !still_current {
+        return Ok(());
+    }
+    // Re-validate at switch time: a refetch may disable the subscription or
+    // remove the server while the plan was waiting for the permit.
+    {
+        let conn = state.inner.conn.lock().await;
+        let eligible = profile_repo::list_present_enabled(&conn)?
+            .iter()
+            .any(|profile| profile.id == plan.target);
+        if !eligible {
+            return Ok(());
+        }
+    }
+    connect_impl(state, Some(plan.target)).await?;
+    if plan.failed_test {
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.last_switch = Some(Utc::now());
+    }
+    Ok(())
+}
+
 /// Switch immediately when the connected server has disappeared from the
-/// active feed and this probe sample can name a usable replacement. Takes the
-/// connection permit itself (skipping the tick when a manual connect owns it),
-/// never disconnects first and never records `last_switch` — the cooldown is
-/// for periodic reconnection, not for recovering from a vanished server.
+/// active feed and this probe sample can name a usable replacement. Never
+/// disconnects first and never records `last_switch` — the cooldown is for
+/// periodic reconnection, not for recovering from a vanished server.
 pub(crate) async fn switch_if_current_missing(
     state: &AppState,
     settings: &Settings,
     event: &ProbeServerEvent,
 ) -> Result<(), CommandError> {
-    let Some(_permit) = state.try_connection_permit() else {
+    let Some(plan) = probe_switch_plan(state, settings, event, false).await? else {
         return Ok(());
     };
-    if !settings.auto_reconnect_enabled {
-        return Ok(());
-    }
-
-    let current_id = {
-        let runtime = state.inner.runtime.lock().await;
-        if runtime.connection.status != ConnectionStatus::Connected {
-            return Ok(());
-        }
-        runtime.connection.profile_id.clone()
-    };
-    let target = {
-        let conn = state.inner.conn.lock().await;
-        missing_server_target(&conn, current_id.as_deref(), event)?
-    };
-    if let Some(target) = target {
-        connect_impl(state, Some(target)).await?;
-    }
-    Ok(())
+    apply_probe_switch_plan(state, plan).await
 }
 
-/// Adapts a probe cycle to trigger the vanished-server switch on every usable
-/// per-server event (not only at `probe-finished`), while keeping the exact
-/// Tauri event payloads. The switch runs detached from the probe so it can
-/// take the connection permit without delaying the cycle.
-pub(crate) struct ReconnectProgress {
+/// Switch away from the connected server when its just-finished probe sample
+/// failed, ignoring the reconnect cooldown. Never disconnects: with no passing
+/// candidate the live connection is kept. `last_switch` advances only after a
+/// successful switch.
+pub(crate) async fn reconnect_on_failed_test(
+    state: &AppState,
+    settings: &Settings,
+    event: &ProbeServerEvent,
+) -> Result<(), CommandError> {
+    let Some(plan) = probe_switch_plan(state, settings, event, true).await? else {
+        return Ok(());
+    };
+    apply_probe_switch_plan(state, plan).await
+}
+
+/// Adapts a probe cycle to trigger both absent-server and failed-test switches
+/// on every usable per-server event (not only at `probe-finished`), while
+/// keeping the exact Tauri event payloads. The switch runs detached from the
+/// probe so it can take the connection permit without delaying the cycle.
+pub struct ReconnectProgress {
     state: AppState,
     settings: Settings,
 }
@@ -261,20 +434,51 @@ impl ReconnectProgress {
 impl ProbeProgress for ReconnectProgress {
     fn on_server(&self, event: &ProbeServerEvent) {
         ProbeProgress::on_server(&TauriProgress, event);
-        if event.status == ProbeServerStatus::Done {
-            let state = self.state.clone();
-            let settings = self.settings.clone();
-            let event = event.clone();
-            tokio::spawn(async move {
-                if let Err(error) = switch_if_current_missing(&state, &settings, &event).await {
+        if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
+            return;
+        }
+        let state = self.state.clone();
+        let settings = self.settings.clone();
+        let event = event.clone();
+        // One task owns both decisions: both target sets are computed before
+        // the permit is touched, so a no-op decision can never consume the
+        // permit and suppress the other switch for the same event.
+        tokio::spawn(async move {
+            let instant = match probe_switch_plan(&state, &settings, &event, true).await {
+                Ok(plan) => plan,
+                Err(error) => {
+                    crate::logging::debug_error("reconnect_on_failed_test", &error);
+                    crate::logging::warn_code(
+                        "reconnect_on_failed_test",
+                        crate::logging::error_code(&error),
+                    );
+                    return;
+                }
+            };
+            let missing = match probe_switch_plan(&state, &settings, &event, false).await {
+                Ok(plan) => plan,
+                Err(error) => {
                     crate::logging::debug_error("switch_if_current_missing", &error);
                     crate::logging::warn_code(
                         "switch_if_current_missing",
                         crate::logging::error_code(&error),
                     );
+                    return;
                 }
-            });
-        }
+            };
+            let Some(plan) = instant.or(missing) else {
+                return;
+            };
+            let op = if plan.failed_test {
+                "reconnect_on_failed_test"
+            } else {
+                "switch_if_current_missing"
+            };
+            if let Err(error) = apply_probe_switch_plan(&state, plan).await {
+                crate::logging::debug_error(op, &error);
+                crate::logging::warn_code(op, crate::logging::error_code(&error));
+            }
+        });
     }
 
     fn on_progress(&self, tested: usize, total: usize) {
@@ -320,9 +524,6 @@ async fn run_impl_inner(
     cancel: watch::Receiver<bool>,
     progress: &dyn ProbeProgress,
 ) -> Result<ProbeOutcome, CommandError> {
-    // Read inputs in a short lock scope. The probe itself can take seconds per
-    // server; holding the shared SQLite mutex across it makes `settings_get`
-    // block forever and leaves the Settings UI on "Loading settings…".
     let (settings, profiles, services) = {
         let conn = state.inner.conn.lock().await;
         (
@@ -331,7 +532,29 @@ async fn run_impl_inner(
             service_profile_repo::list_enabled(&conn)?,
         )
     };
+    run_profiles_impl(
+        state,
+        settings,
+        profiles,
+        services,
+        apply_reconnect,
+        cancel,
+        progress,
+        true,
+    )
+    .await
+}
 
+async fn run_profiles_impl(
+    state: &AppState,
+    settings: Settings,
+    profiles: Vec<Profile>,
+    services: Vec<crate::storage::models::ServiceProfile>,
+    apply_reconnect: bool,
+    cancel: watch::Receiver<bool>,
+    progress: &dyn ProbeProgress,
+    sort: bool,
+) -> Result<ProbeOutcome, CommandError> {
     // Android: APK resources are assets, not filesystem paths. Stage geo dat
     // into the app dir and resolve the executable nativeLibraryDir for
     // `libxray.so`; a probe can run before any Connect, so it stages here too.
@@ -374,17 +597,14 @@ async fn run_impl_inner(
             &samples,
             progress,
             PersistOptions {
-                sort: !cancelled,
+                sort: sort && !cancelled,
                 cancelled,
             },
         )?
     };
 
     if apply_reconnect && settings.auto_reconnect_enabled {
-        let reconnect_candidates = {
-            let conn = state.inner.conn.lock().await;
-            candidates(&conn)?
-        };
+        let reconnect_candidates = state.fresh_reconnect_candidates();
         if let Err(error) =
             super::probe::apply_reconnect(state, &settings, &reconnect_candidates, Utc::now()).await
         {
@@ -394,6 +614,61 @@ async fn run_impl_inner(
     }
 
     Ok(outcome)
+}
+
+/// Probe exactly one connected profile. Used by the periodic current-server
+/// loop; the caller holds the probe permit and owns the cancel watch.
+pub(crate) async fn run_current_impl(
+    state: &AppState,
+    profile_id: &str,
+    apply_reconnect: bool,
+    cancel: watch::Receiver<bool>,
+    progress: &dyn ProbeProgress,
+) -> Result<ProbeOutcome, CommandError> {
+    let inputs = async {
+        let conn = state.inner.conn.lock().await;
+        let settings = settings_repo::get(&conn)?;
+        let profile = profile_repo::list_present_enabled(&conn)?
+            .into_iter()
+            .find(|profile| profile.id == profile_id);
+        Ok::<_, CommandError>((settings, profile, service_profile_repo::list_enabled(&conn)?))
+    }
+    .await;
+    let result = match inputs {
+        Ok((settings, Some(profile), services)) => {
+            run_profiles_impl(
+                state,
+                settings,
+                vec![profile],
+                services,
+                apply_reconnect,
+                cancel,
+                progress,
+                false,
+            )
+            .await
+        }
+        Ok((_, None, _)) => {
+            let outcome = ProbeOutcome {
+                tested: 0,
+                sorted: 0,
+                finished_at: Utc::now(),
+                cancelled: false,
+            };
+            progress.on_finished(&outcome);
+            Ok(outcome)
+        }
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        progress.on_finished(&ProbeOutcome {
+            tested: 0,
+            sorted: 0,
+            finished_at: Utc::now(),
+            cancelled: false,
+        });
+    }
+    result
 }
 
 #[tauri::command]
@@ -452,4 +727,792 @@ pub async fn profile_list(
     let conn = state.inner.conn.lock().await;
     let rows = profile_repo::list_present(&conn)?;
     Ok(rows.into_iter().map(ProfilePayload::from).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use chrono::{DateTime, Utc};
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::commands::{CoreHandle, CoreLauncher};
+    use crate::core::snapshot::ConfigSnapshot;
+    use crate::platform::proxy::{InMemoryProxy, PreviousProxy};
+    use crate::storage::migrate;
+
+    struct FakeLauncher {
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl CoreLauncher for FakeLauncher {
+        fn launch(
+            &self,
+            _snapshot: &ConfigSnapshot,
+        ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+            Ok(Box::new(FakeHandle {
+                stopped: self.stopped.clone(),
+            }))
+        }
+    }
+
+    struct FakeHandle {
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl CoreHandle for FakeHandle {
+        fn stop(&mut self) -> std::result::Result<(), String> {
+            self.stopped.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> std::result::Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    fn conn_with_profiles() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        migrate(&conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO subscriptions (id, name, url, enabled, status, auto_refetch_minutes, sort) \
+             VALUES ('sub-1', 'test', 'https://example.test/sub', 1, 'active', 15, 0)",
+            [],
+        )
+        .expect("insert subscription");
+        for id in ["current", "fast"] {
+            conn.execute(
+                "INSERT INTO profiles (id, subscription_id, server_id, link, present, raw_config, sort_index) \
+                 VALUES (?1, 'sub-1', ?1, ?2, 1, '{}', 0)",
+                rusqlite::params![id, format!("vless://uuid@node.example.com:443#{id}")],
+            )
+            .expect("insert profile");
+        }
+        conn
+    }
+
+    fn done_event(id: &str, latency: Option<u64>) -> ProbeServerEvent {
+        ProbeServerEvent {
+            profile_id: id.to_string(),
+            status: ProbeServerStatus::Done,
+            latency_ms: latency,
+            service_results: vec![],
+        }
+    }
+
+    fn failed_event(id: &str) -> ProbeServerEvent {
+        done_event(id, None)
+    }
+
+    async fn prepare_connected(
+        state: &AppState,
+        profile_id: &str,
+        port: u16,
+        stopped: Arc<AtomicBool>,
+    ) {
+        let config_path = state
+            .inner
+            .config_dir
+            .join(format!("xray-{profile_id}-{port}.json"));
+        std::fs::write(&config_path, "{}").expect("write temp config");
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.proxy.apply(port, &[]).expect("apply proxy");
+        runtime.child = Some(Box::new(FakeHandle {
+            stopped: stopped.clone(),
+        }));
+        runtime.previous = Some(PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>".to_string(),
+        });
+        runtime.config_path = Some(config_path);
+        runtime.connection = crate::commands::ConnectionStatePayload {
+            status: ConnectionStatus::Connected,
+            profile_id: Some(profile_id.to_string()),
+            proxy_port: Some(port),
+        };
+    }
+
+    async fn setup(
+        flag: bool,
+    ) -> (
+        tempfile::TempDir,
+        TcpListener,
+        AppState,
+        Settings,
+        Arc<AtomicBool>,
+        DateTime<Utc>,
+        u16,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = Settings::default();
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_instant_on_failed_test = flag;
+        settings.reconnect_cooldown_seconds = 3600;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        profile_repo::set_result(&conn, "current", None, false, Utc::now())
+            .expect("seed failed current");
+        profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+            .expect("seed passing fast");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        let now = Utc::now();
+        (dir, listener, state, settings, stopped, now, port)
+    }
+
+    #[tokio::test]
+    async fn failed_test_switches_ignoring_cooldown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let now = Utc::now();
+        let mut settings = Settings::default();
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_instant_on_failed_test = true;
+        settings.reconnect_cooldown_seconds = 3600;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        profile_repo::set_result(&conn, "fast", Some(1), true, Utc::now())
+            .expect("seed stale persisted fast");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher { stopped: stopped.clone() }),
+        );
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+        state.start_probe();
+        {
+            let mut candidates = state
+                .inner
+                .fresh_reconnect_candidates
+                .lock()
+                .expect("lock fresh candidates");
+            candidates
+                .as_mut()
+                .expect("cycle candidates")
+                .push(("fast".to_string(), 5, true));
+        }
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("instant switch");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+        assert!(runtime.last_switch.is_some_and(|value| value > now));
+    }
+
+    #[tokio::test]
+    async fn failed_test_no_switch_when_flag_off() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(false).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("flag gate skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        assert_eq!(runtime.last_switch, Some(now));
+    }
+
+    #[tokio::test]
+    async fn failed_test_no_switch_for_other_server() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+        let _probe_cancel = state.start_probe();
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("other"))
+            .await
+            .expect("other-server event skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        assert_eq!(runtime.last_switch, Some(now));
+    }
+
+    #[tokio::test]
+    async fn failed_test_no_switch_without_candidate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = Settings::default();
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_instant_on_failed_test = true;
+        settings.reconnect_cooldown_seconds = 3600;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        profile_repo::set_result(&conn, "current", None, false, Utc::now())
+            .expect("seed failed current");
+        profile_repo::set_result(&conn, "fast", None, false, Utc::now())
+            .expect("seed failed fast");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped).await;
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("no candidate skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+    }
+
+    #[tokio::test]
+    async fn failed_test_requires_connected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let mut settings = Settings::default();
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_instant_on_failed_test = true;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        profile_repo::set_result(&conn, "current", None, false, Utc::now())
+            .expect("seed failed current");
+        profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+            .expect("seed passing fast");
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("disconnected gate skips");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Disconnected);
+        assert!(runtime.connection.profile_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn fresh_candidate_requires_active_subscription() {
+        let (_dir, _listener, state, settings, stopped, _now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        let _probe_cancel = state.start_probe();
+        {
+            let conn = state.inner.conn.lock().await;
+            conn.execute(
+                "UPDATE subscriptions SET enabled = 0 WHERE id = 'sub-1'",
+                [],
+            )
+            .expect("disable subscription");
+        }
+
+        let plan = probe_switch_plan(
+            &state,
+            &settings,
+            &done_event("fast", Some(5)),
+            false,
+        )
+        .await
+        .expect("plan");
+        assert!(plan.is_none());
+    }
+
+    #[tokio::test]
+    async fn instant_switch_uses_fresh_event_samples_not_sqlite() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+        let _probe_cancel = state.start_probe();
+        {
+            let conn = state.inner.conn.lock().await;
+            profile_repo::set_result(&conn, "fast", Some(1), true, Utc::now())
+                .expect("seed stale persisted fast");
+        }
+        let fresh_fast = ProbeServerEvent {
+            profile_id: "fast".to_string(),
+            status: ProbeServerStatus::Done,
+            latency_ms: Some(5),
+            service_results: vec![],
+        };
+        let plan = probe_switch_plan(&state, &settings, &fresh_fast, false)
+            .await
+            .expect("fresh sample plan");
+        assert!(plan.is_none(), "current is still present");
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("instant switch");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+    }
+
+    /// A no-op decision must not consume the permit and suppress a real switch:
+    /// both plans are computed while the permit is already held by someone
+    /// else, then applied after it is released.
+    #[tokio::test]
+    async fn apply_probe_switch_plan_checks_subscription_at_switch_time() {
+        let (_dir, _listener, state, _settings, stopped, _now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            conn.execute(
+                "UPDATE subscriptions SET enabled = 0 WHERE id = 'sub-1'",
+                [],
+            )
+            .expect("disable subscription");
+        }
+        let plan = ProbeSwitchPlan {
+            current_id: Some("current".to_string()),
+            target: "fast".to_string(),
+            failed_test: false,
+        };
+
+        apply_probe_switch_plan(&state, plan)
+            .await
+            .expect("disabled target is a no-op");
+
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+    }
+
+    #[tokio::test]
+    async fn missing_switch_uses_fresh_samples_not_sqlite() {
+        let (_dir, _listener, state, settings, stopped, _now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            conn.execute(
+                "INSERT INTO profiles (id, subscription_id, server_id, link, present, raw_config, sort_index) \
+                 VALUES ('stale', 'sub-1', 'stale', 'vless://uuid@node.example.com:443#stale', 1, '{}', 1)",
+                [],
+            )
+            .expect("insert stale profile");
+            conn.execute(
+                "UPDATE profiles SET present = 0 WHERE id = 'current'",
+                [],
+            )
+            .expect("remove current from active feed");
+            profile_repo::set_result(&conn, "stale", Some(1), true, Utc::now())
+                .expect("seed stale passing result");
+        }
+        let _cancel = state.start_probe();
+        {
+            let mut candidates = state
+                .inner
+                .fresh_reconnect_candidates
+                .lock()
+                .expect("lock fresh candidates");
+            candidates
+                .as_mut()
+                .expect("cycle candidates")
+                .push(("fast".to_string(), 100, true));
+        }
+
+        let plan = probe_switch_plan(&state, &settings, &done_event("fast", Some(100)), false)
+            .await
+            .expect("missing target plan");
+        assert!(plan.is_some());
+        assert_eq!(
+            plan.expect("target").target,
+            "fast",
+            "stale SQLite candidate must not win"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_switch_plans_survive_noop_permit_holder() {
+        let (_dir, _listener, state, settings, stopped, now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(now);
+        }
+        let _probe_cancel = state.start_probe();
+        {
+            let mut candidates = state
+                .inner
+                .fresh_reconnect_candidates
+                .lock()
+                .expect("lock fresh candidates");
+            candidates
+                .as_mut()
+                .expect("cycle candidates")
+                .push(("fast".to_string(), 5, true));
+        }
+        let permit = state.connection_permit().expect("hold connection permit");
+        let instant = probe_switch_plan(&state, &settings, &failed_event("current"), true)
+            .await
+            .expect("instant plan before permit");
+        let missing = probe_switch_plan(&state, &settings, &failed_event("current"), false)
+            .await
+            .expect("missing plan before permit");
+        assert_eq!(instant.as_ref().map(|plan| plan.target.as_str()), Some("fast"));
+        assert!(missing.is_none());
+        drop(permit);
+        apply_probe_switch_plan(&state, instant.expect("instant target"))
+            .await
+            .expect("apply instant switch later");
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+        assert!(runtime.last_switch.is_some_and(|value| value > now));
+        drop(runtime);
+
+        // Absent-server switch survives the failed-test task choosing a no-op.
+        let (_dir2, _listener2, state2, settings2, stopped2, _, port2) = setup(true).await;
+        prepare_connected(&state2, "current", port2, stopped2).await;
+        let _probe_cancel2 = state2.start_probe();
+        {
+            let mut candidates = state2
+                .inner
+                .fresh_reconnect_candidates
+                .lock()
+                .expect("lock fresh candidates");
+            candidates
+                .as_mut()
+                .expect("cycle candidates")
+                .push(("fast".to_string(), 5, true));
+        }
+        {
+            let conn = state2.inner.conn.lock().await;
+            conn.execute("DELETE FROM profiles WHERE id = 'current'", [])
+                .expect("remove current from feed");
+        }
+        let permit2 = state2.connection_permit().expect("hold connection permit");
+        let instant2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), true)
+            .await
+            .expect("instant no-op before permit");
+        let missing2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), false)
+            .await
+            .expect("missing plan before permit");
+        assert!(instant2.is_none());
+        assert_eq!(
+            missing2.as_ref().map(|plan| plan.target.as_str()),
+            Some("fast")
+        );
+        drop(permit2);
+        apply_probe_switch_plan(&state2, missing2.expect("missing target"))
+            .await
+            .expect("apply missing switch later");
+        let runtime2 = state2.inner.runtime.lock().await;
+        assert_eq!(runtime2.connection.profile_id.as_deref(), Some("fast"));
+        assert_eq!(
+            runtime2.connection.status,
+            ConnectionStatus::Connected
+        );
+    }
+
+    #[tokio::test]
+    async fn current_probe_skips_absent_profile() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let outcome = run_current_impl(&state, "missing", false, rx, &TauriProgress)
+            .await
+            .expect("skip absent profile");
+        assert_eq!(outcome.tested, 0);
+        assert_eq!(outcome.sorted, 0);
+        assert!(!stopped.load(Ordering::SeqCst));
+    }
+
+    #[derive(Default)]
+    struct RecordingProgress {
+        finished: Arc<std::sync::Mutex<Vec<ProbeOutcome>>>,
+        servers: Arc<std::sync::Mutex<Vec<ProbeServerEvent>>>,
+    }
+
+    impl ProbeProgress for RecordingProgress {
+        fn on_server(&self, event: &ProbeServerEvent) {
+            self.servers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event.clone());
+        }
+        fn on_progress(&self, _tested: usize, _total: usize) {}
+        fn on_cancelled(&self) {}
+        fn on_finished(&self, outcome: &ProbeOutcome) {
+            self.finished
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(outcome.clone());
+        }
+    }
+
+    #[tokio::test]
+    async fn run_current_impl_probes_only_target_without_sorting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped.clone()).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.auto_reconnect_enabled = true;
+            settings.reconnect_instant_on_failed_test = true;
+            settings.reconnect_cooldown_seconds = 3600;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.test_timeout_ms = 10;
+            settings.ping_url = "http://127.0.0.1:1/generate_204".to_string();
+            settings_repo::update(&conn, &settings).expect("update settings");
+            profile_repo::set_result(&conn, "current", Some(99), true, Utc::now())
+                .expect("seed current");
+            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+                .expect("seed fast");
+            profile_repo::sort_all(&conn, &["current".to_string(), "fast".to_string()])
+                .expect("seed sort order");
+        }
+        let _listener = listener;
+        let progress = RecordingProgress::default();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+
+        let outcome = run_current_impl(&state, "current", true, rx, &progress)
+            .await
+            .expect("single current probe");
+        assert_eq!(outcome.tested, 1, "outcome tested: {outcome:?}");
+        assert_eq!(outcome.sorted, 0);
+        let server_events = progress
+            .servers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(
+            server_events
+                .iter()
+                .all(|event| event.profile_id == "current"),
+            "server events: {server_events:?}"
+        );
+        assert_eq!(server_events.len(), 2, "server events: {server_events:?}");
+        assert_eq!(
+            server_events.last().map(|event| &event.status),
+            Some(&ProbeServerStatus::Failed),
+            "server events: {server_events:?}"
+        );
+        drop(server_events);
+        let stopped_flag = stopped.load(Ordering::SeqCst);
+
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+            assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        }
+
+        let conn = state.inner.conn.lock().await;
+        let rows = profile_repo::list_present_enabled(&conn).expect("list profiles");
+        let current = rows
+            .iter()
+            .find(|profile| profile.id == "current")
+            .expect("current profile");
+        let fast = rows
+            .iter()
+            .find(|profile| profile.id == "fast")
+            .expect("fast profile");
+        assert_eq!(current.sort_index, 10);
+        assert_eq!(fast.sort_index, 20);
+        assert_ne!(current.latency_ms, Some(99));
+        assert_eq!(fast.latency_ms, Some(5));
+    }
+
+    #[tokio::test]
+    async fn failed_probe_event_uses_cached_candidates_ignoring_cooldown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(Utc::now());
+        }
+        let settings = Settings {
+            local_proxy_port: i64::from(port),
+            system_proxy_enabled: true,
+            auto_reconnect_enabled: true,
+            reconnect_instant_on_failed_test: true,
+            reconnect_cooldown_seconds: 3600,
+            ..Settings::default()
+        };
+        {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::update(&conn, &settings).expect("update settings");
+            profile_repo::set_result(&conn, "current", Some(99), true, Utc::now())
+                .expect("seed cached current");
+            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+                .expect("seed cached fast");
+        }
+
+        reconnect_on_failed_test(&state, &settings, &failed_event("current"))
+            .await
+            .expect("instant failover from cached candidates");
+
+        let _listener = listener;
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+    }
+
+    #[tokio::test]
+    async fn run_current_impl_failed_probe_sample_persists_without_sorting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped.clone()).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(Utc::now());
+        }
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.auto_reconnect_enabled = true;
+            settings.reconnect_instant_on_failed_test = true;
+            settings.reconnect_cooldown_seconds = 3600;
+            settings_repo::update(&conn, &settings).expect("update settings");
+            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+                .expect("seed cached fast");
+        }
+        let _listener = listener;
+        let progress = RecordingProgress::default();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+
+        let outcome = run_current_impl(&state, "current", true, rx, &progress)
+            .await
+            .expect("single current probe");
+        assert_eq!(outcome.tested, 1, "outcome tested: {outcome:?}");
+        assert_eq!(outcome.sorted, 0);
+        assert!(!stopped.load(Ordering::SeqCst));
+
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+            assert_eq!(runtime.connection.profile_id.as_deref(), Some("current"));
+        }
+
+        let conn = state.inner.conn.lock().await;
+        let rows = profile_repo::list_present_enabled(&conn).expect("list profiles");
+        let current = rows
+            .iter()
+            .find(|profile| profile.id == "current")
+            .expect("current profile");
+        let fast = rows
+            .iter()
+            .find(|profile| profile.id == "fast")
+            .expect("fast profile");
+        assert_eq!(current.sort_index, 0);
+        assert_eq!(fast.sort_index, 0);
+        assert_ne!(current.latency_ms, Some(99));
+        assert_eq!(fast.latency_ms, Some(5));
+    }
+
+    #[tokio::test]
+    async fn run_current_impl_emits_one_terminal_event_on_input_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        // No schema: `settings_repo::get` fails before any core starts.
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let finished = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let progress = RecordingProgress {
+            finished: finished.clone(),
+            ..RecordingProgress::default()
+        };
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+
+        let error = run_current_impl(&state, "current", false, rx, &progress)
+            .await
+            .expect_err("input error from current probe");
+        assert!(matches!(error, CommandError::Storage));
+        let count = finished
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len();
+        assert_eq!(count, 1, "terminal events: {count}");
+    }
 }

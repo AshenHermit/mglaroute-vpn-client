@@ -1,7 +1,6 @@
 import { ConnectionStateSchema, type Profile } from "@mglaroute/contracts";
 import { Power, ChevronDown } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { commandErrorCode, invoke } from "../../lib/invoke";
 import { cn } from "../../lib/utils";

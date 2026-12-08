@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::Duration as StdDuration;
+
+use tokio::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
@@ -24,7 +26,13 @@ use crate::platform::proxy_linux::LinuxProxy;
 #[cfg(windows)]
 use crate::platform::proxy_windows::WindowsProxy;
 use crate::platform::vpn::{NoopVpnBackend, VpnBackend};
-use crate::probe::scheduler::should_refetch;
+use crate::commands::connection::connect_impl;
+use crate::commands::probe::ReconnectProgress;
+use crate::probe::scheduler::{
+    should_auto_test, should_refetch, should_test_current_server, AUTO_TEST_TICK,
+    CURRENT_SERVER_TEST_TICK,
+};
+use crate::reconnect::{decide_reconnect, ReconnectDecision};
 use crate::service_profiles::ensure_defaults_on_empty;
 use crate::state::{emit, MutationGuard, MutationPermit};
 use crate::storage::migrate;
@@ -349,6 +357,12 @@ struct AppStateInner {
     // required because the cancel command is sync (no await while held).
     probe_running: std::sync::Mutex<bool>,
     probe_cancel_tx: watch::Sender<bool>,
+    /// Passing samples received during the current probe cycle, used by
+    /// event-driven reconnect before persistence writes them to SQLite.
+    fresh_reconnect_candidates: std::sync::Mutex<Option<Vec<(String, u64, bool)>>>,
+    /// Invalidated by settings updates that enable current-server testing; the
+    /// loop discards its prior `last_started` when this generation changes.
+    current_server_schedule_generation: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Clone)]
@@ -432,6 +446,8 @@ impl AppState {
                 fd_closer,
                 probe_running: std::sync::Mutex::new(false),
                 probe_cancel_tx: watch::Sender::new(false),
+                fresh_reconnect_candidates: std::sync::Mutex::new(None),
+                current_server_schedule_generation: std::sync::atomic::AtomicU64::new(0),
             }),
         }
     }
@@ -473,8 +489,23 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *running = true;
+        *self
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Vec::new());
         self.inner.probe_cancel_tx.send_replace(false);
         self.inner.probe_cancel_tx.subscribe()
+    }
+
+    /// Passing samples from the current probe cycle. Empty outside a cycle.
+    pub fn fresh_reconnect_candidates(&self) -> Vec<(String, u64, bool)> {
+        self.inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .unwrap_or_default()
     }
 
     /// End a cycle. `probe-cancelled` is emitted by `probe_cancel` when the
@@ -486,6 +517,23 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *running = false;
+        *self
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    pub(crate) fn current_server_schedule_generation(&self) -> u64 {
+        self.inner
+            .current_server_schedule_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn reset_current_server_schedule(&self) {
+        self.inner
+            .current_server_schedule_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
@@ -685,7 +733,7 @@ pub(crate) fn child_has_exited(state: &AppState) -> bool {
 /// connection guard is taken only for the state/proxy transition, and a tick
 /// that cannot get it is skipped so an in-flight connect is never delayed.
 pub async fn child_exit_watch(state: AppState) {
-    let mut ticker = tokio::time::interval(Duration::from_millis(500));
+    let mut ticker = tokio::time::interval(StdDuration::from_millis(500));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ticker.tick().await;
     loop {
@@ -768,7 +816,7 @@ pub fn anti_dpi_stop() -> AntiDpiStatus {
 /// One-minute auto-refetch tick. Each eligibility check and refresh shares the
 /// command mutation guard, so a manual action cannot race the scheduler.
 pub async fn refetch_loop(state: AppState) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    let mut ticker = tokio::time::interval(StdDuration::from_secs(60));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ticker.tick().await; // consume the immediate first tick
     loop {
@@ -794,12 +842,21 @@ pub async fn refetch_loop(state: AppState) {
     }
 }
 
-/// One-minute auto-test tick, gated by `auto_test_enabled`. `probe::run_impl`
-/// owns the reconnect decision and records the switch timestamp.
+/// Decision cadence for the independent reconnect loop. Deliberately much
+/// shorter than the probe cadence: this loop only re-evaluates persisted
+/// samples and never starts a probe or a disconnect.
+pub const RECONNECT_TICK: StdDuration = StdDuration::from_secs(1);
+
+/// Periodic auto-test loop. Ticks once a minute, but the user-facing
+/// `test_interval_minutes` gate owns when a cycle starts. An overdue cycle
+/// cancels the previous one through `start_probe()` so a stale stop cannot land
+/// in the next cycle; `probe::run_impl` owns the reconnect decision and records
+/// the switch timestamp.
 pub async fn auto_test_loop(state: AppState) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    let mut ticker = tokio::time::interval(AUTO_TEST_TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ticker.tick().await;
+    let mut last_started: Option<Instant> = None;
     loop {
         ticker.tick().await;
         let Ok(settings) = ({
@@ -808,23 +865,229 @@ pub async fn auto_test_loop(state: AppState) {
         }) else {
             continue;
         };
-        if settings.auto_test_enabled {
-            if let Ok(_permit) = state.probe_permit() {
-                let cancel = state.start_probe();
-                if let Err(error) = probe::run_impl(
-                    &state,
-                    true,
-                    cancel,
-                    &probe::ReconnectProgress::new(state.clone(), settings),
-                )
-                .await
-                {
-                    crate::logging::debug_error("auto_test", &error);
-                    crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
-                }
-                state.finish_probe();
+        if !should_auto_test(&settings, last_started, Instant::now()) {
+            continue;
+        }
+        if state.probe_permit().is_err() {
+            // Manual Run test or another cycle owns the domain. Ownership stays
+            // with its starter; the next scheduled tick can try again.
+            continue;
+        }
+        // start_probe resets the cancel flag under the same lock as probe_cancel,
+        // so a stale stop cannot land in the freshly started cycle.
+        let cancel = state.start_probe();
+        last_started = Some(Instant::now());
+        if let Err(error) = probe::run_impl(
+            &state,
+            true,
+            cancel,
+            &ReconnectProgress::new(state.clone(), settings),
+        )
+        .await
+        {
+            crate::logging::debug_error("auto_test", &error);
+            crate::logging::warn_code("auto_test", crate::logging::error_code(&error));
+        }
+        state.finish_probe();
+    }
+}
+
+#[derive(Default)]
+struct CurrentServerSchedule {
+    last_started: Option<Instant>,
+    generation: u64,
+}
+
+/// One tick of the periodic current-server test. Returns `true` when a probe
+/// was started. Gating failures leave `last_started` untouched so the next tick
+/// can start immediately once the conditions are met again. A settings update
+/// that enables the feature bumps the generation and clears the old timestamp.
+async fn current_server_test_tick(state: &AppState, schedule: &mut CurrentServerSchedule) -> bool {
+    let generation = state.current_server_schedule_generation();
+    if schedule.generation != generation {
+        schedule.last_started = None;
+        schedule.generation = generation;
+    }
+    let settings = {
+        let conn = state.inner.conn.lock().await;
+        let Ok(settings) = settings_repo::get(&conn) else {
+            return false;
+        };
+        settings
+    };
+    let (connected, profile_id) = {
+        let runtime = state.inner.runtime.lock().await;
+        (
+            runtime.connection.status == ConnectionStatus::Connected,
+            runtime.connection.profile_id.clone(),
+        )
+    };
+    if !should_test_current_server(
+        &settings,
+        connected,
+        settings.system_proxy_enabled,
+        schedule.last_started,
+        Instant::now(),
+    ) {
+        return false;
+    }
+    let Some(profile_id) = profile_id else {
+        return false;
+    };
+    if state.probe_permit().is_err() {
+        return false;
+    }
+    let cancel = state.start_probe();
+    schedule.last_started = Some(Instant::now());
+    if let Err(error) = probe::run_current_impl(
+        state,
+        &profile_id,
+        true,
+        cancel,
+        &ReconnectProgress::new(state.clone(), settings),
+    )
+    .await
+    {
+        crate::logging::debug_error("current_server_test", &error);
+        crate::logging::warn_code(
+            "current_server_test",
+            crate::logging::error_code(&error),
+        );
+    }
+    state.finish_probe();
+    true
+}
+
+/// Periodic probe of the single connected server. Ticks once a second; the
+/// user-facing `test_current_server_interval_seconds` gate owns when a run
+/// starts. Shares the probe permit with manual and mass auto-tests.
+pub async fn current_server_test_loop(state: AppState) {
+    let mut ticker = tokio::time::interval(CURRENT_SERVER_TEST_TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    ticker.tick().await;
+    let mut schedule = CurrentServerSchedule::default();
+    loop {
+        ticker.tick().await;
+        current_server_test_tick(&state, &mut schedule).await;
+    }
+}
+
+/// Resolve a reconnect target from one runtime snapshot. Called both before
+/// taking the connection permit (cheap early exit) and again after it (to
+/// re-check cooldown against a possible concurrent switch).
+fn reconnect_target(
+    current_id: Option<&str>,
+    current_status: ConnectionStatus,
+    last_switch: Option<DateTime<Utc>>,
+    settings: &Settings,
+    reconnect_candidates: &[(String, u64, bool)],
+    now: DateTime<Utc>,
+) -> Option<String> {
+    if current_status != ConnectionStatus::Connected {
+        return None;
+    }
+    match decide_reconnect(
+        current_id,
+        reconnect_candidates,
+        settings,
+        now,
+        last_switch,
+    ) {
+        ReconnectDecision::Switch { profile_id } => Some(profile_id),
+        ReconnectDecision::None => None,
+    }
+}
+
+/// One reconnect tick. Returns `true` only when a switch was started. Kept
+/// separate from the timer so the gate and timestamp behaviour can be tested
+/// deterministically. No probe or disconnect path is used.
+async fn reconnect_tick(state: &AppState) -> bool {
+    let settings = {
+        let conn = state.inner.conn.lock().await;
+        match settings_repo::get(&conn) {
+            Ok(settings) => settings,
+            Err(_) => {
+                // rusqlite messages can echo inputs; log a stable code only.
+                crate::logging::warn_code("reconnect_loop", CommandError::Storage.code());
+                return false;
             }
         }
+    };
+    if !settings.auto_reconnect_enabled {
+        return false;
+    }
+
+    let (current_id, current_status, last_switch) = {
+        let runtime = state.inner.runtime.lock().await;
+        (
+            runtime.connection.profile_id.clone(),
+            runtime.connection.status,
+            runtime.last_switch,
+        )
+    };
+
+    // Only servers passing the current probe cycle are eligible. Outside a
+    // cycle the pool is empty, so persisted results from an older run cannot
+    // move the connection.
+    let reconnect_candidates = state.fresh_reconnect_candidates();
+    if reconnect_target(
+        current_id.as_deref(),
+        current_status,
+        last_switch,
+        &settings,
+        &reconnect_candidates,
+        Utc::now(),
+    )
+    .is_none()
+    {
+        return false;
+    }
+
+    // Re-read before the permit: another switch may have completed while this
+    // tick read the DB, and a probe cycle can persist new samples at any time.
+    let Some(_permit) = state.try_connection_permit() else {
+        return false;
+    };
+    let (current_id, current_status, last_switch) = {
+        let runtime = state.inner.runtime.lock().await;
+        (
+            runtime.connection.profile_id.clone(),
+            runtime.connection.status,
+            runtime.last_switch,
+        )
+    };
+    let Some(profile_id) = reconnect_target(
+        current_id.as_deref(),
+        current_status,
+        last_switch,
+        &settings,
+        &reconnect_candidates,
+        Utc::now(),
+    ) else {
+        return false;
+    };
+    if let Err(error) = connect_impl(state, Some(profile_id)).await {
+        crate::logging::debug_error("reconnect_loop", &error);
+        crate::logging::warn_code("reconnect_loop", crate::logging::error_code(&error));
+        return false;
+    }
+    let mut runtime = state.inner.runtime.lock().await;
+    runtime.last_switch = Some(Utc::now());
+    true
+}
+
+/// Independent one-second reconnect decision loop. Re-evaluates persisted
+/// candidates against the current connection and cooldown; it never probes,
+/// never disconnects, and only switches while auto-reconnect is enabled and a
+/// passing candidate exists. A busy connection slot skips the tick rather than
+/// stealing the permit from a manual command.
+pub async fn reconnect_loop(state: AppState) {
+    let mut ticker = tokio::time::interval(RECONNECT_TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let _ = reconnect_tick(&state).await;
     }
 }
 
@@ -1254,6 +1517,89 @@ mod tests {
         )
     }
 
+    async fn enable_current_server_test(state: &AppState, interval_seconds: i64) {
+        let mut settings = {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::get(&conn).expect("settings")
+        };
+        settings.test_current_server_enabled = true;
+        settings.test_current_server_interval_seconds = interval_seconds;
+        settings.system_proxy_enabled = false;
+        {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+    }
+
+    async fn mark_connected(state: &AppState) {
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.connection.status = ConnectionStatus::Connected;
+        runtime.connection.profile_id = Some("p-1".to_string());
+    }
+
+    #[tokio::test]
+    async fn current_server_tick_skips_when_disabled_disconnected_or_proxy_off() {
+        let state = state_with_fake_launcher();
+        let mut schedule = CurrentServerSchedule::default();
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_none());
+
+        enable_current_server_test(&state, 30).await;
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
+        mark_connected(&state).await;
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_none());
+
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.system_proxy_enabled = true;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        assert!(current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_some());
+    }
+
+    #[tokio::test]
+    async fn current_server_tick_respects_probe_permit() {
+        let state = state_with_fake_launcher();
+        let mut schedule = CurrentServerSchedule::default();
+        enable_current_server_test(&state, 30).await;
+        mark_connected(&state).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.system_proxy_enabled = true;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let _permit = state.probe_permit().expect("hold probe permit");
+        assert!(!current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_none());
+    }
+
+    #[tokio::test]
+    async fn current_server_tick_clears_stale_schedule_after_enable_transition() {
+        let state = state_with_fake_launcher();
+        let mut schedule = CurrentServerSchedule::default();
+        enable_current_server_test(&state, 30).await;
+        mark_connected(&state).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.system_proxy_enabled = true;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        assert!(current_server_test_tick(&state, &mut schedule).await);
+        assert!(schedule.last_started.is_some());
+
+        // A false -> true settings patch bumps this generation in
+        // `settings_update`; the loop must drop the pre-disable timestamp.
+        // With a stale timestamp the permit gate would skip this tick, so a
+        // successful start proves the schedule was cleared.
+        state.reset_current_server_schedule();
+        assert!(current_server_test_tick(&state, &mut schedule).await);
+    }
+
     #[tokio::test]
     async fn probe_guard_does_not_block_connection_guard() {
         let state = state_with_fake_launcher();
@@ -1465,6 +1811,28 @@ mod tests {
         profile_repo::upsert_many(&conn, &[profile("p-1"), profile("p-best")])
             .expect("insert profiles");
         conn
+    }
+
+    fn conn_with_reconnect_candidates() -> Connection {
+        let conn = conn_with_profiles();
+        profile_repo::set_result(&conn, "p-1", Some(20), true, Utc::now())
+            .expect("seed p-1 result");
+        profile_repo::set_result(&conn, "p-best", Some(10), true, Utc::now())
+            .expect("seed p-best result");
+        conn
+    }
+
+    fn seed_fresh_candidates(state: &AppState, samples: &[(&str, u64)]) {
+        let _cancel = state.start_probe();
+        let mut candidates = state
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .expect("lock fresh candidates");
+        let pool = candidates.as_mut().expect("cycle candidates");
+        for (id, latency) in samples {
+            pool.push(((*id).to_string(), *latency, true));
+        }
     }
 
     async fn prepare_connected(
@@ -1878,6 +2246,282 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reconnect_target_rechecks_fresh_runtime_state() {
+        let mut settings = Settings::default();
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        let candidates = vec![
+            ("p-1".to_string(), 20, true),
+            ("p-best".to_string(), 10, true),
+        ];
+        let stale_now = Utc::now() - ChronoDuration::seconds(120);
+        let stale_last_switch = stale_now - ChronoDuration::seconds(120);
+
+        // Stale pre-permit snapshot: switch is justified.
+        assert_eq!(
+            reconnect_target(
+                Some("p-1"),
+                ConnectionStatus::Connected,
+                Some(stale_last_switch),
+                &settings,
+                &candidates,
+                stale_now
+            ),
+            Some("p-best".to_string())
+        );
+
+        // Fresh post-permit snapshot: another switch happened meanwhile, so
+        // cooldown must suppress the second switch.
+        assert_eq!(
+            reconnect_target(
+                Some("p-best"),
+                ConnectionStatus::Connected,
+                Some(Utc::now()),
+                &settings,
+                &candidates,
+                Utc::now()
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_skips_when_auto_reconnect_disabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = false;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+
+        assert!(!reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
+        assert!(runtime.last_switch.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_skips_when_not_connected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.connection.status = ConnectionStatus::Disconnected;
+            runtime.last_switch = None;
+        }
+
+        assert!(!reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
+        assert!(runtime.last_switch.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_skips_when_connection_busy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+        let _permit = state.connection_permit().expect("hold connection permit");
+
+        assert!(!reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
+        assert!(runtime.last_switch.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_ignores_untested_cached_candidates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        // Current has a stale better result; it was not tested in this cycle.
+        profile_repo::set_result(&conn, "p-1", Some(1), true, Utc::now())
+            .expect("seed stale current result");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+        seed_fresh_candidates(&state, &[("p-best", 10)]);
+
+        assert!(reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_switches_while_probe_guard_held() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+        seed_fresh_candidates(&state, &[("p-1", 50), ("p-best", 10)]);
+        let _probe_permit = state.probe_permit().expect("hold probe permit");
+
+        assert!(reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+        assert!(runtime.last_switch.is_some());
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_records_last_switch_on_success() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+        seed_fresh_candidates(&state, &[("p-1", 50), ("p-best", 10)]);
+
+        assert!(reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+        assert!(runtime.last_switch.is_some());
+    }
+
     #[tokio::test]
     async fn reconnect_gate_records_last_switch() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1941,19 +2585,27 @@ mod tests {
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
         }
 
+        // Decision timestamp deliberately stale: the recorded switch time must
+        // be the actual switch time, not the time the decision was fed in.
+        // Cooldown is irrelevant here; earlier assertions already pinned it.
+        reconnect_settings.reconnect_cooldown_seconds = 0;
+        let decision_now = Utc::now() - ChronoDuration::seconds(120);
         {
             let mut runtime = state.inner.runtime.lock().await;
-            runtime.last_switch = Some(now - ChronoDuration::seconds(120));
+            runtime.last_switch = Some(decision_now);
         }
         {
-            apply_reconnect(&state, &reconnect_settings, &candidates, now)
+            apply_reconnect(&state, &reconnect_settings, &candidates, decision_now)
                 .await
                 .expect("switch after cooldown");
         }
         {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-            assert_eq!(runtime.last_switch, Some(now));
+            assert!(
+                runtime.last_switch.is_some_and(|value| value > decision_now),
+                "switch timestamp must be newer than the decision timestamp"
+            );
         }
     }
 

@@ -110,6 +110,43 @@ version. All steps are manual.
    server the connection stays up.
    The auto-test tick runs every 60 s.
 
+Instant failover checks (Settings → **Reconnect instantly on failed test**,
+default off):
+1. Set **Reconnect cooldown (seconds)** to `1`, save, keep **Auto test enabled**
+   and **Auto reconnect enabled** on, and let several test cycles run.
+   Expected: switching happens at most once per second; the 1 s reconnect
+   decision loop reads persisted probe results only and starts no new probe
+   cores. Tests still run only on the normal auto-test cadence.
+2. Turn **Reconnect instantly on failed test** on and save. With at least two
+   passing servers, make the currently connected server fail a test (all
+   enabled service URLs fail). Expected: the app switches immediately to the
+   best passing candidate, without waiting for cooldown; system proxy stays
+   up and no disconnection occurs.
+3. Keep the flag on (or turn it off) with the current server failing and no
+   passing candidate. Expected: the current connection stays up; no
+   disconnect, no switch. With the flag off a failed sample only contributes
+   to the normal post-cycle reconnect decision under cooldown.
+
+Periodic current-server testing checks (Settings → **Test current server** and
+**Current server probe interval (seconds)**, default off / `30`):
+1. Connect to a working server, enable **Test current server**, set the
+   interval to `2`, save. Expected: only the connected row gets fresh
+   `probe-server` events and `checkedAt` advances about every 2 s while
+   `Connected` and system proxy is on. Other rows keep their previous delay
+   and are not re-sorted by this loop.
+2. While a periodic current-server probe is running, click **Stop test** and
+   start a full **Run test**. Expected: the current-server loop shares the
+   probe permit/cancel watch — no second temporary core starts after Stop,
+   the full run owns the next cycle, and the connection/proxy stay up.
+3. Keep the flag on with the current server failing and another passing
+   server cached. Expected: with **Auto reconnect enabled** and
+   **Reconnect instantly on failed test** on, the app switches to the best
+   cached passing server without waiting for cooldown; with instant failover
+   off, the current connection stays up and normal cooldown rules apply.
+4. Switch the flag off or disconnect. Expected: no new current-server probe
+   cores start; the loop resumes immediately with a fresh schedule if the flag
+   is toggled back on while connected.
+
 10. **Fresh import → Connect works without a test.** (binary, Windows, network)
     Import a subscription (step 2), run **no** test, then on **Dashboard** click
     **Connect** — first with a server row selected, then again with no selection.

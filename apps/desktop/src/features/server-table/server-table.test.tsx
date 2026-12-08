@@ -8,6 +8,7 @@ function profile(
   latencyMs: number | null,
   reachable: boolean,
   sortIndex: number,
+  checkedAt?: string,
 ): Profile {
   return {
     id,
@@ -22,7 +23,7 @@ function profile(
     present: true,
     latencyMs,
     reachable,
-    checkedAt: null,
+    checkedAt: checkedAt ?? null,
     sortIndex,
     createdAt: "2026-11-24T00:00:00Z",
     updatedAt: "2026-11-24T00:00:00Z",
@@ -39,6 +40,7 @@ describe("ServerTable", () => {
           profile("p-tested", 10, true, 0),
           profile("p-stale-fail", 5, false, 1),
           profile("p-untested", null, false, 2),
+          profile("p-previously-failed", null, false, 3, "2026-12-08T00:00:00Z"),
         ]}
         probeRunning
         testingIds={["p-stale-fail"]}
@@ -52,6 +54,7 @@ describe("ServerTable", () => {
     expect(byId.get("p-tested")?.textContent).toContain("ok");
     expect(byId.get("p-stale-fail")?.textContent).toContain("Testing...");
     expect(byId.get("p-untested")?.textContent).toContain("not tested yet");
+    expect(byId.get("p-previously-failed")?.textContent).toContain("failed");
 
     rerender(
       <ServerTable
@@ -59,10 +62,13 @@ describe("ServerTable", () => {
           profile("p-tested", 10, true, 0),
           profile("p-stale-fail", 5, false, 1),
           profile("p-untested", null, false, 2),
+          profile("p-previously-failed", null, false, 3, "2026-12-08T00:00:00Z"),
         ]}
+        probeRunning
       />,
     );
-    expect(screen.queryByText("not tested yet")).toBeNull();
+    expect(byId.get("p-untested")?.textContent).toContain("not tested yet");
+    expect(byId.get("p-previously-failed")?.textContent).toContain("failed");
     unmount();
   });
 

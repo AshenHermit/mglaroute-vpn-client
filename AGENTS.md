@@ -173,7 +173,9 @@ docs/superpowers/specs/   design docs
 - GitHub Actions is the authoritative check on PRs into `main` (`.github/workflows/ci.yml`): jobs `test-js` (`pnpm test`) and `test-rust` (`cargo test` with the test-only `TAURI_CONFIG` override). Both must be green; local runs are optional.
 - `pnpm test` runs Nx projects plus `vitest run scripts` (sha256/asset suites);
   exit code is meaningful. `pnpm build`: set `NX_DAEMON='false'` (Nx daemon flake).
-  `Cannot switch to pnpm@9` and zod annotation warnings are pre-existing.
+  `Cannot switch to pnpm@9` was a local Corepack warning from older pnpm-9 runs;
+  pnpm 10.12.1 is now the declared/pinned version in workflows and the AppImage
+  image. Zod annotation warnings remain pre-existing.
 - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`: plain command
   needs a bundled binary (tauri-build validates `externalBin`). Tests use a fake
   launcher; test-only `$env:TAURI_CONFIG='{"bundle":{"externalBin":[],"resources":[]}}'`
@@ -339,12 +341,13 @@ docs/superpowers/specs/   design docs
   its terminal event removes the highlight and immediately patches `latencyMs`
   and `reachable` in the table. `cancelled` removes the highlight but keeps the
   previous result. Payload shapes live in `packages/contracts/src/schemas.ts`.
-- During a probe run, rows without a positive `latencyMs` and outside
-  `probeTestingIds` show a dimmed `not tested yet` state in the State column;
-  their Delay stays `—`. Rows with `Testing...` or an existing result keep
-  their own state. The label is session-only UI state driven by
-  `probeTesting`: no new contract field, no `checkedAt` read, no write to
-  durable profile data. It disappears when the run settles or is cancelled.
+- During a probe run, rows without a positive `latencyMs`, without a prior
+  `checkedAt`, and outside `probeTestingIds` show a dimmed `not tested yet`
+  state in the State column; their Delay stays `—`. Rows with `Testing...`, an
+  existing result, or prior `checkedAt` (including a stored fail) keep their
+  own state. The label is session-only UI state driven by `probeTesting` and
+  the existing `checkedAt` field; no new contract field, no write to durable
+  profile data. It disappears when the run settles or is cancelled.
 - Manual Run test sets only optimistic `probeTesting` on click (spinner, Stop
   test) and clears it in `finally`; it starts with `probeTestingIds: []` and
   never reads `test_concurrency`. A fast `probe_busy` or cycle error emits no
@@ -356,10 +359,33 @@ docs/superpowers/specs/   design docs
   (connect/disconnect/apply_reconnect), `probe_busy` (probe_run/auto-test),
   `mutation_busy` (subscriptions/settings/refetch). `probe_busy` never blocks
   Connect. Stop test keeps partial samples but skips the global re-sort.
+- Auto-test loop ticks once a minute but starts a cycle only when `test_interval_minutes` elapsed since the last start (`should_auto_test`). A zero interval means every tick; the loop shares `probe_permit()` with manual Run test and resets the shared cancel flag through `start_probe()` so a stale stop cannot cancel the next run.
+- Periodic current-server testing: `test_current_server_enabled` (default `false`) and `test_current_server_interval_seconds` (default `30`, clamped `1..=86400` on read/write; stored `0` reads as `1`) are in `SettingsPayload`/`SettingsUpdatePatch` as camelCase `testCurrentServerEnabled` / `testCurrentServerIntervalSeconds`. A 1 s loop (`CURRENT_SERVER_TEST_TICK`) starts a one-profile probe only when enabled, `Connected`, `system_proxy_enabled`, a connected profile id exists, and `probe_permit()` is free. It uses `run_current_impl(..., sort: false)` and the shared cancel watch; absent/disabled current profile starts no core. False→true settings update bumps the schedule generation so a stale timestamp cannot delay the first run. No new SQLite table or persisted loop timestamp; no global re-sort for a single row.
+- Stop test is immediate: `probe_cancel` sets the watch flag; the cycle drains without polling queued probes so no new temporary core is started after the click. Frontend sets `probeStopping` before `invoke`, locks the button and shows `Stopping…`; the backend `probe-finished` remains authoritative.
+- A temporary probe core that fails at the infrastructure boundary (spawn/config/port timeout) is retried up to `PROBE_CORE_RETRIES` times in `probe_with_retry` before a profile becomes `failed_sample`. Network-level results (delay/service checks) are never retried. Cancellation stops retry attempts and prevents further spawns. No live proxy/connection state is used for probe results.
+- Frontend row patching from `probe-server` requires a result for every enabled service profile; missing results no longer mark a server reachable.
+- Reconnect decision loop runs every 1 s and reads persisted probe results only;
+  it starts no new probe cores. Cooldown = 1 s means one decision per second.
+  `reconnect_instant_on_failed_test` (default off, UI switch `Reconnect instantly
+  on failed test`, patch key `reconnectInstantOnFailedTest`) switches immediately
+  on a failed result for the connected server to the best passing candidate from
+  this cycle's already-received `probe-server` samples, ignoring cooldown. It
+  never reads SQLite for the mass-cycle instant target: cycle samples are
+  persisted only after the run, so stored results may be stale. Exception: a
+  single current-server cycle has no other fresh sample, so its instant failover
+  uses cached passing results for the other servers. Both `Failed` and failed
+  `Done` events are eligible. It never disconnects; with no passing candidate
+  the current connection stays up.
+
 - Auto-reconnect never disconnects on its own: `ReconnectDecision` has only
   `None` and `Switch { profile_id }`. With no passing candidate it returns
   `None`, so the live proxy stays up. Deliberate teardown stays limited to
-  Disconnect, tray Exit and updater install.
+  Disconnect, tray Exit and updater install. Targets are restricted to passing
+  samples from the **current** probe cycle (`fresh_reconnect_candidates`), not
+  cached SQLite results from older runs. A fresh sample is recorded only when
+  its subscription is enabled, and `apply_probe_switch_plan` rechecks the
+  target's subscription/presence after taking the connection permit. Outside a
+  cycle the pool is empty, so no stale cached server can become the target.
 - Immediate absent-server switch: `ReconnectProgress` wraps probe progress and,
   on each `probe-server` event with `status: done`, spawns
   `switch_if_current_missing`. Under the connection permit, gated by

@@ -178,7 +178,7 @@ export function SubscriptionList() {
               <div className="flex flex-col gap-3">
                 <Switch
                   checked={subscription.enabled}
-                  label={`Enabled for ${subscription.name}`}
+                  aria-label={`Enabled for ${subscription.name}`}
                   onCheckedChange={(checked) => void setEnabled(subscription, checked)}
                 />
                 <div className="flex flex-wrap gap-3 items-center">
