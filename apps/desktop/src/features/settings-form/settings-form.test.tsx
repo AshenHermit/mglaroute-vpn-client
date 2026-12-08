@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import "../../test-setup";
+
 vi.mock("../../lib/invoke", () => ({ invoke: vi.fn() }));
 
 import { invoke } from "../../lib/invoke";
@@ -13,6 +15,8 @@ const settings = {
   refetchIntervalMinutes: 60,
   autoTestEnabled: true,
   testIntervalMinutes: 10,
+  testCurrentServerEnabled: false,
+  testCurrentServerIntervalSeconds: 30,
   testTimeoutMs: 2000,
   testConcurrency: 10,
   autoReconnectEnabled: false,
@@ -21,6 +25,7 @@ const settings = {
   localProxyPort: 10808,
   proxyExclusions: "localhost",
   systemProxyEnabled: true,
+  reconnectInstantOnFailedTest: false,
 };
 
 describe("SettingsForm", () => {
@@ -73,6 +78,25 @@ describe("SettingsForm", () => {
     })) as HTMLInputElement;
     expect(input.min).toBe("1");
     expect(input.max).toBe("20");
+  });
+
+  it("persists instant failover toggle through settings_update", async () => {
+    render(<SettingsForm />);
+
+    const toggle = await screen.findByRole("switch", {
+      name: /reconnect instantly on failed test/i,
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.anything(),
+        { reconnectInstantOnFailedTest: true },
+      ),
+    );
   });
 
   it("gives the ping URL field a placeholder", async () => {
@@ -131,6 +155,40 @@ describe("SettingsForm", () => {
     expect(
       await screen.findByRole("switch", { name: /auto refetch/i }),
     ).toBeTruthy();
+  });
+
+  it("persists current-server test settings", async () => {
+    render(<SettingsForm />);
+
+    const toggle = await screen.findByRole("switch", { name: /test current server/i });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    const disabledInput = screen.getByRole("spinbutton", {
+      name: /current server probe interval/i,
+    }) as HTMLInputElement;
+    expect(disabledInput.disabled).toBe(true);
+    fireEvent.click(toggle);
+    expect(disabledInput.disabled).toBe(false);
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.anything(),
+        expect.objectContaining({ testCurrentServerEnabled: true }),
+      ),
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: /current server probe interval/i,
+    });
+    expect((input as HTMLInputElement).value).toBe("30");
+    fireEvent.change(input, { target: { value: "45" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.anything(),
+        expect.objectContaining({ testCurrentServerIntervalSeconds: 45 }),
+      ),
+    );
   });
 
   it("uses container queries for the settings fields", async () => {

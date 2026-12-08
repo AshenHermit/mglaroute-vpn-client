@@ -179,12 +179,59 @@ describe("app store backend events", () => {
     expect(useAppStore.getState().profiles[0]?.remarks).toBe("node 2");
   });
 
-  it("shows not tested yet on unprobed rows while a test runs", async () => {
+  it("does not mark a server reachable when enabled service results are missing", () => {
+    act(() => {
+      useAppStore.getState().setProfiles([
+        {
+          id: "p-1",
+          subscriptionId: "sub-1",
+          serverId: "s-1",
+          link: "vmess://x",
+          remarks: "node",
+          protocol: "vmess",
+          address: "127.0.0.1",
+          port: 443,
+          rawConfig: "{}",
+          present: true,
+          reachable: true,
+          latencyMs: 12,
+          checkedAt: null,
+          sortIndex: 0,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ]);
+      useAppStore.getState().setServiceProfiles([
+        {
+          id: "svc-1",
+          name: "Google",
+          testUrls: ["https://www.google.com"],
+          isEnabled: true,
+          isDefault: true,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ]);
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 25,
+        serviceResults: [],
+      });
+    });
+    expect(useAppStore.getState().profiles[0]?.reachable).toBe(false);
+  });
+    
+  it("shows not tested yet only on rows never probed while a test runs", async () => {
     act(() => {
       useAppStore.setState({
-        profiles: [server, { ...importedServer, id: "p-2", serverId: "p-2" }],
+        profiles: [
+          server,
+          importedServer,
+          { ...server, id: "p-checked", serverId: "p-checked", checkedAt: "2026-12-08T00:00:00Z" },
+        ],
       });
-      useAppStore.getState().setProbeStarted(2);
+      useAppStore.getState().setProbeStarted(["p-1", "p-2", "p-checked"]);
       useAppStore.getState().setProbeServer({
         profileId: "p-1",
         status: "testing",
@@ -197,6 +244,8 @@ describe("app store backend events", () => {
     const rows = screen.getAllByTestId("server-row");
     expect(rows[0]?.textContent).toContain("Testing...");
     expect(rows[1]?.textContent).toContain("not tested yet");
+    expect(rows[2]?.textContent).toContain("failed");
+    expect(rows[2]?.textContent).not.toContain("not tested yet");
   });
 
   it("shows per-server testing and disables Run test", async () => {
@@ -222,6 +271,9 @@ describe("app store backend events", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith("probe_cancel", z.boolean()),
     );
+    expect(
+      (screen.getByRole("button", { name: "Stopping…" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 
   it("tracks live server statuses and progress counts from probe events", () => {

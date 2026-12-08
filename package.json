@@ -2,7 +2,7 @@
   "name": "mglaroute-vpn-client",
   "version": "0.2.7",
   "private": true,
-  "packageManager": "pnpm@9",
+  "packageManager": "pnpm@10.12.1",
   "engines": {
     "node": ">=22"
   },
@@ -20,6 +20,7 @@
     "installer:build:inner": "pnpm binaries:fetch && pnpm binaries:verify && pnpm --filter @mglaroute/desktop exec tauri build --bundles nsis",
     "installer:build:linux": "dotenv -e .env -- pnpm run installer:build:linux:inner",
     "installer:build:linux:inner": "pnpm binaries:fetch:linux && bash scripts/appimage-build.sh",
+    "icons:make": "node scripts/make-icons.mjs",
     "version:set": "node scripts/set-version.mjs"
   },
   "devDependencies": {

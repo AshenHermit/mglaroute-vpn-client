@@ -12,10 +12,13 @@ pub struct SettingsPayload {
     pub refetch_interval_minutes: i64,
     pub auto_test_enabled: bool,
     pub test_interval_minutes: i64,
+    pub test_current_server_enabled: bool,
+    pub test_current_server_interval_seconds: i64,
     pub test_timeout_ms: i64,
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
     pub reconnect_cooldown_seconds: i64,
+    pub reconnect_instant_on_failed_test: bool,
     pub ping_url: String,
     pub local_proxy_port: i64,
     pub proxy_exclusions: String,
@@ -29,10 +32,13 @@ impl From<Settings> for SettingsPayload {
             refetch_interval_minutes: value.refetch_interval_minutes,
             auto_test_enabled: value.auto_test_enabled,
             test_interval_minutes: value.test_interval_minutes,
+            test_current_server_enabled: value.test_current_server_enabled,
+            test_current_server_interval_seconds: value.test_current_server_interval_seconds,
             test_timeout_ms: value.test_timeout_ms,
             test_concurrency: value.test_concurrency,
             auto_reconnect_enabled: value.auto_reconnect_enabled,
             reconnect_cooldown_seconds: value.reconnect_cooldown_seconds,
+            reconnect_instant_on_failed_test: value.reconnect_instant_on_failed_test,
             ping_url: value.ping_url,
             local_proxy_port: value.local_proxy_port,
             proxy_exclusions: value.proxy_exclusions,
@@ -47,6 +53,10 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<SettingsPayload,
     Ok(settings_repo::get(&conn)?.into())
 }
 
+fn clamp_current_server_interval(input: i64) -> i64 {
+    input.clamp(1, 86_400)
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn settings_update(
@@ -55,10 +65,13 @@ pub async fn settings_update(
     refetch_interval_minutes: Option<i64>,
     auto_test_enabled: Option<bool>,
     test_interval_minutes: Option<i64>,
+    test_current_server_enabled: Option<bool>,
+    test_current_server_interval_seconds: Option<i64>,
     test_timeout_ms: Option<i64>,
     test_concurrency: Option<i64>,
     auto_reconnect_enabled: Option<bool>,
     reconnect_cooldown_seconds: Option<i64>,
+    reconnect_instant_on_failed_test: Option<bool>,
     ping_url: Option<String>,
     local_proxy_port: Option<i64>,
     proxy_exclusions: Option<String>,
@@ -85,6 +98,7 @@ pub async fn settings_update(
 
     let conn = state.inner.conn.lock().await;
     let mut value = settings_repo::get(&conn)?;
+    let was_current_server_testing = value.test_current_server_enabled;
     if let Some(input) = auto_refetch_enabled {
         value.auto_refetch_enabled = input;
     }
@@ -97,6 +111,12 @@ pub async fn settings_update(
     if let Some(input) = test_interval_minutes {
         value.test_interval_minutes = input;
     }
+    if let Some(input) = test_current_server_enabled {
+        value.test_current_server_enabled = input;
+    }
+    if let Some(input) = test_current_server_interval_seconds {
+        value.test_current_server_interval_seconds = clamp_current_server_interval(input);
+    }
     if let Some(input) = test_timeout_ms {
         value.test_timeout_ms = input;
     }
@@ -108,6 +128,9 @@ pub async fn settings_update(
     }
     if let Some(input) = reconnect_cooldown_seconds {
         value.reconnect_cooldown_seconds = input;
+    }
+    if let Some(input) = reconnect_instant_on_failed_test {
+        value.reconnect_instant_on_failed_test = input;
     }
     if let Some(input) = ping_url {
         value.ping_url = input;
@@ -122,5 +145,21 @@ pub async fn settings_update(
         value.system_proxy_enabled = input;
     }
     settings_repo::update(&conn, &value)?;
+    if !was_current_server_testing && value.test_current_server_enabled {
+        state.reset_current_server_schedule();
+    }
     Ok(value.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_current_server_interval;
+
+    #[test]
+    fn current_server_interval_patch_is_clamped() {
+        assert_eq!(clamp_current_server_interval(0), 1);
+        assert_eq!(clamp_current_server_interval(-5), 1);
+        assert_eq!(clamp_current_server_interval(30), 30);
+        assert_eq!(clamp_current_server_interval(86_401), 86_400);
+    }
 }

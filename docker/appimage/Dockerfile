@@ -37,11 +37,13 @@ RUN apt-get update \
       xvfb \
  && rm -rf /var/lib/apt/lists/*
 
-# Node 20 + pnpm 9 (matches the repo's packageManager/engines).
+# Node 22 + the pnpm major declared by the repo's packageManager field. Do not
+# hardcode a major here: corepack-style mismatch with package.json breaks the
+# AppImage build inside this image the same way pnpm/action-setup fails in CI.
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
  && apt-get install -y --no-install-recommends nodejs \
- && npm install -g pnpm@9 \
- && rm -rf /var/lib/apt/lists/*
+ && npm install -g corepack \
+ && corepack enable
 
 # Rust stable. cargo/rustup caches live outside the workspace so a bind-mounted
 # repo never inherits host-owned root files in target/.

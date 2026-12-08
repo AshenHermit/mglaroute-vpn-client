@@ -140,15 +140,43 @@ describe("contract schemas", () => {
         refetchIntervalMinutes: 15,
         autoTestEnabled: true,
         testIntervalMinutes: 15,
+        testCurrentServerEnabled: false,
+        testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
         autoReconnectEnabled: false,
         reconnectCooldownSeconds: 60,
+        reconnectInstantOnFailedTest: false,
         pingUrl: "https://www.google.com/generate_204",
         localProxyPort: 10808,
         proxyExclusions: "[]",
         systemProxyEnabled: true,
       }).localProxyPort,
     ).toBe(10808);
+
+    expect(
+      SettingsSchema.parse({
+        autoRefetchEnabled: true,
+        refetchIntervalMinutes: 15,
+        autoTestEnabled: true,
+        testIntervalMinutes: 15,
+        testCurrentServerEnabled: false,
+        testCurrentServerIntervalSeconds: 30,
+        testTimeoutMs: 5000,
+        autoReconnectEnabled: true,
+        reconnectCooldownSeconds: 60,
+        reconnectInstantOnFailedTest: true,
+        pingUrl: "https://www.google.com/generate_204",
+        localProxyPort: 10808,
+        proxyExclusions: "[]",
+        systemProxyEnabled: true,
+      }).reconnectInstantOnFailedTest,
+    ).toBe(true);
+    expect(SettingsPatchSchema.parse({ reconnectInstantOnFailedTest: false })).toEqual({
+      reconnectInstantOnFailedTest: false,
+    });
+    expect(
+      SettingsPatchSchema.parse({ testCurrentServerIntervalSeconds: 30 }),
+    ).toEqual({ testCurrentServerIntervalSeconds: 30 });
 
     for (const status of ["disconnected", "connecting", "connected", "faulted"] as const) {
       expect(

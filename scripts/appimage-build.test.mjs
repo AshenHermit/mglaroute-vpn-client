@@ -29,8 +29,12 @@ describe("appimage build container", () => {
     // linuxdeploy-plugin-appimage fails without `file`; the GUI smoke needs xvfb.
     assert.match(dockerfile, /\bfile\b/);
     assert.match(dockerfile, /xvfb/);
-    assert.match(dockerfile, /nodejs|node 20/i);
-    assert.match(dockerfile, /pnpm@9/);
+    assert.match(dockerfile, /nodejs|node 22/i);
+    // No hard-pinned pnpm major: corepack resolves the version declared in
+    // package.json (packageManager). A pinned major breaks `pnpm install`
+    // the moment packageManager moves, exactly like pnpm/action-setup in CI.
+    assert.match(dockerfile, /corepack enable/);
+    assert.doesNotMatch(dockerfile, /pnpm@\d/);
   });
 
   it("mounts the repo, the fetched binaries and the output directory", () => {

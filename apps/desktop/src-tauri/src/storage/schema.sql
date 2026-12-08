@@ -1,4 +1,4 @@
-PRAGMA user_version = 2;
+PRAGMA user_version = 4;
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY,
@@ -67,10 +67,13 @@ CREATE TABLE IF NOT EXISTS settings (
     refetch_interval_minutes INTEGER NOT NULL DEFAULT 15,
     auto_test_enabled INTEGER NOT NULL DEFAULT 0,
     test_interval_minutes INTEGER NOT NULL DEFAULT 15,
+    test_current_server_enabled INTEGER NOT NULL DEFAULT 0,
+    test_current_server_interval_seconds INTEGER NOT NULL DEFAULT 30,
     test_timeout_ms INTEGER NOT NULL DEFAULT 5000,
     test_concurrency INTEGER NOT NULL DEFAULT 10,
     auto_reconnect_enabled INTEGER NOT NULL DEFAULT 0,
     reconnect_cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+    reconnect_instant_on_failed_test INTEGER NOT NULL DEFAULT 0,
     ping_url TEXT NOT NULL DEFAULT 'https://www.google.com/generate_204',
     local_proxy_port INTEGER NOT NULL DEFAULT 10808,
     proxy_exclusions TEXT NOT NULL DEFAULT '[]',

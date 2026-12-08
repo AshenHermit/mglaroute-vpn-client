@@ -72,6 +72,13 @@ describe("Android CI compile gate", () => {
     assert.doesNotMatch(workflow, /tauri android build/);
     assert.doesNotMatch(workflow, /binaries:fetch/);
   });
+
+  it("lets the pnpm action read the version from package.json, never a pinned major", () => {
+    // A hardcoded `version: <major>` makes pnpm/action-setup fail with
+    // ERR_PNPM_BAD_PM_VERSION as soon as packageManager moves. One source.
+    assert.match(workflow, /uses:\s*pnpm\/action-setup@v4/);
+    assert.doesNotMatch(workflow, /action-setup[\s\S]{0,80}version:\s*9/);
+  });
 });
 
 describe("Linux CI prerequisites", () => {
