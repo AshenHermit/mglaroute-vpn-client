@@ -232,6 +232,43 @@ describe("contract schemas", () => {
       }).status,
     ).toBe("cancelled");
 
+    expect(
+      ProfileSchema.parse({
+        id: "p-1",
+        subscriptionId: "sub-1",
+        serverId: "p-1",
+        link: "vless://example",
+        remarks: "node 1",
+        protocol: "vless",
+        address: "node.example.com",
+        port: 443,
+        rawConfig: "{}",
+        present: true,
+        latencyMs: null,
+        reachable: false,
+        checkedAt: null,
+        sortIndex: 0,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        serviceResults: [
+          {
+            serviceProfileId: "svc-1",
+            name: "Active service",
+            reachable: false,
+            latencyMs: 123,
+            failureCode: "body_too_short",
+            message: "Response body was too short",
+            checkedAt: timestamp,
+          },
+        ],
+      }).serviceResults?.[0],
+    ).toMatchObject({
+      name: "Active service",
+      latencyMs: 123,
+      failureCode: "body_too_short",
+      message: "Response body was too short",
+    });
+
     expect(SettingsPatchSchema.parse({ autoTestEnabled: false })).toEqual({
       autoTestEnabled: false,
     });

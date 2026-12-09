@@ -818,6 +818,9 @@ mod tests {
                 id,
                 "svc-active",
                 reachable,
+                Some(10),
+                None,
+                None,
                 chrono::Utc::now(),
             )
             .expect("insert service result");
@@ -1197,6 +1200,9 @@ mod tests {
             "p-disabled",
             "svc-active",
             true,
+            Some(1),
+            None,
+            None,
             chrono::Utc::now(),
         )
         .expect("insert service result");
@@ -1379,6 +1385,9 @@ mod tests {
                 .map(|(service_profile_id, reachable)| ProbeServiceResult {
                     service_profile_id: (*service_profile_id).to_string(),
                     reachable: *reachable,
+                    latency_ms: None,
+                    failure_code: None,
+                    message: None,
                 })
                 .collect(),
         }
@@ -1477,7 +1486,7 @@ mod tests {
         )
         .expect("insert service profile");
         profile_repo::set_result(&conn, "p-1", Some(5), false, Utc::now()).expect("seed result");
-        profile_repo::upsert_service_result(&conn, "p-1", "svc-active", false, Utc::now())
+        profile_repo::upsert_service_result(&conn, "p-1", "svc-active", false, Some(5), None, None, Utc::now())
             .expect("seed failed service result");
 
         let event = done_event("p-best", Some(10), &[("svc-active", true)]);

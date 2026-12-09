@@ -33,6 +33,17 @@ export type FeedService = z.infer<typeof FeedServiceSchema>;
 
 export const FeedServiceListSchema = z.array(FeedServiceSchema);
 
+export const ProfileServiceResultSchema = z.object({
+  serviceProfileId: z.string(),
+  name: z.string(),
+  reachable: z.boolean(),
+  latencyMs: z.number().int().nullable().optional(),
+  failureCode: z.string().nullable().optional(),
+  message: z.string().nullable().optional(),
+  checkedAt: timestamp.nullable().optional(),
+});
+export type ProfileServiceResult = z.infer<typeof ProfileServiceResultSchema>;
+
 export const ProfileSchema = z.object({
   id: z.string(),
   subscriptionId: z.string(),
@@ -47,6 +58,7 @@ export const ProfileSchema = z.object({
   latencyMs: z.number().int().nullable(),
   reachable: z.boolean(),
   checkedAt: z.string().nullable(),
+  serviceResults: z.array(ProfileServiceResultSchema).optional(),
   sortIndex: z.number().int(),
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -160,6 +172,9 @@ export type RefreshResult = z.infer<typeof RefreshResultSchema>;
 export const ProbeServiceResultSchema = z.object({
   serviceProfileId: z.string(),
   reachable: z.boolean(),
+  latencyMs: z.number().int().nullable().optional(),
+  failureCode: z.string().nullable().optional(),
+  message: z.string().nullable().optional(),
 });
 
 export const ProbeServerEventSchema = z.object({

@@ -89,6 +89,16 @@ stream or EOF before N fails the profile. No body or URL logging. Design
 (status `accepted`): `docs/superpowers/specs/2026-12-09-service-body-deep-probe-design.md`.
 Plan: `docs/superpowers/plans/2026-12-09-service-body-deep-probe.md`.
 
+Server probe details pass implemented: each service result stores a safe failure
+code, fixed reason, and per-service latency; fresh samples persist in SQLite
+through `PRAGMA user_version = 6` (v5→v6 additive columns), while legacy rows
+remain renderable without invented values. The server details dialog shows an
+`Availability` section with overall state, delay, last check time, and one row
+per enabled service (name, latency, `ok`/`failed`, reason). No in-dialog retest.
+Design (status `accepted`):
+`docs/superpowers/specs/2026-12-09-server-probe-details-design.md`. Plan:
+`docs/superpowers/plans/2026-12-09-server-probe-details.md`.
+
 High-risk refactor pass implemented: `SAFE_CODES` centralized in
 `packages/contracts/src/errors.ts` with a TS/Rust drift test, WebView shell
 capability reduced to `core:event:default` + `updater:default` + `log:default`
@@ -420,6 +430,7 @@ docs/superpowers/specs/   design docs
 - Stop test is immediate: `probe_cancel` sets the watch flag; the cycle drains without polling queued probes so no new temporary core is started after the click. Frontend sets `probeStopping` before `invoke`, locks the button and shows `Stopping…`; the backend `probe-finished` remains authoritative.
 - A temporary probe core that fails at the infrastructure boundary (spawn/config/port timeout) is retried up to `PROBE_CORE_RETRIES` times in `probe_with_retry` before a profile becomes `failed_sample`. Network-level results (delay/service checks) are never retried. Cancellation stops retry attempts and prevents further spawns. No live proxy/connection state is used for probe results.
 - Frontend row patching from `probe-server` requires a result for every enabled service profile; missing results no longer mark a server reachable.
+- Service probe detail codes are safe and fixed: `empty_urls`, `proxy_config`, `client_config`, `request_failed`, `http_status`, `body_too_short`, `timeout`, `core_error` (temporary probe core failure) and `not_tested` (no saved result). No URL, body, native error text or config enters events, SQLite detail columns or the dialog. `Profile.serviceResults` is optional; the dialog renders only stored/present data.
 - Reconnect decision loop runs every 1 s and reads persisted probe results only;
   it starts no new probe cores. Cooldown = 1 s means one decision per second.
   `reconnect_instant_on_failed_test` (default off, UI switch `Reconnect instantly

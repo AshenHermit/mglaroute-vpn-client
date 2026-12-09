@@ -272,6 +272,9 @@ mod tests {
                 .map(|(id, reachable)| ProbeServiceResult {
                     service_profile_id: (*id).to_string(),
                     reachable: *reachable,
+                    latency_ms: None,
+                    failure_code: None,
+                    message: None,
                 })
                 .collect(),
         }

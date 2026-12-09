@@ -1,4 +1,4 @@
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY,
@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS profile_service_results (
     profile_id TEXT NOT NULL,
     service_profile_id TEXT NOT NULL,
     reachable INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER,
+    failure_code TEXT,
+    message TEXT,
     checked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY (profile_id, service_profile_id)
 );

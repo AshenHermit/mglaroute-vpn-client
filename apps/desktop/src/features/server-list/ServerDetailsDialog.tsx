@@ -36,6 +36,17 @@ export function ServerDetailsDialog({
 }: ServerDetailsDialogProps) {
   if (!profile) return null;
 
+  const serviceResults = profile.serviceResults ?? [];
+  const overallState =
+    serviceResults.length === 0
+      ? "not tested yet"
+      : profile.reachable
+        ? "ok"
+        : "failed";
+  const checkedAt = profile.checkedAt
+    ? new Date(profile.checkedAt).toLocaleString()
+    : "—";
+
   return (
     <Dialog open onClose={onClose} title="Server details">
       <dl className="grid gap-2 text-sm">
@@ -43,11 +54,47 @@ export function ServerDetailsDialog({
         <Fact label="Protocol" value={profile.protocol ?? "—"} />
         <Fact label="Address" value={profile.address ?? "—"} />
         <Fact label="Port" value={profile.port === null ? "—" : String(profile.port)} />
-        <Fact
-          label="Delay"
-          value={profile.latencyMs === null ? "—" : `${profile.latencyMs} ms`}
-        />
       </dl>
+      <section className="mt-4 border-t pt-4" aria-labelledby="server-availability-heading">
+        <h3 id="server-availability-heading" className="font-medium">
+          Availability
+        </h3>
+        <dl className="mt-2 grid gap-2 text-sm">
+          <Fact label="State" value={overallState} />
+          <Fact
+            label="Delay"
+            value={profile.latencyMs === null ? "—" : `${profile.latencyMs} ms`}
+          />
+          <Fact label="Last checked" value={checkedAt} />
+        </dl>
+        <div className="mt-3 grid gap-2 text-sm">
+          {serviceResults.map((result) => {
+            const state = result.failureCode === "not_tested" ? "not tested yet" : result.reachable ? "ok" : "failed";
+            return (
+              <div key={result.serviceProfileId} className="rounded-md border px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{result.name}</span>
+                  <span className="text-muted-foreground">
+                    {result.latencyMs === null || result.latencyMs === undefined
+                      ? "—"
+                      : `${result.latencyMs} ms`}
+                  </span>
+                  <span>{state}</span>
+                </div>
+                {!result.reachable && result.failureCode && result.failureCode !== "not_tested" && (
+                  <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                    <span>{result.failureCode}</span>
+                    {result.message && <span>{result.message}</span>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          Service results are from the last completed test
+        </p>
+      </section>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           {connected && (
