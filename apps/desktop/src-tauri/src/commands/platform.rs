@@ -42,7 +42,7 @@ pub(crate) fn default_proxy(state_file: PathBuf) -> Box<dyn ProxyBackend + Send 
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = state_file;
-        Box::new(WindowsProxy::new())
+        Box::new(crate::platform::proxy_windows::WindowsProxy::new())
     }
 }
 

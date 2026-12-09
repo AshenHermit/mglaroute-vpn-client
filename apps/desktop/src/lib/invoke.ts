@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { COMMANDS, type CommandArgs, type CommandName, type CommandResponse, type EmptyArgs } from "@mglaroute/contracts";
 import { SAFE_CODES, type CommandErrorCode } from "@mglaroute/contracts/errors";
+import type { ZodType } from "zod";
 
 /** Safe, secret-free codes mirrored from Rust `CommandError`. */
 export { type CommandErrorCode } from "@mglaroute/contracts/errors";
