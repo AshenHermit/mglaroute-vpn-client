@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS profile_service_results (
     PRIMARY KEY (profile_id, service_profile_id)
 );
 
+-- defaults.json is the single source of truth for settings defaults.
+-- Column DEFAULTs below must match it; models.rs::schema_defaults_match_embedded_json guards drift.
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     auto_refetch_enabled INTEGER NOT NULL DEFAULT 0,

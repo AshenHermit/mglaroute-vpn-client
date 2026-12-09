@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AntiDpiStatusSchema,
   ConnectionStateSchema,
+  DEFAULT_SETTINGS,
   EVENTS,
   FeedServiceListSchema,
   FeedServiceSchema,
@@ -330,5 +331,12 @@ describe("contract schemas", () => {
       FeedServiceListSchema.parse([{ id: "svc-2", name: "Discord" }]),
     ).toEqual([{ id: "svc-2", name: "Discord" }]);
     expect(() => FeedServiceSchema.parse({ id: "svc-3" })).toThrow();
+  });
+
+  it("exposes DEFAULT_SETTINGS from the shared JSON defaults file", () => {
+    expect(() => SettingsSchema.parse(DEFAULT_SETTINGS)).not.toThrow();
+    expect(DEFAULT_SETTINGS.testConcurrency).toBe(10);
+    expect(DEFAULT_SETTINGS.serviceProbeBodyBytes).toBe(32768);
+    expect(DEFAULT_SETTINGS.pingUrl).toBe("https://www.google.com/generate_204");
   });
 });
