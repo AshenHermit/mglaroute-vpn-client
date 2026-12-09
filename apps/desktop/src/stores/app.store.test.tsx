@@ -324,6 +324,49 @@ describe("app store backend events", () => {
     ).toBe(true);
   });
 
+  it("current-scope probe events patch only their row and leave mass run state alone", async () => {
+    const okServer: Profile = {
+      ...server,
+      id: "p-ok",
+      serverId: "p-ok",
+      latencyMs: 20,
+      reachable: true,
+      checkedAt: "2026-12-08T00:00:00Z",
+    };
+    act(() => {
+      useAppStore.setState({ profiles: [server, okServer] });
+      useAppStore.getState().setProbeStarted(["p-1"]);
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "testing",
+        latencyMs: null,
+        serviceResults: [],
+      });
+      useAppStore.getState().setProbeServer({
+        profileId: "p-ok",
+        status: "testing",
+        latencyMs: null,
+        serviceResults: [],
+        scope: "current",
+      } as never);
+    });
+    expect(useAppStore.getState().probeTestingIds).toEqual(["p-1"]);
+
+    act(() => {
+      useAppStore.getState().setProbeServer({
+        profileId: "p-ok",
+        status: "done",
+        latencyMs: 42,
+        serviceResults: [],
+        scope: "current",
+      } as never);
+    });
+    const state = useAppStore.getState();
+    expect(state.probeResultIds).toEqual([]);
+    expect(state.probeTesting).toBe(true);
+    expect(state.profiles.find((p) => p.id === "p-ok")?.latencyMs).toBe(42);
+  });
+
   it("tracks live server statuses and progress counts from probe events", () => {
     render(<App />);
 

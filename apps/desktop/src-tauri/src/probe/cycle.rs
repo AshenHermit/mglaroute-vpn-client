@@ -84,6 +84,29 @@ pub struct ProbeServerEvent {
     pub status: ProbeServerStatus,
     pub latency_ms: Option<u64>,
     pub service_results: Vec<ProbeServiceResult>,
+    /// `current` events patch only their row; `mass` events drive run state.
+    #[serde(default)]
+    pub scope: ProbeScope,
+}
+
+impl Default for ProbeServerEvent {
+    fn default() -> Self {
+        Self {
+            profile_id: String::new(),
+            status: ProbeServerStatus::Testing,
+            latency_ms: None,
+            service_results: Vec::new(),
+            scope: ProbeScope::Mass,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProbeScope {
+    #[default]
+    Mass,
+    Current,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -252,6 +275,7 @@ fn tracked_probe<'a>(
             status: ProbeServerStatus::Testing,
             latency_ms: None,
             service_results: Vec::new(),
+            ..Default::default()
         });
         // Exactly one terminal event per started profile. A cancelled future
         // gets `cancelled`; infrastructure errors are retried by
@@ -281,6 +305,7 @@ fn tracked_probe<'a>(
                 .as_ref()
                 .map(|sample| sample.service_results.clone())
                 .unwrap_or_default(),
+            ..Default::default()
         });
         Ok(sample)
     })

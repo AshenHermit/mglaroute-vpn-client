@@ -116,6 +116,10 @@ export function ServerTable({
               // the persisted result was before this run started.
               const notTestedYet =
                 probeRunning && !isTesting && !settled.has(profile.id);
+              // Previously measured rows keep their stored availability and
+              // delay while pending this run; only State marks them pending.
+              const pendingWithDelay =
+                notTestedYet && profile.latencyMs !== null && profile.latencyMs > 0;
               const isConnected = connectedId === profile.id;
               const isActive = activeId === profile.id;
               const isFavorite = favoriteIds.has(profile.id);
@@ -142,7 +146,7 @@ export function ServerTable({
                   data-profile-id={profile.id}
                   data-active={isActive ? "true" : "false"}
                   className={`${isActive ? "bg-muted" : ""} ${
-                    failed || notTestedYet
+                    failed || (notTestedYet && !pendingWithDelay)
                       ? "opacity-60 text-muted-foreground"
                       : ""
                   }`}
@@ -207,7 +211,7 @@ export function ServerTable({
                   <TableCell className="whitespace-nowrap">
                     {isTesting
                       ? "…"
-                      : notTestedYet
+                      : notTestedYet && !pendingWithDelay
                         ? "—"
                         : failed
                           ? "—"

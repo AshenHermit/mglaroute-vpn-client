@@ -229,6 +229,7 @@ describe("contract schemas", () => {
       status: "done",
       latencyMs: 12,
       serviceResults: [{ serviceProfileId: "svc-1", reachable: true }],
+      scope: "mass",
     });
     expect(
       ProbeServerEventSchema.parse({
@@ -238,6 +239,15 @@ describe("contract schemas", () => {
         serviceResults: [],
       }).status,
     ).toBe("cancelled");
+    expect(
+      ProbeServerEventSchema.parse({
+        profileId: "p-3",
+        status: "testing",
+        latencyMs: null,
+        serviceResults: [],
+        scope: "current",
+      }).scope,
+    ).toBe("current");
 
     expect(
       ProfileSchema.parse({

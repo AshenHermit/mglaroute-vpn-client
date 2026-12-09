@@ -420,17 +420,23 @@ docs/superpowers/specs/   design docs
   its terminal event removes the highlight and immediately patches `latencyMs`
   and `reachable` in the table. `cancelled` removes the highlight but keeps the
   previous result. Payload shapes live in `packages/contracts/src/schemas.ts`.
-- During a probe run, every row not yet settled in the current run (outside
-  `probeTestingIds` and outside `probeResultIds`) shows a dimmed `not tested yet`
-  state in the State column; its Delay stays `—`. This applies regardless of a
-  prior `ok` (positive `latencyMs` + `checkedAt`) or a stored fail. The row
-  currently probing shows `Testing...`. `probeResultIds` is session-only, filled
-  from each terminal `probe-server` event (`done`/`failed`; not `cancelled`) and
-  cleared by `setProbeStarted`, a fresh `testing` event with no highlight left,
-  `setProbeSettled` and `probe-finished`; `ServerTable` receives it as the
-  `resultIds` prop. `checkedAt` is no longer used for this placeholder (details
-  dialog only). No contract field, no durable write. The label disappears when
-  the run settles or is cancelled.
+- During a **mass** probe run, every row not yet settled in that run (outside
+  `probeTestingIds` and outside `probeResultIds`) shows `not tested yet` in the
+  State column. The row currently probing shows `Testing...`. A pending row with
+  a prior positive `latencyMs` keeps that delay and is **not** dimmed; only
+  never-tested rows stay dimmed with Delay `—`. `probeResultIds` is session-only,
+  filled from each terminal `probe-server` event (`done`/`failed`; not
+  `cancelled`) and cleared by `setProbeStarted`, a fresh `testing` event with no
+  highlight left, `setProbeSettled` and `probe-finished`; `ServerTable` receives
+  it as the `resultIds` prop. `checkedAt` is not used for this placeholder.
+  The label disappears when the run settles or is cancelled.
+- `probe-server` carries a `scope` (`mass` | `current`, default `mass` for older
+  payloads). Current-server probes emit only scoped row-patch events: they never
+  emit `probe-progress`/`probe-finished` and never touch `probeTestingIds`,
+  `probeResultIds`, `probeRunning` or other rows. `testing` events leave the
+  stored delay untouched; terminal `done`/`failed` events patch only that row's
+  `latencyMs`/`reachable`. A live-server test therefore cannot mark every other
+  server `not tested yet` or block a concurrent mass run.
 - Manual Run test sets only optimistic `probeTesting` on click (spinner, Stop
   test) and clears it in `finally`; it starts with `probeTestingIds: []` and
   never reads `test_concurrency`. A fast `probe_busy` or cycle error emits no

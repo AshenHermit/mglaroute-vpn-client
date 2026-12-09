@@ -54,8 +54,10 @@ describe("ServerTable", () => {
         .getAllByTestId("server-row")
         .map((row) => [row.getAttribute("data-profile-id"), row]),
     );
-    // Prior ok (positive latency + checkedAt) is pending in this run.
+    // Prior ok (positive latency + checkedAt) is pending in this run, but its
+    // availability and measured delay stay visible.
     expect(byId.get("p-previously-ok")?.textContent).toContain("not tested yet");
+    expect(byId.get("p-previously-ok")?.textContent).toContain("10 ms");
     expect(byId.get("p-stale-fail")?.textContent).toContain("Testing...");
     expect(byId.get("p-stale-fail")?.textContent).not.toContain("not tested yet");
     expect(byId.get("p-untested")?.textContent).toContain("not tested yet");

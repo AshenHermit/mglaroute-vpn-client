@@ -12,7 +12,7 @@ use super::connection::connect_impl;
 use super::{AppState, CommandError, ConnectionStatus};
 use crate::probe::cycle::{
     persist_probe_samples, probe_cycle_detached, PersistOptions, ProbeOutcome, ProbeProgress,
-    ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress,
+    ProbeScope, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress,
     XrayProbeTransport,
 };
 use crate::reconnect::{
@@ -535,6 +535,10 @@ pub struct ReconnectProgress {
     /// so it never mutates the mass cycle's candidate set; its instant failover
     /// still reads the cached SQLite candidates.
     record_fresh_candidates: bool,
+    /// Current probes emit a row-patch-only `probe-server` event and no run-level
+    /// progress/finished events, so testing the live server cannot mark other
+    /// rows `not tested yet`.
+    scope: ProbeScope,
 }
 
 impl ReconnectProgress {
@@ -544,6 +548,7 @@ impl ReconnectProgress {
             state,
             settings,
             record_fresh_candidates: true,
+            scope: ProbeScope::Mass,
         }
     }
 
@@ -553,13 +558,21 @@ impl ReconnectProgress {
             state,
             settings,
             record_fresh_candidates: false,
+            scope: ProbeScope::Current,
         }
     }
 }
 
 impl ProbeProgress for ReconnectProgress {
     fn on_server(&self, event: &ProbeServerEvent) {
-        ProbeProgress::on_server(&TauriProgress, event);
+        match self.scope {
+            ProbeScope::Mass => ProbeProgress::on_server(&TauriProgress, event),
+            ProbeScope::Current => {
+                let mut scoped = event.clone();
+                scoped.scope = ProbeScope::Current;
+                crate::state::emit("probe-server", scoped);
+            }
+        }
         if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
             return;
         }
@@ -613,7 +626,9 @@ impl ProbeProgress for ReconnectProgress {
     }
 
     fn on_progress(&self, tested: usize, total: usize) {
-        ProbeProgress::on_progress(&TauriProgress, tested, total);
+        if self.scope == ProbeScope::Mass {
+            ProbeProgress::on_progress(&TauriProgress, tested, total);
+        }
     }
 
     fn on_cancelled(&self) {
@@ -621,7 +636,9 @@ impl ProbeProgress for ReconnectProgress {
     }
 
     fn on_finished(&self, outcome: &ProbeOutcome) {
-        ProbeProgress::on_finished(&TauriProgress, outcome);
+        if self.scope == ProbeScope::Mass {
+            ProbeProgress::on_finished(&TauriProgress, outcome);
+        }
     }
 }
 
@@ -989,6 +1006,7 @@ mod tests {
             status: ProbeServerStatus::Done,
             latency_ms: latency,
             service_results: vec![],
+            ..Default::default()
         }
     }
 
@@ -1263,6 +1281,7 @@ mod tests {
             status: ProbeServerStatus::Done,
             latency_ms: Some(5),
             service_results: vec![],
+            ..Default::default()
         };
         let plan = probe_switch_plan(&state, &settings, &fresh_fast, false, true)
             .await

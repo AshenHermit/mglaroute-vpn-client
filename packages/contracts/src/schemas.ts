@@ -184,8 +184,13 @@ export const ProbeServerEventSchema = z.object({
   status: z.enum(["testing", "done", "failed", "cancelled"]),
   latencyMs: z.number().int().nullable(),
   serviceResults: z.array(ProbeServiceResultSchema),
+  // `current` probes patch only their own row; older events without the field
+  // are mass-cycle events.
+  scope: z.enum(["mass", "current"]).default("mass"),
 });
 export type ProbeServerEvent = z.infer<typeof ProbeServerEventSchema>;
+/** Pre-parse shape: `scope` may be absent on older payloads and in tests. */
+export type ProbeServerEventInput = z.input<typeof ProbeServerEventSchema>;
 
 export const ProbeResultSchema = z.object({
   tested: z.number().int(),

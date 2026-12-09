@@ -82,6 +82,10 @@ Implementation notes:
   `test_concurrency` (current uses 1). That is fine.
 - Both may spawn temporary cores at once; total cores ≤ `test_concurrency + 1`.
   Document this in `AGENTS.md`.
+- `probe-server` events carry `scope: "mass" | "current"` (default `mass`).
+  Current-scope events patch only their own row and emit no
+  `probe-progress`/`probe-finished`, so a live-server probe cannot mark other
+  rows `not tested yet` or interfere with a mass run's UI state.
 
 Reuse existing code:
 - `run_current_impl` and `run_profiles_impl` already support a single-profile
@@ -148,9 +152,10 @@ Related code:
 
 ### User Outcome
 When a test run starts, every server that has no fresh result in *this* run
-shows `not tested yet`, including servers whose previous state was `ok`. The
-user sees which rows are still pending in the current run rather than stale
-`ok` labels.
+shows `not tested yet` in the **State** column, including servers whose previous
+state was `ok`. The user sees which rows are still pending in the current run
+rather than stale `ok` labels, while a previously measured row keeps its stored
+availability and delay visible (no dimming, no `—` in Delay).
 
 ### Problem
 `notTestedYet` is gated by `!hasResult(profile) && !profile.checkedAt`. A server

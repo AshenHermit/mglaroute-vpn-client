@@ -1,4 +1,4 @@
-import { EVENTS, type ProbeResult, type ProbeServerEvent, type Profile, type ServiceProfile, type Settings, type Subscription, type UpdateInfo, type UpdateProgressEvent, ProbeServerEventSchema, UpdateProgressEventSchema, ProbeResultSchema } from "@mglaroute/contracts";
+import { EVENTS, type ProbeResult, type ProbeServerEventInput, type Profile, type ServiceProfile, type Settings, type Subscription, type UpdateInfo, type UpdateProgressEvent, ProbeServerEventSchema, UpdateProgressEventSchema, ProbeResultSchema } from "@mglaroute/contracts";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -41,7 +41,7 @@ export type AppStore = {
   setProfiles: (profiles: Profile[]) => void;
   setSettings: (settings: Settings) => void;
   setProbeProgress: (tested: number, total: number) => void;
-  setProbeServer: (event: ProbeServerEvent) => void;
+  setProbeServer: (event: ProbeServerEventInput) => void;
   setProbeStarted: (ids: string[]) => void;
   setProbeSettled: () => void;
   setProbeCancelled: () => void;
@@ -54,6 +54,28 @@ export type AppStore = {
   setUpdateProgress: (progress: UpdateProgressEvent | null) => void;
   setClientVersion: (version: string | null) => void;
 };
+
+/**
+ * Patch a row from a terminal probe event. The DB is written only after the
+ * whole cycle, so waiting for `profile_list` would leave the table stale.
+ * Every enabled service must report a fresh result; missing results are not a
+ * pass. Shared by mass and current-scope events.
+ */
+function patchProbeRow(state: AppStore, event: ProbeServerEventInput): Profile[] {
+  const latencyMs = event.status === "done" ? event.latencyMs : null;
+  const enabledServiceIds = new Set(
+    state.serviceProfiles.filter((profile) => profile.isEnabled).map((profile) => profile.id),
+  );
+  const reportedIds = new Set(event.serviceResults.map((result) => result.serviceProfileId));
+  const allServicesReported = [...enabledServiceIds].every((id) => reportedIds.has(id));
+  const reachable =
+    event.status === "done" &&
+    allServicesReported &&
+    event.serviceResults.every((result) => result.reachable);
+  return state.profiles.map((profile) =>
+    profile.id === event.profileId ? { ...profile, latencyMs, reachable } : profile,
+  );
+}
 
 export const useAppStore = create<AppStore>((set) => ({
   subscriptions: [],
@@ -84,6 +106,13 @@ export const useAppStore = create<AppStore>((set) => ({
   setProbeProgress: (probeTested, probeTotal) => set({ probeTested, probeTotal }),
   setProbeServer: (event) =>
     set((state) => {
+      // Current-server probes are silent run-wise: they patch only their own
+      // row and never mark other rows pending or start a mass run.
+      if (event.scope === "current") {
+        return event.status === "testing"
+          ? {}
+          : { profiles: patchProbeRow(state, event) };
+      }
       const ids = new Set(state.probeTestingIds);
       const resultIds = new Set(state.probeResultIds);
       if (event.status === "testing") {
@@ -111,24 +140,11 @@ export const useAppStore = create<AppStore>((set) => ({
       // This row settled in the current run: it no longer shows the pending
       // "not tested yet" placeholder, whatever its previous persisted result.
       resultIds.add(event.profileId);
-      // Patch the row from the terminal event itself. The database is written
-      // only after the whole cycle, so waiting for `profile_list` would leave
-      // the table stale for the rest of the run. Every enabled service must
-      // have a fresh result; missing results are not a pass.
-      const latencyMs = event.status === "done" ? event.latencyMs : null;
-      const enabledServiceIds = new Set(
-        state.serviceProfiles.filter((profile) => profile.isEnabled).map((profile) => profile.id),
-      );
-      const reportedIds = new Set(event.serviceResults.map((result) => result.serviceProfileId));
-      const allServicesReported = [...enabledServiceIds].every((id) => reportedIds.has(id));
-      const reachable =
-        event.status === "done" &&
-        allServicesReported &&
-        event.serviceResults.every((result) => result.reachable);
-      const profiles = state.profiles.map((profile) =>
-        profile.id === event.profileId ? { ...profile, latencyMs, reachable } : profile,
-      );
-      return { ...highlight, probeResultIds: [...resultIds], profiles };
+      return {
+        ...highlight,
+        probeResultIds: [...resultIds],
+        profiles: patchProbeRow(state, event),
+      };
     }),
   setProbeStarted: (ids) =>
     set({
