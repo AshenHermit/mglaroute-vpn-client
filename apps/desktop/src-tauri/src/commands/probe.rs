@@ -231,9 +231,7 @@ async fn probe_switch_plan(
     event: &ProbeServerEvent,
     failed_test: bool,
 ) -> Result<Option<ProbeSwitchPlan>, CommandError> {
-    if !settings.auto_reconnect_enabled
-        || (event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed)
-    {
+    if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
         return Ok(None);
     }
     let fresh_sample = event.latency_ms.unwrap_or(0) > 0;
@@ -326,6 +324,9 @@ async fn probe_switch_plan(
         }
     }
 
+    if !settings.auto_reconnect_enabled {
+        return Ok(None);
+    }
     let missing = {
         let conn = state.inner.conn.lock().await;
         !profile_repo::list_present_enabled(&conn)?
@@ -1373,6 +1374,83 @@ mod tests {
         assert_eq!(fast.sort_index, 20);
         assert_ne!(current.latency_ms, Some(99));
         assert_eq!(fast.latency_ms, Some(5));
+    }
+
+    #[tokio::test]
+    async fn failed_current_server_probe_switches_to_cached_passing_server_without_auto_reconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped.clone()).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.local_proxy_port = i64::from(port);
+            settings.system_proxy_enabled = true;
+            settings.auto_reconnect_enabled = false;
+            settings.reconnect_instant_on_failed_test = true;
+            settings.reconnect_cooldown_seconds = 3600;
+            settings.test_timeout_ms = 10;
+            settings.ping_url = "http://127.0.0.1:1/generate_204".to_string();
+            settings_repo::update(&conn, &settings).expect("update settings");
+            profile_repo::set_result(&conn, "current", Some(99), true, Utc::now())
+                .expect("seed current");
+            profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+                .expect("seed fast");
+        }
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = Some(Utc::now());
+        }
+        let _listener = listener;
+        let cancel = state.start_probe();
+        let settings = {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::get(&conn).expect("settings")
+        };
+        let outcome = run_current_impl(
+            &state,
+            "current",
+            true,
+            cancel,
+            &ReconnectProgress::new(state.clone(), settings),
+        )
+        .await
+        .expect("current server probe");
+        state.finish_probe();
+        assert_eq!(outcome.tested, 1, "outcome: {outcome:?}");
+
+        // The detached switch task races the probe teardown; poll the live
+        // runtime instead of sleeping a fixed duration.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let profile_id = state
+                .inner
+                .runtime
+                .lock()
+                .await
+                .connection
+                .profile_id
+                .clone();
+            if profile_id.as_deref() == Some("fast") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "current server stayed {profile_id:?} after failed probe; expected switch to fast"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     #[tokio::test]
