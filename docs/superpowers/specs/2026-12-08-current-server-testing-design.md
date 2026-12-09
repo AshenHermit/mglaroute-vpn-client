@@ -22,13 +22,15 @@ switching behaviour if the current server fails or disappears.
     the same settings (timeout, ping URL, active service profiles).
   - Persist latency + service results via `persist_probe_samples`; no global
     re-sort (single row).
-  - Reuse `ReconnectProgress` / `apply_reconnect` so a failing sample can switch
-    by existing rules (`reconnect_instant_on_failed_test`, `auto_reconnect_enabled`,
-    cooldown, vanished-server path). Never call `disconnect_impl`. A single
-    current-server cycle has no other fresh sample, so its failover uses the
-    cached passing results of the other servers as candidates. Both terminal
-    probe statuses (`Failed`, `Done` with failed checks) are eligible for the
-    instant-failover path.
+  - Reuse `ReconnectProgress` / `apply_reconnect`. Failed current-server failover
+    is gated by `reconnect_instant_on_failed_test` alone; it ignores cooldown
+    and uses cached passing results of other servers as candidates.
+    `auto_reconnect_enabled` remains the gate only for periodic best-server
+    switching and the vanished-server path. Never call `disconnect_impl`.
+    A single current-server cycle has no other fresh sample, so its failover
+    uses the cached passing results of the other servers as candidates. Both
+    terminal probe statuses (`Failed`, `Done` with failed checks) are eligible
+    for the instant-failover path.
   - UI: two new fields under Settings → connection/testing section, patchable
     through `settings_get` / `settings_update`.
 - Non-goals:
@@ -96,10 +98,11 @@ switching behaviour if the current server fails or disappears.
   to the mass loop (skip if busy), calls `start_probe()` to reset stale cancel,
   then `finish_probe()` in all paths. A stop from UI can cancel this run too;
   events remain the same.
-- `run_current_impl` keeps `apply_reconnect = true` so the existing
-  `ReconnectProgress` switches on a failed current sample and
-  `apply_reconnect` handles best-candidate switching after persistence, both
-  gated by their existing settings and cooldown. No direct disconnect.
+- `run_current_impl` keeps `apply_reconnect = true`. `ReconnectProgress`
+  switches on a failed current sample under
+  `reconnect_instant_on_failed_test`, ignoring cooldown; `apply_reconnect`
+  still handles periodic best-candidate switching after persistence under
+  `auto_reconnect_enabled` and cooldown. No direct disconnect.
 - `SettingsForm`: add switch + numeric field beside Auto test controls, patch
   keys `testCurrentServerEnabled` / `testCurrentServerIntervalSeconds`;
   interval hidden or disabled when flag off is a UI-only choice left to the
