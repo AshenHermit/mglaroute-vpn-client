@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConnectionStateSchema, type Profile } from "@mglaroute/contracts";
+import type { Profile } from "@mglaroute/contracts";
 import { CommandInvocationError } from "../lib/invoke";
 
 // Keep the real error-code mapping; only the IPC transport is faked.
@@ -178,8 +178,6 @@ describe("Servers probe controls", () => {
     expect(useAppStore.getState().selectedProfileId).toBe("p-2");
     expect(mockedInvoke).not.toHaveBeenCalledWith(
       "connection_connect",
-      expect.anything(),
-      expect.anything(),
     );
   });
 
@@ -203,7 +201,6 @@ describe("Servers probe controls", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_connect",
-        ConnectionStateSchema,
         { profileId: "p-2" },
       ),
     );

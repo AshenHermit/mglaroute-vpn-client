@@ -1,6 +1,4 @@
-import { PlatformInfoSchema, ProfileSchema, SubscriptionSchema } from "@mglaroute/contracts";
 import { useEffect, useState } from "react";
-import { z } from "zod";
 import { invoke } from "../lib/invoke";
 import { ConnectionPanel } from "../features/connection-panel/ConnectionPanel";
 import Servers from "../pages/Servers";
@@ -30,21 +28,21 @@ export function AppShell() {
 
   useEffect(() => {
     let active = true;
-    void invoke("platform_info", PlatformInfoSchema)
+    void invoke("platform_info")
       .then((info) => {
         if (active) setMobile(info.mobile);
       })
       .catch(() => {
         // Unknown command on older native builds: keep desktop surfaces.
       });
-    void invoke("subscription_list", SubscriptionSchema.array())
+    void invoke("subscription_list")
       .then((rows) => {
         if (active) setSubscriptions(rows);
       })
       .catch(() => {
         // Never surface native error text: it may echo subscription URLs.
       });
-    void invoke("profile_list", ProfileSchema.array())
+    void invoke("profile_list")
       .then((rows) => {
         if (active) setProfiles(rows);
       })
@@ -52,7 +50,7 @@ export function AppShell() {
         // Error text may carry link data; show only a fixed, safe message.
         if (active) setNotice("Could not load servers");
       });
-    void invoke("app_version", z.string())
+    void invoke("app_version")
       .then((version) => {
         if (active) setClientVersion(version);
       })

@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UpdateInfo } from "@mglaroute/contracts";
+import { UpdateInfoSchema, type UpdateInfo } from "@mglaroute/contracts";
+import { z } from "zod";
 import { invoke } from "../../lib/invoke";
 
 vi.mock("../../lib/invoke", () => ({ invoke: vi.fn() }));
@@ -71,10 +72,10 @@ describe("useUpdateCheck", () => {
     await startChecks();
 
     expect(mockedInvoke).toHaveBeenCalledTimes(1);
-    const [command, schema] = mockedInvoke.mock.calls[0]!;
+    const [command] = mockedInvoke.mock.calls[0]!;
     expect(command).toBe("update_check");
-    expect(schema.safeParse(info).success).toBe(true);
-    expect(schema.safeParse(null).success).toBe(true);
+    expect(UpdateInfoSchema.or(z.null()).safeParse(info).success).toBe(true);
+    expect(UpdateInfoSchema.or(z.null()).safeParse(null).success).toBe(true);
 
     await act(async () => {
       await Promise.resolve();

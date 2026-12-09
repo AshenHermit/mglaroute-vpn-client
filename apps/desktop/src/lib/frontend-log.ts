@@ -13,7 +13,8 @@ let installed = false;
 function sanitizeLine(line: string): string {
   return line
     .replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s)'"]+/g, "[url]")
-    .replace(/[?&][^\s#]+/g, "")
+    .replace(/[?][^\s#]+/g, "")
+    .replace(/&[^\s#=]+=[^\s#]+/g, "")
     .replace(
       /(?:token|authorization|api[_-]?key|password|secret)\s*[:=]\s*(?:Bearer\s+)?[^\s,;)"']+/gi,
       "[redacted]",

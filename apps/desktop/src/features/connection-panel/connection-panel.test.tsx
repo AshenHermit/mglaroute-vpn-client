@@ -75,7 +75,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
-        expect.anything(),
       ),
     );
 
@@ -83,7 +82,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_connect",
-        expect.anything(),
         { profileId: null },
       ),
     );
@@ -109,7 +107,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
-        expect.anything(),
       ),
     );
 
@@ -117,7 +114,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_connect",
-        expect.anything(),
         { profileId: "p-2" },
       ),
     );
@@ -128,7 +124,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
-        expect.anything(),
       ),
     );
 
@@ -151,7 +146,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
-        expect.anything(),
       ),
     );
 
@@ -185,7 +179,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_connect",
-        expect.anything(),
         { profileId: null },
       ),
     );
@@ -234,7 +227,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
-        expect.anything(),
       ),
     );
     const handler = mockedListen.mock.calls.find(
@@ -260,7 +252,6 @@ describe("ConnectionPanel", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "connection_status",
-        expect.anything(),
       ),
     );
     const handler = mockedListen.mock.calls.find(

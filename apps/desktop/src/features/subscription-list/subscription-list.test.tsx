@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SubscriptionSchema } from "@mglaroute/contracts";
+
 
 vi.mock("../../lib/invoke", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/invoke")>()),
@@ -71,7 +71,7 @@ describe("SubscriptionList", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Add subscription" }));
 
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("subscription_add", SubscriptionSchema, {
+      expect(mockedInvoke).toHaveBeenCalledWith("subscription_add", {
         url: "https://feed.example/sub",
         name: "Added feed",
       }),
@@ -79,7 +79,7 @@ describe("SubscriptionList", () => {
   });
 
   it("renders one card per subscription and opens edit prefilled", async () => {
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === "subscription_update") {
         const payload = args as Record<string, unknown>;
         return { ...errored, name: String(payload.name) } as never;
@@ -99,7 +99,7 @@ describe("SubscriptionList", () => {
     fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Renamed" } });
     fireEvent.click(dialog.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", SubscriptionSchema, {
+      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", {
         id: "sub-1",
         name: "Renamed",
         url: "https://secret.example/sub",
@@ -108,7 +108,7 @@ describe("SubscriptionList", () => {
   });
 
   it("keeps an emptied refetch interval empty and omits it on blur", async () => {
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === "subscription_update") {
         const payload = args as Record<string, unknown> | undefined;
         return {
@@ -135,13 +135,12 @@ describe("SubscriptionList", () => {
 
     expect(mockedInvoke).not.toHaveBeenCalledWith(
       "subscription_update",
-      SubscriptionSchema,
       expect.objectContaining({ autoRefetchMinutes: expect.anything() }),
     );
   });
 
   it("subscription_enable_and_interval_wired", async () => {
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === "subscription_update") {
         const payload = args as Record<string, unknown> | undefined;
         return {
@@ -164,7 +163,7 @@ describe("SubscriptionList", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", SubscriptionSchema, {
+      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", {
         id: "sub-1",
         enabled: false,
       }),
@@ -175,7 +174,7 @@ describe("SubscriptionList", () => {
     fireEvent.change(interval, { target: { value: "1" } });
     fireEvent.blur(interval);
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", SubscriptionSchema, {
+      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", {
         id: "sub-1",
         autoRefetchMinutes: 1,
       }),

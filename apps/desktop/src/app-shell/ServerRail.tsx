@@ -1,4 +1,3 @@
-import { AntiDpiStatusSchema } from "@mglaroute/contracts";
 import { Globe, Server, Settings, Signal, Star } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "../lib/invoke";
@@ -68,7 +67,7 @@ export function ServerRail({
       return;
     }
     let active = true;
-    void invoke("anti_dpi_status", AntiDpiStatusSchema)
+    void invoke("anti_dpi_status")
       .then((status) => {
         if (active) setAntiDpi(status.status);
       })

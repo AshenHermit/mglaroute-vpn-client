@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { FeedServiceListSchema, SubscriptionSchema, type Subscription } from "@mglaroute/contracts";
+import type { Subscription } from "@mglaroute/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/invoke", async (importOriginal) => ({
@@ -66,7 +66,7 @@ describe("SubscriptionDialog", () => {
     });
     fireEvent.click(dialog.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", SubscriptionSchema, {
+      expect(mockedInvoke).toHaveBeenCalledWith("subscription_update", {
         id: "sub-1",
         name: "Renamed",
         url: "https://new.example/sub",
@@ -74,20 +74,18 @@ describe("SubscriptionDialog", () => {
     );
     expect(mockedInvoke).not.toHaveBeenCalledWith(
       "subscription_refresh",
-      expect.anything(),
-      expect.anything(),
     );
   });
 
   it("prefills feed settings from a mglaroute URL and regenerates the link", async () => {
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === "feed_services") {
         return [
           { id: "svc-1", name: "YouTube" },
           { id: "svc-2", name: "Discord" },
         ] as never;
       }
-      if (command === "subscription_update") return { ...subscription, ...args } as never;
+      if (command === "subscription_update") return { ...subscription, ...(args as Record<string, unknown>) } as never;
       return [] as never;
     });
     const saved = vi.fn();
@@ -109,7 +107,7 @@ describe("SubscriptionDialog", () => {
     expect((dialog.getByLabelText("Sort") as HTMLSelectElement).value).toBe("latency_desc");
     expect((dialog.getByLabelText("Limit") as HTMLInputElement).value).toBe("50");
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("feed_services", FeedServiceListSchema),
+      expect(mockedInvoke).toHaveBeenCalledWith("feed_services",),
     );
     expect(
       dialog.getByRole("button", { name: "YouTube" }).getAttribute("data-state"),
@@ -124,9 +122,9 @@ describe("SubscriptionDialog", () => {
   });
 
   it("saves the edited feed form without requiring Generate link", async () => {
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === "feed_services") return [] as never;
-      if (command === "subscription_update") return { ...subscription, ...args } as never;
+      if (command === "subscription_update") return { ...subscription, ...(args as Record<string, unknown>) } as never;
       return [] as never;
     });
     const saved = vi.fn();
@@ -145,7 +143,6 @@ describe("SubscriptionDialog", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith(
         "subscription_update",
-        SubscriptionSchema,
         expect.objectContaining({
           url: "https://api.mglaroute.ashen-hermit.space/api/feed?format=subscription&search=beta&protocol=vless&reachable=true&anycast=false&services=svc-1%2Csvc-2&sort=latency_desc&limit=50",
         }),
@@ -158,9 +155,9 @@ describe("SubscriptionDialog", () => {
     const generated =
       "https://api.mglaroute.ashen-hermit.space/api/feed?format=subscription&sort=latency_asc&limit=200";
     const saved = vi.fn();
-    mockedInvoke.mockImplementation(async (command, _schema, args) => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
       if (command === "feed_services") throw { fetch: null };
-      if (command === "subscription_add") return { ...subscription, id: "sub-2", ...args } as never;
+      if (command === "subscription_add") return { ...subscription, id: "sub-2", ...(args as Record<string, unknown>) } as never;
       return [] as never;
     });
     render(
@@ -175,7 +172,7 @@ describe("SubscriptionDialog", () => {
     const dialog = within(screen.getByRole("dialog"));
     fireEvent.click(dialog.getByRole("tab", { name: "Mglaroute" }));
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("feed_services", FeedServiceListSchema),
+      expect(mockedInvoke).toHaveBeenCalledWith("feed_services",),
     );
     fireEvent.click(dialog.getByRole("button", { name: "Generate link" }));
     expect((dialog.getByLabelText("Generated feed URL") as HTMLInputElement).value).toBe(generated);
@@ -268,7 +265,7 @@ describe("SubscriptionDialog", () => {
     });
     fireEvent.click(dialog.getByRole("button", { name: "Add subscription" }));
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("subscription_add", SubscriptionSchema, {
+      expect(mockedInvoke).toHaveBeenCalledWith("subscription_add", {
         url: "https://feed.example/sub",
       }),
     );

@@ -171,9 +171,9 @@ describe("AppShell", () => {
     render(<AppShell />);
 
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("subscription_list", expect.anything()),
+      expect(mockedInvoke).toHaveBeenCalledWith("subscription_list"),
     );
-    expect(mockedInvoke).toHaveBeenCalledWith("profile_list", expect.anything());
+    expect(mockedInvoke).toHaveBeenCalledWith("profile_list");
     expect(
       mockedInvoke.mock.calls.filter(([command]) => command === "profile_list"),
     ).toHaveLength(1);
@@ -189,7 +189,7 @@ describe("AppShell", () => {
     render(<AppShell />);
 
     expect(await screen.findByText("v0.2.2")).toBeTruthy();
-    expect(mockedInvoke).toHaveBeenCalledWith("app_version", expect.anything());
+    expect(mockedInvoke).toHaveBeenCalledWith("app_version");
     const version = screen.getByTestId("client-version");
     expect(version.closest("h1")).toBeNull();
   });
@@ -209,7 +209,7 @@ describe("AppShell", () => {
     render(<AppShell />);
 
     await waitFor(() =>
-      expect(mockedInvoke).toHaveBeenCalledWith("app_version", expect.anything()),
+      expect(mockedInvoke).toHaveBeenCalledWith("app_version"),
     );
     expect(useAppStore.getState().notice).toBeNull();
     expect(screen.queryByText(/^v\d/)).toBeNull();
@@ -222,7 +222,7 @@ describe("AppShell", () => {
     await waitFor(() =>
       expect(screen.getByTestId("anti-dpi-status").textContent).toContain("unsupported"),
     );
-    expect(mockedInvoke).toHaveBeenCalledWith("anti_dpi_status", expect.anything());
+    expect(mockedInvoke).toHaveBeenCalledWith("anti_dpi_status");
     expect(
       mockedInvoke.mock.calls.filter(([command]) => command === "anti_dpi_status"),
     ).toHaveLength(1);
