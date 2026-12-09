@@ -1,7 +1,13 @@
 import { type Settings, type SettingsPatch } from "@mglaroute/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { invoke } from "../../lib/invoke";
@@ -38,6 +44,55 @@ const NUMBER_FIELDS: readonly NumberField[] = [
 
 type TextField = "pingUrl" | "proxyExclusions";
 
+function slug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
+
+function SettingGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Card>
+      <CardHeader className="mb-3">
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
+  );
+}
+
+function SettingRow({
+  title,
+  description,
+  children,
+  htmlFor,
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+  htmlFor?: string;
+}) {
+  return (
+    <div
+      data-slot="setting-row"
+      data-setting={htmlFor ?? slug(title)}
+      className="grid gap-3 border-b border-border py-3 first:pt-0 last:border-b-0 @lg:grid-cols-2 @lg:items-center"
+    >
+      <div className="min-w-0">
+        {htmlFor ? (
+          <label htmlFor={htmlFor} className="block text-sm font-semibold text-foreground">
+            {title}
+          </label>
+        ) : (
+          <p className="text-sm font-semibold text-foreground">{title}</p>
+        )}
+        <CardDescription className="mt-1">{description}</CardDescription>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function SettingSwitch({
   checked,
   label,
@@ -48,10 +103,11 @@ function SettingSwitch({
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm text-foreground">
-      <Switch checked={checked} aria-label={label} onCheckedChange={onCheckedChange} />
-      <span>{label}</span>
-    </label>
+    <Switch
+      checked={checked}
+      aria-label={label}
+      onCheckedChange={onCheckedChange}
+    />
   );
 }
 
@@ -168,117 +224,181 @@ export function SettingsForm() {
   return (
     <Card className="max-h-full grid grid-rows-[auto_1fr]">
       <CardHeader>
-        <CardTitle>Settings</CardTitle>
+        <div>
+          <CardTitle>Settings</CardTitle>
+          <CardDescription className="mt-1">
+            Configure fetching, testing and connection behaviour.
+          </CardDescription>
+        </div>
       </CardHeader>
       <CardContent className="overflow-y-auto max-h-full">
-        <div className="@container">
-          <div className="grid gap-4 @lg:grid-cols-2">
-          <SettingSwitch
-            checked={form.autoRefetchEnabled}
-            label="Auto refetch enabled"
-            onCheckedChange={toggle("autoRefetchEnabled")}
-          />
-          <SettingSwitch
-            checked={form.autoTestEnabled}
-            label="Auto test enabled"
-            onCheckedChange={toggle("autoTestEnabled")}
-          />
-          <SettingSwitch
-            checked={form.testCurrentServerEnabled}
-            label="Test current server"
-            onCheckedChange={toggle("testCurrentServerEnabled")}
-          />
-          <SettingSwitch
-            checked={form.autoReconnectEnabled}
-            label="Auto reconnect enabled"
-            onCheckedChange={toggle("autoReconnectEnabled")}
-          />
-          <SettingSwitch
-            checked={form.reconnectInstantOnFailedTest}
-            label="Reconnect instantly on failed test"
-            onCheckedChange={toggle("reconnectInstantOnFailedTest")}
-          />
-          <SettingSwitch
-            checked={form.systemProxyEnabled}
-            label="System proxy enabled"
-            onCheckedChange={toggle("systemProxyEnabled")}
-          />
+        <div className="@container flex flex-col gap-4">
+          <SettingGroup title="Subscriptions">
+            <SettingRow
+              title="Auto refetch enabled"
+              description="Fetch enabled subscriptions on their configured schedule."
+            >
+              <SettingSwitch
+                checked={form.autoRefetchEnabled}
+                label="Auto refetch enabled"
+                onCheckedChange={toggle("autoRefetchEnabled")}
+              />
+            </SettingRow>
+          </SettingGroup>
 
-          <NumberInput
-            label="Test interval (minutes)"
-            placeholder="e.g. 15 minutes"
-            value={numberValue("testIntervalMinutes")}
-            onChange={setNumber("testIntervalMinutes")}
-          />
-          <NumberInput
-            label="Current server probe interval (seconds)"
-            placeholder="e.g. 30 seconds"
-            value={numberValue("testCurrentServerIntervalSeconds")}
-            onChange={setNumber("testCurrentServerIntervalSeconds")}
-            min={1}
-            max={86400}
-            disabled={!form.testCurrentServerEnabled}
-          />
-          <NumberInput
-            label="Test timeout (ms)"
-            placeholder="e.g. 2000 ms"
-            value={numberValue("testTimeoutMs")}
-            onChange={setNumber("testTimeoutMs")}
-          />
-          <NumberInput
-            label="Service body bytes"
-            placeholder="32768"
-            hint="0 disables body read"
-            value={numberValue("serviceProbeBodyBytes")}
-            onChange={setNumber("serviceProbeBodyBytes")}
-            min={0}
-            max={1048576}
-          />
-          <NumberInput
-            label="Test concurrency"
-            placeholder="1-20"
-            value={numberValue("testConcurrency")}
-            onChange={setNumber("testConcurrency")}
-            min={1}
-            max={20}
-          />
-          <NumberInput
-            label="Reconnect cooldown (seconds)"
-            placeholder="e.g. 60 seconds"
-            value={numberValue("reconnectCooldownSeconds")}
-            onChange={setNumber("reconnectCooldownSeconds")}
-          />
-          <NumberInput
-            label="Local proxy port"
-            placeholder="e.g. 1080"
-            value={numberValue("localProxyPort")}
-            onChange={setNumber("localProxyPort")}
-          />
-          <div>
-            <label htmlFor="ping-url" className="mb-1 block text-xs text-muted-foreground">
-              Ping URL
-            </label>
-            <Input
-              id="ping-url"
-              className="min-w-0"
-              placeholder="https://www.google.com/generate_204"
-              value={form.pingUrl}
-              onChange={(event) => setText("pingUrl")(event.target.value)}
-            />
-          </div>
-          <div>
-            <label htmlFor="proxy-exclusions" className="mb-1 block text-xs text-muted-foreground">
-              Proxy exclusions
-            </label>
-            <Input
-              id="proxy-exclusions"
-              className="min-w-0"
-              value={form.proxyExclusions}
-              onChange={(event) => setText("proxyExclusions")(event.target.value)}
-              placeholder="localhost;127.0.0.1"
-            />
-          </div>
-          </div>
+          <SettingGroup title="Testing">
+            <SettingRow
+              title="Automatic testing"
+              description="Probe servers on a timer and sort by measured delay."
+            >
+              <SettingSwitch
+                checked={form.autoTestEnabled}
+                label="Auto test enabled"
+                onCheckedChange={toggle("autoTestEnabled")}
+              />
+              <NumberInput
+                label="Test interval (minutes)"
+                ariaLabel="Test interval (minutes)"
+                placeholder="e.g. 15 minutes"
+                value={numberValue("testIntervalMinutes")}
+                onChange={setNumber("testIntervalMinutes")}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Test current server"
+              description="Keep probing the active connection while it stays up."
+            >
+              <SettingSwitch
+                checked={form.testCurrentServerEnabled}
+                label="Test current server"
+                onCheckedChange={toggle("testCurrentServerEnabled")}
+              />
+              <NumberInput
+                label="Current server probe interval (seconds)"
+                ariaLabel="Current server probe interval (seconds)"
+                placeholder="e.g. 30 seconds"
+                value={numberValue("testCurrentServerIntervalSeconds")}
+                onChange={setNumber("testCurrentServerIntervalSeconds")}
+                min={1}
+                max={86400}
+                disabled={!form.testCurrentServerEnabled}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Test timeout (ms)"
+              description="Maximum time for each delay or service check."
+              htmlFor={slug("Test timeout (ms)")}
+            >
+              <NumberInput
+                label="Test timeout (ms)"
+                placeholder="e.g. 2000 ms"
+                value={numberValue("testTimeoutMs")}
+                onChange={setNumber("testTimeoutMs")}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Service body bytes"
+              description="Required response body bytes for a service check; 0 disables body read."
+              htmlFor={slug("Service body bytes")}
+            >
+              <NumberInput
+                label="Service body bytes"
+                placeholder="32768"
+                hint="0 disables body read"
+                value={numberValue("serviceProbeBodyBytes")}
+                onChange={setNumber("serviceProbeBodyBytes")}
+                min={0}
+                max={1048576}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Test concurrency"
+              description="Temporary probe cores to run in parallel, from 1 to 20."
+              htmlFor={slug("Test concurrency")}
+            >
+              <NumberInput
+                label="Test concurrency"
+                placeholder="1-20"
+                value={numberValue("testConcurrency")}
+                onChange={setNumber("testConcurrency")}
+                min={1}
+                max={20}
+              />
+            </SettingRow>
+          </SettingGroup>
+
+          <SettingGroup title="Connection">
+            <SettingRow
+              title="Automatic reconnect"
+              description="Switch to the best passing server after each test cycle."
+            >
+              <SettingSwitch
+                checked={form.autoReconnectEnabled}
+                label="Auto reconnect enabled"
+                onCheckedChange={toggle("autoReconnectEnabled")}
+              />
+              <NumberInput
+                label="Reconnect cooldown (seconds)"
+                ariaLabel="Reconnect cooldown (seconds)"
+                placeholder="e.g. 60 seconds"
+                value={numberValue("reconnectCooldownSeconds")}
+                onChange={setNumber("reconnectCooldownSeconds")}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Reconnect instantly on failed test"
+              description="Fail over immediately when the active server fails a probe."
+            >
+              <SettingSwitch
+                checked={form.reconnectInstantOnFailedTest}
+                label="Reconnect instantly on failed test"
+                onCheckedChange={toggle("reconnectInstantOnFailedTest")}
+              />
+            </SettingRow>
+            <SettingRow
+              title="System proxy"
+              description="Route applications through the local proxy when connected."
+            >
+              <SettingSwitch
+                checked={form.systemProxyEnabled}
+                label="System proxy enabled"
+                onCheckedChange={toggle("systemProxyEnabled")}
+              />
+              <NumberInput
+                label="Local proxy port"
+                ariaLabel="Local proxy port"
+                placeholder="e.g. 1080"
+                value={numberValue("localProxyPort")}
+                onChange={setNumber("localProxyPort")}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Ping URL"
+              description="Endpoint used to measure real delay through a proxy."
+              htmlFor="ping-url"
+            >
+              <Input
+                id="ping-url"
+                className="min-w-0"
+                placeholder="https://www.google.com/generate_204"
+                value={form.pingUrl}
+                onChange={(event) => setText("pingUrl")(event.target.value)}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Proxy exclusions"
+              description="Hosts and networks that bypass the system proxy."
+              htmlFor="proxy-exclusions"
+            >
+              <Input
+                id="proxy-exclusions"
+                className="min-w-0"
+                value={form.proxyExclusions}
+                onChange={(event) => setText("proxyExclusions")(event.target.value)}
+                placeholder="localhost;127.0.0.1"
+              />
+            </SettingRow>
+          </SettingGroup>
         </div>
         <Button className="mt-4 shrink-0" onClick={() => void saveAll()}>
           Save settings
@@ -297,6 +417,7 @@ function NumberInput({
   min = 0,
   max,
   disabled = false,
+  ariaLabel,
 }: {
   label: string;
   value: number | string;
@@ -306,16 +427,15 @@ function NumberInput({
   min?: number;
   max?: number;
   disabled?: boolean;
+  ariaLabel?: string;
 }) {
-  const id = label.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const id = slug(label);
   return (
-    <div>
-      <label htmlFor={id} className="mb-1 block text-xs text-muted-foreground">
-        {label}
-      </label>
+    <div className="flex min-w-0 flex-col">
       <Input
         id={id}
-        className="min-w-0"
+        className="w-36 min-w-0"
+        aria-label={ariaLabel}
         type="number"
         min={min}
         max={max}

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import defaults from "../../../apps/desktop/src-tauri/src/storage/defaults.json";
 import {
   AntiDpiStatusSchema,
   ConnectionStateSchema,
+  DEFAULT_SETTINGS,
   EVENTS,
   FeedServiceListSchema,
   FeedServiceSchema,
@@ -330,5 +332,17 @@ describe("contract schemas", () => {
       FeedServiceListSchema.parse([{ id: "svc-2", name: "Discord" }]),
     ).toEqual([{ id: "svc-2", name: "Discord" }]);
     expect(() => FeedServiceSchema.parse({ id: "svc-3" })).toThrow();
+  });
+
+  it("keeps DEFAULT_SETTINGS in lockstep with the embedded JSON defaults", () => {
+    expect(SettingsSchema.safeParse(DEFAULT_SETTINGS).success).toBe(true);
+
+    const toCamelCase = (key: string) => key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+    const source = defaults as Record<string, unknown>;
+    const derived: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(source)) derived[toCamelCase(key)] = value;
+
+    expect(Object.keys(DEFAULT_SETTINGS).sort()).toEqual(Object.keys(derived).sort());
+    expect(DEFAULT_SETTINGS).toEqual(derived);
   });
 });

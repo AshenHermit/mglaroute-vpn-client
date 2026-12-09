@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS profile_service_results (
     PRIMARY KEY (profile_id, service_profile_id)
 );
 
+-- defaults.json is the single source of truth for settings defaults.
+-- Column DEFAULTs below are frozen compatibility fallbacks for legacy databases;
+-- runtime rows get explicit values from Settings::default(). No drift test.
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     auto_refetch_enabled INTEGER NOT NULL DEFAULT 0,

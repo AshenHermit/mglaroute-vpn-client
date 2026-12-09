@@ -4,6 +4,9 @@ pub mod routing_repo;
 
 use rusqlite::{Connection, Result};
 
+// Historical migration defaults are intentionally frozen compatibility fallbacks:
+// changing them would alter behavior for existing databases. defaults.json is
+// authoritative; runtime rows get explicit values from Settings::default().
 pub fn migrate(conn: &Connection) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;

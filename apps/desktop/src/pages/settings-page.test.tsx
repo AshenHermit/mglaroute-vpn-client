@@ -29,6 +29,7 @@ vi.mock("../features/routing-editor/RoutingEditor", () => ({
 
 import { invoke } from "../lib/invoke";
 import { useAppStore } from "../stores/app.store";
+import { useUiStore } from "../stores/ui.store";
 import { AppShell } from "../app-shell/AppShell";
 
 const mockedInvoke = vi.mocked(invoke);
@@ -62,7 +63,9 @@ describe("Settings page navigation", () => {
     });
     act(() => {
       useAppStore.setState({ subscriptions: [], profiles: [] });
+      useUiStore.setState({ settingsTab: "subscriptions" });
     });
+    localStorage.removeItem("mglaroute-ui");
   });
 
   it("replaces the servers page with the settings page from the rail gear", () => {
@@ -83,6 +86,20 @@ describe("Settings page navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
 
     fireEvent.click(screen.getByRole("tab", { name: "Routing" }));
+    expect(screen.getByTestId("routing-marker")).toBeTruthy();
+  });
+
+  it("opens the remembered settings tab", async () => {
+    localStorage.setItem(
+      "mglaroute-ui",
+      JSON.stringify({ state: { settingsTab: "routing" }, version: 0 }),
+    );
+    await act(async () => {
+      await useUiStore.persist.rehydrate();
+    });
+
+    openSettings();
+
     expect(screen.getByTestId("routing-marker")).toBeTruthy();
   });
 
@@ -121,6 +138,30 @@ describe("Settings page navigation", () => {
     expect(
       mockedInvoke.mock.calls.filter(([command]) => command === "anti_dpi_status"),
     ).toHaveLength(1);
+  });
+
+  it("does not render blank Tabs when mobile rehydrates a stored Updates tab", async () => {
+    localStorage.setItem(
+      "mglaroute-ui",
+      JSON.stringify({ state: { settingsTab: "updates" } }),
+    );
+    await act(async () => {
+      await useUiStore.persist.rehydrate();
+    });
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "platform_info") return { mobile: true } as never;
+      if (command === "subscription_list") return [] as never;
+      if (command === "profile_list") return [] as never;
+      if (command === "anti_dpi_status") return { status: "unsupported" } as never;
+      return undefined as never;
+    });
+
+    openSettings();
+
+    expect(desktopTabsVisible()).toBe(true);
+    expect(useUiStore.getState().settingsTab).toBe("updates");
+    expect(screen.getByRole("tab", { name: "Subscriptions" })).toBeTruthy();
+    expect(screen.getByTestId("subscriptions-marker")).toBeTruthy();
   });
 
   it("hides the Updates tab and UpdatePanel on mobile", async () => {

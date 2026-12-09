@@ -1,4 +1,5 @@
 import { z } from "zod";
+import defaults from "../../../apps/desktop/src-tauri/src/storage/defaults.json";
 
 // Rust emits camelCase payload keys via #[serde(rename_all = "camelCase")].
 // Timestamps are ISO-8601 strings from chrono's serde implementation.
@@ -100,7 +101,7 @@ export const SettingsSchema = z.object({
   testTimeoutMs: z.number().int(),
   serviceProbeBodyBytes: z.number().int(),
   // Default keeps older callers valid; settings_get always returns the field.
-  testConcurrency: testConcurrency.default(10),
+  testConcurrency: testConcurrency.default(defaults.test_concurrency),
   autoReconnectEnabled: z.boolean(),
   reconnectCooldownSeconds: z.number().int(),
   reconnectInstantOnFailedTest: z.boolean(),
@@ -110,6 +111,30 @@ export const SettingsSchema = z.object({
   systemProxyEnabled: z.boolean(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
+
+/**
+ * App-wide settings defaults. Sourced from the same JSON file Rust embeds via
+ * include_str!, so editing one file changes defaults for both languages.
+ * Keys are converted from the JSON's snake_case to the camelCase contract shape.
+ */
+export const DEFAULT_SETTINGS: Settings = {
+  autoRefetchEnabled: defaults.auto_refetch_enabled,
+  refetchIntervalMinutes: defaults.refetch_interval_minutes,
+  autoTestEnabled: defaults.auto_test_enabled,
+  testIntervalMinutes: defaults.test_interval_minutes,
+  testCurrentServerEnabled: defaults.test_current_server_enabled,
+  testCurrentServerIntervalSeconds: defaults.test_current_server_interval_seconds,
+  testTimeoutMs: defaults.test_timeout_ms,
+  serviceProbeBodyBytes: defaults.service_probe_body_bytes,
+  testConcurrency: defaults.test_concurrency,
+  autoReconnectEnabled: defaults.auto_reconnect_enabled,
+  reconnectCooldownSeconds: defaults.reconnect_cooldown_seconds,
+  reconnectInstantOnFailedTest: defaults.reconnect_instant_on_failed_test,
+  pingUrl: defaults.ping_url,
+  localProxyPort: defaults.local_proxy_port,
+  proxyExclusions: defaults.proxy_exclusions,
+  systemProxyEnabled: defaults.system_proxy_enabled,
+};
 
 // Patch parsing must stay exact: no defaults added to untouched fields.
 export const SettingsPatchSchema = SettingsSchema.partial().extend({
