@@ -513,6 +513,10 @@ async fn disconnect_impl_android(
 pub(crate) async fn disconnect_impl(
     state: &AppState,
 ) -> Result<ConnectionStatePayload, CommandError> {
+    // A teardown invalidates the connected server. Stop any in-flight
+    // current-server probe through its own cancel watch; this never touches the
+    // mass cycle's cancel.
+    state.cancel_current_probe();
     if state.inner.android {
         return disconnect_impl_android(state).await;
     }

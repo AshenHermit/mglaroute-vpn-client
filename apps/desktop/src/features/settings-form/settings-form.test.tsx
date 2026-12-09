@@ -19,6 +19,7 @@ const settings = {
   testCurrentServerIntervalSeconds: 30,
   testTimeoutMs: 2000,
   serviceProbeBodyBytes: 32768,
+  serviceSuccessStatusCodes: "",
   testConcurrency: 10,
   autoReconnectEnabled: false,
   reconnectCooldownSeconds: 30,
@@ -224,6 +225,23 @@ describe("SettingsForm", () => {
       expect(mockedInvoke).toHaveBeenCalledWith(
         "settings_update",
         expect.objectContaining({ serviceProbeBodyBytes: 4096 }),
+      ),
+    );
+  });
+
+  it("edits and saves successful HTTP status codes through settings_update", async () => {
+    render(<SettingsForm />);
+
+    const input = await screen.findByRole("textbox", { name: /successful http status codes/i });
+    expect((input as HTMLInputElement).value).toBe("");
+
+    fireEvent.change(input, { target: { value: "200,204,301" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.objectContaining({ serviceSuccessStatusCodes: "200,204,301" }),
       ),
     );
   });

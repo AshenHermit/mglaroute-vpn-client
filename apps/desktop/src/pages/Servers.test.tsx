@@ -58,6 +58,7 @@ describe("Servers probe controls", () => {
       probeTotal: 0,
       probeTesting: false,
       probeTestingIds: [],
+      probeResultIds: [],
       probeCancelled: false,
       lastProbeFinishedAt: null,
       notice: null,

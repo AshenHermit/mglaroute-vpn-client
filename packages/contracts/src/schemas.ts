@@ -112,6 +112,7 @@ export const SettingsSchema = z.object({
   testCurrentServerIntervalSeconds: z.number().int(),
   testTimeoutMs: z.number().int(),
   serviceProbeBodyBytes: z.number().int(),
+  serviceSuccessStatusCodes: z.string(),
   // Default keeps older callers valid; settings_get always returns the field.
   testConcurrency: testConcurrency.default(defaults.test_concurrency),
   autoReconnectEnabled: z.boolean(),
@@ -138,6 +139,7 @@ export const DEFAULT_SETTINGS: Settings = {
   testCurrentServerIntervalSeconds: defaults.test_current_server_interval_seconds,
   testTimeoutMs: defaults.test_timeout_ms,
   serviceProbeBodyBytes: defaults.service_probe_body_bytes,
+  serviceSuccessStatusCodes: defaults.service_success_status_codes,
   testConcurrency: defaults.test_concurrency,
   autoReconnectEnabled: defaults.auto_reconnect_enabled,
   reconnectCooldownSeconds: defaults.reconnect_cooldown_seconds,

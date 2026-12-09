@@ -105,6 +105,7 @@ fn settings_from_row(row: &Row<'_>) -> Result<Settings> {
         service_probe_body_bytes: row
             .get::<_, i64>("service_probe_body_bytes")?
             .clamp(0, 1_048_576),
+        service_success_status_codes: row.get("service_success_status_codes")?,
         test_concurrency: row.get("test_concurrency")?,
         auto_reconnect_enabled: row.get("auto_reconnect_enabled")?,
         reconnect_cooldown_seconds: row.get("reconnect_cooldown_seconds")?,
@@ -440,11 +441,12 @@ pub mod settings_repo {
         conn.execute(
             "INSERT INTO settings (id, auto_refetch_enabled, refetch_interval_minutes, \
              auto_test_enabled, test_interval_minutes, test_current_server_enabled, \
-              test_current_server_interval_seconds, test_timeout_ms, service_probe_body_bytes, test_concurrency, \
+              test_current_server_interval_seconds, test_timeout_ms, service_probe_body_bytes, \
+             service_success_status_codes, test_concurrency, \
              auto_reconnect_enabled, reconnect_cooldown_seconds, \
              reconnect_instant_on_failed_test, ping_url, local_proxy_port, \
              proxy_exclusions, system_proxy_enabled) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 value.auto_refetch_enabled,
                 value.refetch_interval_minutes,
@@ -454,6 +456,7 @@ pub mod settings_repo {
                 value.test_current_server_interval_seconds,
                 value.test_timeout_ms,
                 value.service_probe_body_bytes,
+                value.service_success_status_codes,
                 value.test_concurrency,
                 value.auto_reconnect_enabled,
                 value.reconnect_cooldown_seconds,
@@ -488,10 +491,11 @@ pub mod settings_repo {
             "UPDATE settings SET auto_refetch_enabled = ?1, refetch_interval_minutes = ?2, \
              auto_test_enabled = ?3, test_interval_minutes = ?4, test_current_server_enabled = ?5, \
               test_current_server_interval_seconds = ?6, test_timeout_ms = ?7, \
-             service_probe_body_bytes = ?8, test_concurrency = ?9, auto_reconnect_enabled = ?10, \
-              reconnect_cooldown_seconds = ?11, \
-             reconnect_instant_on_failed_test = ?12, ping_url = ?13, local_proxy_port = ?14, \
-             proxy_exclusions = ?15, system_proxy_enabled = ?16 \
+             service_probe_body_bytes = ?8, service_success_status_codes = ?9, \
+             test_concurrency = ?10, auto_reconnect_enabled = ?11, \
+              reconnect_cooldown_seconds = ?12, \
+             reconnect_instant_on_failed_test = ?13, ping_url = ?14, local_proxy_port = ?15, \
+             proxy_exclusions = ?16, system_proxy_enabled = ?17 \
              WHERE id = 1",
             params![
                 value.auto_refetch_enabled,
@@ -502,6 +506,7 @@ pub mod settings_repo {
                 value.test_current_server_interval_seconds,
                 value.test_timeout_ms,
                 value.service_probe_body_bytes,
+                value.service_success_status_codes,
                 value.test_concurrency,
                 value.auto_reconnect_enabled,
                 value.reconnect_cooldown_seconds,

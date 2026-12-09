@@ -54,11 +54,14 @@ pub(crate) async fn update_install(
     // Hold a permit from each domain until process replacement. The shared
     // deadline caps the total wait; permits stay held through retry/reconnect.
     let deadline = Instant::now() + Duration::from_secs(2);
-    let (connection_guard, probe_guard, mutation_guard) = state.guards();
+    let (connection_guard, probe_guard, current_probe_guard, mutation_guard) = state.guards();
     let _connection = wait_for_permit(deadline, || connection_guard.try_acquire())
         .await
         .map_err(|_| CommandError::UpdateBusy)?;
     let _probe = wait_for_permit(deadline, || probe_guard.try_acquire())
+        .await
+        .map_err(|_| CommandError::UpdateBusy)?;
+    let _current_probe = wait_for_permit(deadline, || current_probe_guard.try_acquire())
         .await
         .map_err(|_| CommandError::UpdateBusy)?;
     let _mutation = wait_for_permit(deadline, || mutation_guard.try_acquire())

@@ -16,6 +16,13 @@ pub(crate) fn warn_code(operation: &str, code: &str) {
     log::warn!(target: "mglaroute", "op={operation} code={code} operation failed");
 }
 
+/// Debug with an operation label and a stable code, never an error message.
+/// Used for expected skips (for example a probe tick that collides with an
+/// in-flight run of the same domain) that must not surface at warn level.
+pub(crate) fn debug_code(operation: &str, code: &str) {
+    log::debug!(target: "mglaroute", "op={operation} code={code} skipped (debug)");
+}
+
 /// Debug-only raw error text. Callers MUST pass a secret-free typed error;
 /// reqwest and updater errors must be classified by code instead.
 pub(crate) fn debug_error(operation: &str, error: &impl std::fmt::Display) {

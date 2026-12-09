@@ -82,6 +82,7 @@ describe("app store backend events", () => {
       lastProbeFinishedAt: null,
       probeTesting: false,
       probeTestingIds: [],
+      probeResultIds: [],
       probeCancelled: false,
       notice: null,
       selectedProfileId: null,
@@ -221,16 +222,20 @@ describe("app store backend events", () => {
     expect(useAppStore.getState().profiles[0]?.reachable).toBe(false);
   });
     
-  it("shows not tested yet only on rows never probed while a test runs", async () => {
+  it("shows not tested yet on every row pending in the current run, even previously ok", async () => {
+    const okServer: Profile = {
+      ...server,
+      id: "p-ok",
+      serverId: "p-ok",
+      latencyMs: 20,
+      reachable: true,
+      checkedAt: "2026-12-08T00:00:00Z",
+    };
     act(() => {
       useAppStore.setState({
-        profiles: [
-          server,
-          importedServer,
-          { ...server, id: "p-checked", serverId: "p-checked", checkedAt: "2026-12-08T00:00:00Z" },
-        ],
+        profiles: [server, importedServer, okServer],
       });
-      useAppStore.getState().setProbeStarted(["p-1", "p-2", "p-checked"]);
+      useAppStore.getState().setProbeStarted(["p-1", "p-2", "p-ok"]);
       useAppStore.getState().setProbeServer({
         profileId: "p-1",
         status: "testing",
@@ -240,11 +245,55 @@ describe("app store backend events", () => {
     });
     render(<Servers />);
 
-    const rows = screen.getAllByTestId("server-row");
-    expect(rows[0]?.textContent).toContain("Testing...");
-    expect(rows[1]?.textContent).toContain("not tested yet");
-    expect(rows[2]?.textContent).toContain("failed");
-    expect(rows[2]?.textContent).not.toContain("not tested yet");
+    const row = (id: string) =>
+      screen
+        .getAllByTestId("server-row")
+        .find((element) => element.getAttribute("data-profile-id") === id);
+    expect(row("p-1")?.textContent).toContain("Testing...");
+    expect(row("p-1")?.textContent).not.toContain("not tested yet");
+    expect(row("p-2")?.textContent).toContain("not tested yet");
+    // Prior `ok` + `checkedAt` no longer keeps a stale label during the run.
+    expect(row("p-ok")?.textContent).toContain("not tested yet");
+    expect(row("p-ok")?.textContent).not.toContain("ok");
+    expect(useAppStore.getState().probeResultIds).toEqual([]);
+
+    act(() => {
+      useAppStore.getState().setProbeServer({
+        profileId: "p-ok",
+        status: "done",
+        latencyMs: 33,
+        serviceResults: [],
+      });
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual(["p-ok"]);
+    expect(row("p-ok")?.textContent).not.toContain("not tested yet");
+    expect(row("p-ok")?.textContent).toContain("ok");
+
+    act(() => {
+      useAppStore.getState().setProbeServer({
+        profileId: "p-2",
+        status: "failed",
+        latencyMs: null,
+        serviceResults: [],
+      });
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual(["p-ok", "p-2"]);
+    expect(row("p-2")?.textContent).not.toContain("not tested yet");
+    expect(row("p-2")?.textContent).toContain("failed");
+
+    act(() => {
+      useAppStore.getState().setProbeFinished({
+        tested: 3,
+        sorted: 0,
+        finishedAt: "2026-12-09T00:00:00Z",
+        cancelled: false,
+      });
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual([]);
+    for (const id of ["p-1", "p-2", "p-ok"]) {
+      expect(row(id)?.textContent).not.toContain("not tested yet");
+    }
+    expect(row("p-ok")?.textContent).toContain("ok");
   });
 
   it("shows per-server testing and disables Run test", async () => {
@@ -334,6 +383,91 @@ describe("app store backend events", () => {
     });
     expect(useAppStore.getState().probeTesting).toBe(true);
     expect(useAppStore.getState().probeTestingIds).toEqual([]);
+  });
+
+  it("tracks current-run result ids and clears them when the run restarts", () => {
+    render(<App />);
+
+    act(() => {
+      eventHandler("probe-server")?.({
+        payload: {
+          profileId: "p-1",
+          status: "testing",
+          latencyMs: null,
+          serviceResults: [],
+        },
+      } as never);
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual([]);
+
+    act(() => {
+      eventHandler("probe-server")?.({
+        payload: {
+          profileId: "p-1",
+          status: "done",
+          latencyMs: 12,
+          serviceResults: [],
+        },
+      } as never);
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual(["p-1"]);
+
+    // A cancelled stop carries no sample and must not mark the row settled.
+    act(() => {
+      eventHandler("probe-server")?.({
+        payload: {
+          profileId: "p-1",
+          status: "cancelled",
+          latencyMs: null,
+          serviceResults: [],
+        },
+      } as never);
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual(["p-1"]);
+
+    // `setProbeStarted` opens a new run: stale results are dropped.
+    act(() => {
+      useAppStore.getState().setProbeStarted(["p-1"]);
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual([]);
+
+    act(() => {
+      eventHandler("probe-server")?.({
+        payload: {
+          profileId: "p-1",
+          status: "done",
+          latencyMs: 12,
+          serviceResults: [],
+        },
+      } as never);
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual(["p-1"]);
+
+    act(() => {
+      useAppStore.getState().setProbeSettled();
+    });
+    expect(useAppStore.getState().probeResultIds).toEqual([]);
+  });
+
+  it("starts a fresh result set when a new cycle begins with no highlights left", () => {
+    render(<App />);
+
+    act(() => {
+      useAppStore.setState({ probeTesting: true, probeTestingIds: [], probeResultIds: ["p-1"] });
+    });
+    act(() => {
+      eventHandler("probe-server")?.({
+        payload: {
+          profileId: "p-2",
+          status: "testing",
+          latencyMs: null,
+          serviceResults: [],
+        },
+      } as never);
+    });
+
+    expect(useAppStore.getState().probeTestingIds).toEqual(["p-2"]);
+    expect(useAppStore.getState().probeResultIds).toEqual([]);
   });
 
   it("keeps the run active between servers when no row is highlighted", () => {
@@ -471,6 +605,7 @@ describe("app store backend events", () => {
     const state = useAppStore.getState();
     expect(state.probeTesting).toBe(false);
     expect(state.probeTestingIds).toEqual([]);
+    expect(state.probeResultIds).toEqual([]);
     expect(state.probeCancelled).toBe(true);
     await waitFor(() =>
       expect(screen.getByRole("region", { name: /Notifications/ }).textContent).toContain(

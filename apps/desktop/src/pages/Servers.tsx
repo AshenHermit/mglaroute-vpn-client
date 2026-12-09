@@ -25,6 +25,7 @@ export default function Servers() {
   const total = useAppStore((store) => store.probeTotal);
   const probeTesting = useAppStore((store) => store.probeTesting);
   const probeTestingIds = useAppStore((store) => store.probeTestingIds);
+  const probeResultIds = useAppStore((store) => store.probeResultIds);
   const probeStopping = useAppStore((store) => store.probeStopping);
   const lastProbeFinishedAt = useAppStore((store) => store.lastProbeFinishedAt);
   const selectedProfileId = useAppStore((store) => store.selectedProfileId);
@@ -173,6 +174,7 @@ export default function Servers() {
         <ServerTable
           profiles={visibleProfiles}
           testingIds={probeTestingIds}
+          resultIds={probeResultIds}
           probeRunning={probeTesting}
           selectedId={selectedProfileId}
           connectedId={connection.profileId}

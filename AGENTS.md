@@ -99,6 +99,17 @@ Design (status `accepted`):
 `docs/superpowers/specs/2026-12-09-server-probe-details-design.md`. Plan:
 `docs/superpowers/plans/2026-12-09-server-probe-details.md`.
 
+Configurable successful HTTP status codes pass implemented: global setting
+`serviceSuccessStatusCodes` (TS camelCase, Rust/SQLite
+`service_success_status_codes`) defaults to `""`; empty means any 2xx. Value is
+a comma-separated list of explicit codes (`100..=599`), e.g. `200,204,301,302`;
+invalid tokens, out-of-range values and duplicates are dropped by Rust
+`parse_status_codes`. Ranges such as `2xx` or `200-299` are invalid tokens.
+Service profile checks only: the real-delay `generate_204` probe is unaffected.
+Failure code stays `http_status` with fixed message `HTTP status not accepted`.
+Persists via `PRAGMA user_version = 7` (v6→v7 additive column). Task:
+`docs/backlog/2026-12-09-backlog-ready-specs.md` → Item 3.
+
 High-risk refactor pass implemented: `SAFE_CODES` centralized in
 `packages/contracts/src/errors.ts` with a TS/Rust drift test, WebView shell
 capability reduced to `core:event:default` + `updater:default` + `log:default`
@@ -242,8 +253,10 @@ docs/superpowers/specs/   design docs
   in this checkout — `binaries:verify` fails with `ENOENT ... xray.exe.sha256`;
   deferred to a real build machine with network access.
 - Both suites pass. Tests cover guard independence (`probe_busy` never blocks
-  `ConnectionGuard` and vice versa), concurrency cap, per-server event order,
-  cancellation, connect selection, Job Object assignment and startup reaping.
+  `ConnectionGuard` and vice versa; the mass and current probe permits are
+  independent and their cancel watches are isolated), concurrency cap, per-server
+  event order, cancellation, connect selection, Job Object assignment and startup
+  reaping.
   Manual smoke on a real binary (orphan check) is operator-only; see
   `docs/e2e-checklist.md`.
 - `pnpm installer:build` needs network + signing env
@@ -407,13 +420,17 @@ docs/superpowers/specs/   design docs
   its terminal event removes the highlight and immediately patches `latencyMs`
   and `reachable` in the table. `cancelled` removes the highlight but keeps the
   previous result. Payload shapes live in `packages/contracts/src/schemas.ts`.
-- During a probe run, rows without a positive `latencyMs`, without a prior
-  `checkedAt`, and outside `probeTestingIds` show a dimmed `not tested yet`
-  state in the State column; their Delay stays `—`. Rows with `Testing...`, an
-  existing result, or prior `checkedAt` (including a stored fail) keep their
-  own state. The label is session-only UI state driven by `probeTesting` and
-  the existing `checkedAt` field; no new contract field, no write to durable
-  profile data. It disappears when the run settles or is cancelled.
+- During a probe run, every row not yet settled in the current run (outside
+  `probeTestingIds` and outside `probeResultIds`) shows a dimmed `not tested yet`
+  state in the State column; its Delay stays `—`. This applies regardless of a
+  prior `ok` (positive `latencyMs` + `checkedAt`) or a stored fail. The row
+  currently probing shows `Testing...`. `probeResultIds` is session-only, filled
+  from each terminal `probe-server` event (`done`/`failed`; not `cancelled`) and
+  cleared by `setProbeStarted`, a fresh `testing` event with no highlight left,
+  `setProbeSettled` and `probe-finished`; `ServerTable` receives it as the
+  `resultIds` prop. `checkedAt` is no longer used for this placeholder (details
+  dialog only). No contract field, no durable write. The label disappears when
+  the run settles or is cancelled.
 - Manual Run test sets only optimistic `probeTesting` on click (spinner, Stop
   test) and clears it in `finally`; it starts with `probeTestingIds: []` and
   never reads `test_concurrency`. A fast `probe_busy` or cycle error emits no
@@ -425,8 +442,32 @@ docs/superpowers/specs/   design docs
   (connect/disconnect/apply_reconnect), `probe_busy` (probe_run/auto-test),
   `mutation_busy` (subscriptions/settings/refetch). `probe_busy` never blocks
   Connect. Stop test keeps partial samples but skips the global re-sort.
-- Auto-test loop ticks once a minute but starts a cycle only when `test_interval_minutes` elapsed since the last start (`should_auto_test`). A zero interval means every tick; the loop shares `probe_permit()` with manual Run test and resets the shared cancel flag through `start_probe()` so a stale stop cannot cancel the next run.
-- Periodic current-server testing: `test_current_server_enabled` (default `false`) and `test_current_server_interval_seconds` (default `30`, clamped `1..=86400` on read/write; stored `0` reads as `1`) are in `SettingsPayload`/`SettingsUpdatePatch` as camelCase `testCurrentServerEnabled` / `testCurrentServerIntervalSeconds`. A 1 s loop (`CURRENT_SERVER_TEST_TICK`) starts a one-profile probe only when enabled, `Connected`, `system_proxy_enabled`, a connected profile id exists, and `probe_permit()` is free. It uses `run_current_impl(..., sort: false)` and the shared cancel watch; absent/disabled current profile starts no core. False→true settings update bumps the schedule generation so a stale timestamp cannot delay the first run. No new SQLite table or persisted loop timestamp; no global re-sort for a single row.
+- Two independent probe domains share no permit or cancel watch:
+  - **mass** (`probe_guard` / `probe_running` / `probe_cancel_tx`, via
+    `probe_permit()` / `start_probe()` / `finish_probe()`): the auto-test cycle
+    and a manual `probe_run`. The UI Stop button (`probe_cancel`) cancels only
+    this domain.
+  - **current** (`current_probe_guard` / `current_probe_running` /
+    `current_probe_cancel_tx`, via `current_probe_permit()` /
+    `start_current_probe()` / `finish_current_probe()` / `cancel_current_probe()`):
+    the periodic single-server probe. It runs even while the mass cycle holds
+    `probe_permit()` (and vice versa), so the live server is probed without
+    waiting for a long mass cycle. A second current tick while one is already
+    running skips (no new core; `op=current_server_test code=current_probe_busy`
+    debug log) — no new public safe code. `cancel_current_probe()` flips the
+    current watch only, called from `disconnect_impl` and when
+    `settings_update` disables the feature; it never emits `probe-cancelled`
+    (the current probe is silent). Mass Stop never cancels the current probe and
+    a current Stop never cancels the mass cycle.
+  - Total concurrent temporary cores stay bounded: mass uses up to
+    `test_concurrency`, the current probe adds at most one, so `test_concurrency
+    + 1`. `test_concurrency` semantics are unchanged.
+  - `fresh_reconnect_candidates` belongs to the mass cycle only. The current
+    probe passes `ReconnectProgress::current(...)` (`record_fresh_candidates:
+    false`) so `probe_switch_plan` never appends to it; its instant failover
+    still reads the cached SQLite candidates.
+- Auto-test loop ticks once a minute but starts a cycle only when `test_interval_minutes` elapsed since the last start (`should_auto_test`). A zero interval means every tick; the loop takes the mass `probe_permit()` shared with manual Run test and resets the mass cancel flag through `start_probe()` so a stale stop cannot cancel the next run.
+- Periodic current-server testing: `test_current_server_enabled` (default `false`) and `test_current_server_interval_seconds` (default `30`, clamped `1..=86400` on read/write; stored `0` reads as `1`) are in `SettingsPayload`/`SettingsUpdatePatch` as camelCase `testCurrentServerEnabled` / `testCurrentServerIntervalSeconds`. A 1 s loop (`CURRENT_SERVER_TEST_TICK`) starts a one-profile probe only when enabled, `Connected`, `system_proxy_enabled`, a connected profile id exists, and the current-probe permit is free (independent of the mass permit). It uses `run_current_impl(..., sort: false)`, the current cancel watch and `ReconnectProgress::current(...)` (read-only against the mass candidate set); absent/disabled current profile starts no core. False→true settings update bumps the schedule generation so a stale timestamp cannot delay the first run. No new SQLite table or persisted loop timestamp; no global re-sort for a single row.
 - Stop test is immediate: `probe_cancel` sets the watch flag; the cycle drains without polling queued probes so no new temporary core is started after the click. Frontend sets `probeStopping` before `invoke`, locks the button and shows `Stopping…`; the backend `probe-finished` remains authoritative.
 - A temporary probe core that fails at the infrastructure boundary (spawn/config/port timeout) is retried up to `PROBE_CORE_RETRIES` times in `probe_with_retry` before a profile becomes `failed_sample`. Network-level results (delay/service checks) are never retried. Cancellation stops retry attempts and prevents further spawns. No live proxy/connection state is used for probe results.
 - Frontend row patching from `probe-server` requires a result for every enabled service profile; missing results no longer mark a server reachable.
@@ -464,6 +505,17 @@ docs/superpowers/specs/   design docs
   never `disconnect_impl`; no "Disconnect" state, no proxy restore, no
   `last_switch` write (post-cycle `apply_reconnect` still owns that). Busy
   permit, auto-reconnect off, present current or failing sample ⇒ no switch.
+- Absent-server recovery is ALSO driven by `reconnect_tick` (every 1 s,
+  independent of probe cycles): after the cycle-candidate gate misses, the tick
+  calls `probe::best_persisted_missing_target(&conn, current_id)` over persisted
+  `candidates()` when `Connected`. Target preference is passing-first (positive
+  latency + all enabled services) then any present+enabled profile with positive
+  latency; lowest latency wins, id breaks ties, current id excluded, `u64::MAX`
+  sentinels dropped. No candidate ⇒ connection stays up and the tick retries.
+  It takes `try_connection_permit` (busy ⇒ skip), re-reads the runtime connection
+  and re-validates the target via `list_present_enabled` before `connect_impl`.
+  Never `disconnect_impl`, no proxy restore, no `last_switch` write (the
+  `reconnect_target` cycle path keeps owning the cooldown write).
 - Absent connected server stays visible: when `connected` and the active id has
   no profile row, `ConnectionPanel` shows the fixed label
   `Connected server (not in list)` plus the backend `profileId`, never

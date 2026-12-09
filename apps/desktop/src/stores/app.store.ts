@@ -19,6 +19,11 @@ export type AppStore = {
   probeTotal: number;
   probeTesting: boolean;
   probeTestingIds: string[];
+  /**
+   * Ids that already delivered a terminal `probe-server` result in the
+   * current run. Session-only: cleared on start and on settle, never persisted.
+   */
+  probeResultIds: string[];
   probeCancelled: boolean;
   /** One click is enough: the stop request is sent and the button locks. */
   probeStopping: boolean;
@@ -59,6 +64,7 @@ export const useAppStore = create<AppStore>((set) => ({
   probeTotal: 0,
   probeTesting: false,
   probeTestingIds: [],
+  probeResultIds: [],
   probeCancelled: false,
   probeStopping: false,
   lastProbeFinishedAt: null,
@@ -79,6 +85,7 @@ export const useAppStore = create<AppStore>((set) => ({
   setProbeServer: (event) =>
     set((state) => {
       const ids = new Set(state.probeTestingIds);
+      const resultIds = new Set(state.probeResultIds);
       if (event.status === "testing") {
         // First `testing` row of a run starts it: clear a stale cancellation
         // left by a previous stopped cycle (also covers backend auto-test).
@@ -86,6 +93,9 @@ export const useAppStore = create<AppStore>((set) => ({
         ids.add(event.profileId);
         return {
           probeTestingIds: [...ids],
+          // A `testing` event for a run with no highlights left (auto-test or
+          // a second cycle) also starts a fresh result set.
+          ...(starting && resultIds.size > 0 ? { probeResultIds: [] } : {}),
           probeTesting: true,
           ...(starting && state.probeCancelled ? { probeCancelled: false } : {}),
         };
@@ -98,6 +108,9 @@ export const useAppStore = create<AppStore>((set) => ({
       const highlight = { probeTestingIds: [...ids] };
       // A stop has no sample: keep the row values from the last real result.
       if (event.status === "cancelled") return highlight;
+      // This row settled in the current run: it no longer shows the pending
+      // "not tested yet" placeholder, whatever its previous persisted result.
+      resultIds.add(event.profileId);
       // Patch the row from the terminal event itself. The database is written
       // only after the whole cycle, so waiting for `profile_list` would leave
       // the table stale for the rest of the run. Every enabled service must
@@ -115,7 +128,7 @@ export const useAppStore = create<AppStore>((set) => ({
       const profiles = state.profiles.map((profile) =>
         profile.id === event.profileId ? { ...profile, latencyMs, reachable } : profile,
       );
-      return { ...highlight, profiles };
+      return { ...highlight, probeResultIds: [...resultIds], profiles };
     }),
   setProbeStarted: (ids) =>
     set({
@@ -125,6 +138,7 @@ export const useAppStore = create<AppStore>((set) => ({
       // `runProbe` clears this state in `finally` on every exit path.
       probeTesting: true,
       probeTestingIds: [],
+      probeResultIds: [],
       probeCancelled: false,
       probeTested: 0,
       probeTotal: ids.length,
@@ -132,13 +146,15 @@ export const useAppStore = create<AppStore>((set) => ({
   // The invoke promise is the authoritative end of a manual run: a fast
   // failure may emit no terminal `probe-server` event at all. Keep backend
   // `probeFinished` responsible for `probeCancelled`/`lastProbeFinishedAt`.
-  setProbeSettled: () => set({ probeTesting: false, probeTestingIds: [], probeStopping: false }),
+  setProbeSettled: () =>
+    set({ probeTesting: false, probeTestingIds: [], probeResultIds: [], probeStopping: false }),
   setProbeCancelled: () => set({ probeCancelled: true }),
   setProbeStopping: (probeStopping) => set({ probeStopping }),
   setProbeFinished: (result) =>
     set({
       probeTesting: false,
       probeTestingIds: [],
+      probeResultIds: [],
       probeStopping: false,
       probeCancelled: result.cancelled,
       lastProbeFinishedAt: result.finishedAt,

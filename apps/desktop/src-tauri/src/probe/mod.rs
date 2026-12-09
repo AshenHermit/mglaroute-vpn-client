@@ -10,7 +10,7 @@ pub use cycle::{
 };
 pub use delay::measure_delay;
 pub use scheduler::should_refetch;
-pub use service_check::check_service_profile;
+pub use service_check::{check_service_profile, parse_status_codes};
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -53,6 +53,43 @@ pub(crate) mod test_support {
                             "204 No Content"
                         };
                         let response = format!("HTTP/1.1 {}\r\nContent-Length: 0\r\n\r\n", status);
+                        if let Err(error) = stream.write_all(response.as_bytes()) {
+                            crate::logging::warn_code(
+                                "probe_response_write",
+                                crate::logging::io_code(&error),
+                            );
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        format!("http://{}", addr)
+    }
+
+    /// Local mock proxy that always replies with the given status line. Used
+    /// to verify the accepted-status list without touching real network URLs.
+    pub(crate) fn spawn_status_proxy(status_line: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut request_line = String::new();
+                        if reader.read_line(&mut request_line).is_err() {
+                            continue;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                        let response = format!("HTTP/1.1 {}\r\nContent-Length: 0\r\n\r\n", status_line);
                         if let Err(error) = stream.write_all(response.as_bytes()) {
                             crate::logging::warn_code(
                                 "probe_response_write",

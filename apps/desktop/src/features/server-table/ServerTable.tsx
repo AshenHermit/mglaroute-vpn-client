@@ -14,7 +14,12 @@ type ServerTableProps = {
   profiles: Profile[];
   /** Ids currently being probed, supplied by the probe UI. */
   testingIds?: string[];
-  /** True while a probe cycle is active; untested rows get a placeholder. */
+  /**
+   * Ids that already settled in the current run (session-only, supplied by the
+   * probe UI). While a run is active, rows outside this set are pending.
+   */
+  resultIds?: string[];
+  /** True while a probe cycle is active; pending rows get a placeholder. */
   probeRunning?: boolean;
   /** Session-only active target; drives the next Connect while disconnected. */
   selectedId?: string | null;
@@ -34,10 +39,6 @@ function isFailed(profile: Profile): boolean {
   );
 }
 
-function hasResult(profile: Profile): boolean {
-  return profile.latencyMs !== null && profile.latencyMs > 0;
-}
-
 const iconButtonClass =
   "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
 
@@ -45,6 +46,7 @@ const iconButtonClass =
 export function ServerTable({
   profiles,
   testingIds,
+  resultIds,
   probeRunning = false,
   selectedId,
   connectedId,
@@ -53,6 +55,7 @@ export function ServerTable({
   onOpenDetails,
 }: ServerTableProps) {
   const testing = new Set(testingIds ?? []);
+  const settled = new Set(resultIds ?? []);
   const activeId = connectedId ?? selectedId;
   const favoriteIds = new Set(favorites);
   const sorted = [...profiles].sort((left, right) => {
@@ -109,8 +112,10 @@ export function ServerTable({
             sorted.map((profile) => {
               const failed = isFailed(profile);
               const isTesting = testing.has(profile.id);
+              // Pending in the current run: no terminal result yet, whatever
+              // the persisted result was before this run started.
               const notTestedYet =
-                probeRunning && !isTesting && !hasResult(profile) && !profile.checkedAt;
+                probeRunning && !isTesting && !settled.has(profile.id);
               const isConnected = connectedId === profile.id;
               const isActive = activeId === profile.id;
               const isFavorite = favoriteIds.has(profile.id);

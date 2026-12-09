@@ -42,7 +42,7 @@ const NUMBER_FIELDS: readonly NumberField[] = [
   "localProxyPort",
 ];
 
-type TextField = "pingUrl" | "proxyExclusions";
+type TextField = "pingUrl" | "proxyExclusions" | "serviceSuccessStatusCodes";
 
 function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -310,6 +310,24 @@ export function SettingsForm() {
                 min={0}
                 max={1048576}
               />
+            </SettingRow>
+            <SettingRow
+              title="Successful HTTP status codes"
+              description="Accepted status codes for service profile checks only."
+              htmlFor="service-success-status-codes"
+            >
+              <div className="flex min-w-0 flex-col">
+                <Input
+                  id="service-success-status-codes"
+                  className="min-w-0"
+                  value={form.serviceSuccessStatusCodes}
+                  onChange={(event) => setText("serviceSuccessStatusCodes")(event.target.value)}
+                  placeholder="200,204,301,302"
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Comma-separated, empty = any 2xx
+                </p>
+              </div>
             </SettingRow>
             <SettingRow
               title="Test concurrency"
