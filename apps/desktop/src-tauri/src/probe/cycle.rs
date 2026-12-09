@@ -1174,6 +1174,12 @@ mod tests {
         assert_eq!(outcome.sorted, 0);
         assert!(outcome.cancelled);
         assert_eq!(sort_indices(&conn), before, "sort must be skipped");
+        assert!(
+            profile_repo::list_service_results(&conn)
+                .expect("list service results")
+                .is_empty(),
+            "cancelled profiles must not gain new service details"
+        );
         assert_eq!(
             progress.progress.lock().expect("lock progress").as_slice(),
             &[(1, 3)],
@@ -1356,5 +1362,65 @@ mod tests {
         .expect("HTTP phase must observe cancellation promptly");
         assert!(result.is_none(), "cancelled HTTP phase yields no sample");
         stopper.await.expect("stopper task");
+    }
+
+    struct DetailTransport;
+
+    impl ProbeTransport for DetailTransport {
+        fn probe_profile<'a>(
+            &'a self,
+            profile: &'a Profile,
+            _services: &'a [ServiceProfile],
+            _settings: &'a Settings,
+            _ctx: ProbeContext<'a>,
+        ) -> ProbeFutureOne<'a> {
+            Box::pin(async move {
+                Ok(Some(ProbeSample {
+                    profile_id: profile.id.clone(),
+                    latency_ms: Some(321),
+                    service_results: vec![ProbeServiceResult {
+                        service_profile_id: "svc-1".to_string(),
+                        reachable: false,
+                        latency_ms: Some(123),
+                        failure_code: Some("body_too_short".to_string()),
+                        message: Some("Response body was too short".to_string()),
+                    }],
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_cycle_emits_and_persists_service_failure_details() {
+        let mut conn = seeded_conn();
+        let progress = RecordingProgress::new();
+        run_probe_cycle_with(
+            &mut conn,
+            &Settings::default(),
+            &DetailTransport,
+            &progress,
+        )
+        .await
+        .expect("probe cycle");
+
+        let events = progress.servers.lock().expect("lock events");
+        let done = events
+            .iter()
+            .find(|event| event.status == ProbeServerStatus::Done)
+            .expect("done event");
+        let detail = &done.service_results[0];
+        assert_eq!(detail.latency_ms, Some(123));
+        assert_eq!(detail.failure_code.as_deref(), Some("body_too_short"));
+        assert_eq!(detail.message.as_deref(), Some("Response body was too short"));
+        drop(events);
+
+        let results = profile_repo::list_service_results(&conn).expect("list service results");
+        let saved = results
+            .iter()
+            .find(|result| result.service_profile_id == "svc-1")
+            .expect("saved service result");
+        assert_eq!(saved.latency_ms, Some(123));
+        assert_eq!(saved.failure_code.as_deref(), Some("body_too_short"));
+        assert_eq!(saved.message.as_deref(), Some("Response body was too short"));
     }
 }
