@@ -143,6 +143,7 @@ describe("contract schemas", () => {
         testCurrentServerEnabled: false,
         testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
+        serviceProbeBodyBytes: 32768,
         autoReconnectEnabled: false,
         reconnectCooldownSeconds: 60,
         reconnectInstantOnFailedTest: false,
@@ -162,6 +163,7 @@ describe("contract schemas", () => {
         testCurrentServerEnabled: false,
         testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
+        serviceProbeBodyBytes: 32768,
         autoReconnectEnabled: true,
         reconnectCooldownSeconds: 60,
         reconnectInstantOnFailedTest: true,
@@ -177,6 +179,15 @@ describe("contract schemas", () => {
     expect(
       SettingsPatchSchema.parse({ testCurrentServerIntervalSeconds: 30 }),
     ).toEqual({ testCurrentServerIntervalSeconds: 30 });
+
+    expect(SettingsPatchSchema.parse({ serviceProbeBodyBytes: 0 })).toEqual({
+      serviceProbeBodyBytes: 0,
+    });
+    expect(SettingsPatchSchema.parse({ serviceProbeBodyBytes: 1048576 })).toEqual({
+      serviceProbeBodyBytes: 1048576,
+    });
+    expect(() => SettingsPatchSchema.parse({ serviceProbeBodyBytes: "32768" })).toThrow();
+    expect(() => SettingsPatchSchema.parse({ serviceProbeBodyBytes: 1.5 })).toThrow();
 
     for (const status of ["disconnected", "connecting", "connected", "faulted"] as const) {
       expect(

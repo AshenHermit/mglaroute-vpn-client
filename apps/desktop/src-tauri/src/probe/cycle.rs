@@ -489,6 +489,7 @@ async fn probe_http_phase(
         return None;
     }
     let timeout = Duration::from_millis(settings.test_timeout_ms.max(1) as u64);
+    let body_bytes = settings.service_probe_body_bytes.clamp(0, 1_048_576) as usize;
     let http = async {
         let latency_ms = measure_delay(proxy_url, &settings.ping_url, timeout).await;
         let mut service_results = Vec::with_capacity(services.len());
@@ -496,7 +497,7 @@ async fn probe_http_phase(
             // Malformed stored JSON yields no URLs; the check then fails the
             // service without exposing its contents.
             let urls = serde_json::from_str::<Vec<String>>(&service.test_urls).unwrap_or_default();
-            let reachable = check_service_profile(&urls, proxy_url, timeout).await;
+            let reachable = check_service_profile(&urls, proxy_url, timeout, body_bytes).await;
             service_results.push(ProbeServiceResult {
                 service_profile_id: service.id.clone(),
                 reachable,

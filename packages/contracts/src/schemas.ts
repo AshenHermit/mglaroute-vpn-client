@@ -98,6 +98,7 @@ export const SettingsSchema = z.object({
   testCurrentServerEnabled: z.boolean(),
   testCurrentServerIntervalSeconds: z.number().int(),
   testTimeoutMs: z.number().int(),
+  serviceProbeBodyBytes: z.number().int(),
   // Default keeps older callers valid; settings_get always returns the field.
   testConcurrency: testConcurrency.default(10),
   autoReconnectEnabled: z.boolean(),

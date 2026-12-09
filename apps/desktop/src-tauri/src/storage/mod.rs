@@ -63,6 +63,28 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     if version < 4 {
         tx.execute_batch("PRAGMA user_version = 4;")?;
     }
+    let has_service_body_bytes = if has_settings_table {
+        let mut stmt = tx.prepare("PRAGMA table_info(settings)")?;
+        let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in columns {
+            if name? == "service_probe_body_bytes" {
+                found = true;
+                break;
+            }
+        }
+        found
+    } else {
+        false
+    };
+    if has_settings_table && !has_service_body_bytes {
+        tx.execute_batch(
+            "ALTER TABLE settings ADD COLUMN service_probe_body_bytes INTEGER NOT NULL DEFAULT 32768;",
+        )?;
+    }
+    if version < 5 {
+        tx.execute_batch("PRAGMA user_version = 5;")?;
+    }
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.commit()
 }
@@ -96,7 +118,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let value: i64 = conn
             .query_row(
                 "SELECT test_concurrency FROM settings WHERE id = 1",
@@ -134,7 +156,15 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
+        let value: i64 = conn
+            .query_row(
+                "SELECT service_probe_body_bytes FROM settings WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, 32768);
     }
 
     #[test]
@@ -161,7 +191,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let value: i64 = conn
             .query_row(
                 "SELECT reconnect_instant_on_failed_test FROM settings WHERE id = 1",
@@ -199,7 +229,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let settings = super::repos::settings_repo::get(&conn).unwrap();
         assert!(!settings.test_current_server_enabled);
         assert_eq!(settings.test_current_server_interval_seconds, 30);

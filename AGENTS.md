@@ -79,6 +79,16 @@ table. Design (status `accepted`):
 `docs/superpowers/specs/2026-12-08-current-server-testing-design.md`. Plan:
 `docs/superpowers/plans/2026-12-08-current-server-testing.md`.
 
+Service body deep-probe pass implemented: service profiles pass only when each
+2xx response delivers at least `serviceProbeBodyBytes` body bytes within one
+`testTimeoutMs` budget; `0` keeps status-only checks. New setting
+`serviceProbeBodyBytes` (TS camelCase, Rust/SQLite `service_probe_body_bytes`)
+defaults to `32768`, clamps `0..=1048576`, persists via `PRAGMA user_version = 5`
+and a v4→v5 additive column migration. Explicit proxy only; short body, stalled
+stream or EOF before N fails the profile. No body or URL logging. Design
+(status `accepted`): `docs/superpowers/specs/2026-12-09-service-body-deep-probe-design.md`.
+Plan: `docs/superpowers/plans/2026-12-09-service-body-deep-probe.md`.
+
 High-risk refactor pass implemented: `SAFE_CODES` centralized in
 `packages/contracts/src/errors.ts` with a TS/Rust drift test, WebView shell
 capability reduced to `core:event:default` + `updater:default` + `log:default`

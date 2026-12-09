@@ -21,6 +21,7 @@ type NumberField =
   | "testIntervalMinutes"
   | "testCurrentServerIntervalSeconds"
   | "testTimeoutMs"
+  | "serviceProbeBodyBytes"
   | "testConcurrency"
   | "reconnectCooldownSeconds"
   | "localProxyPort";
@@ -29,6 +30,7 @@ const NUMBER_FIELDS: readonly NumberField[] = [
   "testIntervalMinutes",
   "testCurrentServerIntervalSeconds",
   "testTimeoutMs",
+  "serviceProbeBodyBytes",
   "testConcurrency",
   "reconnectCooldownSeconds",
   "localProxyPort",
@@ -224,6 +226,15 @@ export function SettingsForm() {
             onChange={setNumber("testTimeoutMs")}
           />
           <NumberInput
+            label="Service body bytes"
+            placeholder="32768"
+            hint="0 disables body read"
+            value={numberValue("serviceProbeBodyBytes")}
+            onChange={setNumber("serviceProbeBodyBytes")}
+            min={0}
+            max={1048576}
+          />
+          <NumberInput
             label="Test concurrency"
             placeholder="1-20"
             value={numberValue("testConcurrency")}
@@ -282,6 +293,7 @@ function NumberInput({
   value,
   onChange,
   placeholder,
+  hint,
   min = 0,
   max,
   disabled = false,
@@ -290,6 +302,7 @@ function NumberInput({
   value: number | string;
   onChange: (value: string) => void;
   placeholder?: string;
+  hint?: string;
   min?: number;
   max?: number;
   disabled?: boolean;
@@ -311,6 +324,7 @@ function NumberInput({
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
+      {hint ? <p className="mt-1 text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
