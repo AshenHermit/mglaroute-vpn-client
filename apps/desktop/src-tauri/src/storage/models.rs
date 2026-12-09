@@ -141,6 +141,9 @@ pub struct ProfileServiceResult {
     pub profile_id: String,
     pub service_profile_id: String,
     pub reachable: bool,
+    pub latency_ms: Option<i64>,
+    pub failure_code: Option<String>,
+    pub message: Option<String>,
     pub checked_at: DateTime<Utc>,
 }
 

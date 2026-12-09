@@ -84,6 +84,9 @@ fn service_result_from_row(row: &Row<'_>) -> Result<ProfileServiceResult> {
         profile_id: row.get("profile_id")?,
         service_profile_id: row.get("service_profile_id")?,
         reachable: row.get("reachable")?,
+        latency_ms: row.get("latency_ms")?,
+        failure_code: row.get("failure_code")?,
+        message: row.get("message")?,
         checked_at: read_ts(row, "checked_at")?,
     })
 }
@@ -320,14 +323,28 @@ pub mod profile_repo {
         profile_id: &str,
         service_profile_id: &str,
         reachable: bool,
+        latency_ms: Option<i64>,
+        failure_code: Option<&str>,
+        message: Option<&str>,
         checked_at: DateTime<Utc>,
     ) -> Result<()> {
         conn.execute(
-            "INSERT INTO profile_service_results (profile_id, service_profile_id, reachable, checked_at) \
-             VALUES (?1, ?2, ?3, ?4) \
+            "INSERT INTO profile_service_results \
+             (profile_id, service_profile_id, reachable, latency_ms, failure_code, message, checked_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
              ON CONFLICT(profile_id, service_profile_id) DO UPDATE SET \
-             reachable = excluded.reachable, checked_at = excluded.checked_at",
-            params![profile_id, service_profile_id, reachable, ts_string(&checked_at)],
+             reachable = excluded.reachable, latency_ms = excluded.latency_ms, \
+             failure_code = excluded.failure_code, message = excluded.message, \
+             checked_at = excluded.checked_at",
+            params![
+                profile_id,
+                service_profile_id,
+                reachable,
+                latency_ms,
+                failure_code,
+                message,
+                ts_string(&checked_at)
+            ],
         )?;
         Ok(())
     }

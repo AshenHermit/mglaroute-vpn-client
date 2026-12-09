@@ -314,6 +314,9 @@ pub fn persist_probe_samples(
                 &sample.profile_id,
                 &result.service_profile_id,
                 result.reachable,
+                None,
+                None,
+                None,
                 checked_at,
             )?;
         }
