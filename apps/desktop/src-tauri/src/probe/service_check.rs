@@ -1,27 +1,63 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use futures::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+/// Safe, display-ready result of one service profile check. No URL, body or
+/// native error text is ever carried in `message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceCheckOutcome {
+    pub reachable: bool,
+    pub latency_ms: Option<u64>,
+    pub failure_code: Option<&'static str>,
+    pub message: Option<&'static str>,
+}
+
+impl ServiceCheckOutcome {
+    fn failed(code: &'static str, message: &'static str, latency_ms: u64) -> Self {
+        Self {
+            reachable: false,
+            latency_ms: Some(latency_ms),
+            failure_code: Some(code),
+            message: Some(message),
+        }
+    }
+}
+
+enum UrlCheckFailure {
+    RequestFailed,
+    HttpStatus,
+    BodyTooShort,
+    Timeout,
+}
+
 /// Check every URL in a service profile through the same explicit proxy.
-/// `true` only when the list is non-empty and every URL returns 2xx and, when
-/// `body_bytes` is positive, delivers at least that many body bytes. Empty
-/// list, timeout, error, short body, or any non-2xx yields `false`. No URLs
-/// or body content are logged.
+/// `reachable` is true only when the list is non-empty and every URL returns
+/// 2xx and, when `body_bytes` is positive, delivers at least that many body
+/// bytes. Failures map to stable codes and fixed safe messages.
 pub async fn check_service_profile(
     urls: &[String],
     proxy_url: &str,
     timeout: Duration,
     body_bytes: usize,
-) -> bool {
+) -> ServiceCheckOutcome {
+    let started = Instant::now();
+    let latency = || started.elapsed().as_millis() as u64;
+
     if urls.is_empty() {
-        return false;
+        return ServiceCheckOutcome::failed("empty_urls", "No test URLs configured", latency());
     }
 
     // `.proxy()` disables reqwest's automatic environment/system proxy detection,
     // so every request goes only through the explicit proxy. No direct fallback.
     let proxy = match reqwest::Proxy::all(proxy_url) {
         Ok(proxy) => proxy.no_proxy(None),
-        Err(_) => return false,
+        Err(_) => {
+            return ServiceCheckOutcome::failed(
+                "proxy_config",
+                "Probe proxy configuration is invalid",
+                latency(),
+            )
+        }
     };
     let client = match reqwest::Client::builder()
         .no_proxy()
@@ -29,39 +65,72 @@ pub async fn check_service_profile(
         .build()
     {
         Ok(client) => client,
-        Err(_) => return false,
+        Err(_) => {
+            return ServiceCheckOutcome::failed(
+                "client_config",
+                "Probe HTTP client could not be built",
+                latency(),
+            )
+        }
     };
 
     let checks = urls.iter().map(|url| {
         let client = client.clone();
         async move {
             let check = async {
-                let response = client.get(url).send().await.ok()?;
+                let response = client
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|_| UrlCheckFailure::RequestFailed)?;
                 if !response.status().is_success() {
-                    return None;
+                    return Err(UrlCheckFailure::HttpStatus);
                 }
                 if body_bytes == 0 {
-                    return Some(());
+                    return Ok(());
                 }
                 let mut stream = response.bytes_stream();
                 let mut received = 0usize;
                 while received < body_bytes {
-                    let chunk = stream.next().await?;
-                    match chunk {
-                        Ok(chunk) => received += chunk.len(),
-                        Err(_) => return None,
-                    }
+                    let chunk = stream
+                        .next()
+                        .await
+                        .ok_or(UrlCheckFailure::BodyTooShort)?;
+                    let chunk = chunk.map_err(|_| UrlCheckFailure::RequestFailed)?;
+                    received += chunk.len();
                 }
-                Some(())
+                Ok(())
             };
-            tokio::time::timeout(timeout, check).await.ok().flatten().is_some()
+            match tokio::time::timeout(timeout, check).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(failure)) => Err(failure),
+                Err(_) => Err(UrlCheckFailure::Timeout),
+            }
         }
     });
 
-    futures::future::join_all(checks)
-        .await
-        .into_iter()
-        .all(|ok| ok)
+    let results = futures::future::join_all(checks).await;
+    let failure = results.into_iter().find_map(Result::err);
+    match failure {
+        Some(UrlCheckFailure::RequestFailed) => {
+            ServiceCheckOutcome::failed("request_failed", "Service request failed", latency())
+        }
+        Some(UrlCheckFailure::HttpStatus) => {
+            ServiceCheckOutcome::failed("http_status", "HTTP status was not 2xx", latency())
+        }
+        Some(UrlCheckFailure::BodyTooShort) => {
+            ServiceCheckOutcome::failed("body_too_short", "Response body was too short", latency())
+        }
+        Some(UrlCheckFailure::Timeout) => {
+            ServiceCheckOutcome::failed("timeout", "Service check timed out", latency())
+        }
+        None => ServiceCheckOutcome {
+            reachable: true,
+            latency_ms: Some(latency()),
+            failure_code: None,
+            message: None,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -89,9 +158,10 @@ mod tests {
                         return;
                     }
                     let mut socket = reader.into_inner();
+                    let declared_len = if stall { body.len() + 16 } else { body.len() };
                     let headers = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
+                        declared_len
                     );
                     if socket.write_all(headers.as_bytes()).await.is_err() {
                         return;
@@ -113,7 +183,9 @@ mod tests {
         let proxy = spawn_body_proxy("0123456789abcdef", false).await;
         let urls = urls(&["/ok"]);
         assert!(
-            check_service_profile(&urls, &proxy, Duration::from_millis(1000), 16).await
+            check_service_profile(&urls, &proxy, Duration::from_millis(1000), 16)
+                .await
+                .reachable
         );
     }
 
@@ -122,7 +194,9 @@ mod tests {
         let proxy = spawn_body_proxy("short", false).await;
         let urls = urls(&["/ok"]);
         assert!(
-            !check_service_profile(&urls, &proxy, Duration::from_millis(1000), 16).await
+            !check_service_profile(&urls, &proxy, Duration::from_millis(1000), 16)
+                .await
+                .reachable
         );
     }
 
@@ -131,7 +205,9 @@ mod tests {
         let proxy = spawn_body_proxy("short", true).await;
         let urls = urls(&["/ok"]);
         assert!(
-            !check_service_profile(&urls, &proxy, Duration::from_millis(100), 16).await
+            !check_service_profile(&urls, &proxy, Duration::from_millis(100), 16)
+                .await
+                .reachable
         );
     }
 
@@ -139,21 +215,21 @@ mod tests {
     async fn zero_body_bytes_keeps_status_only_check() {
         let proxy = spawn_body_proxy("short", false).await;
         let urls = urls(&["/ok"]);
-        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(1000), 0).await);
+        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(1000), 0).await.reachable);
     }
 
     #[tokio::test]
     async fn profile_fails_when_any_url_non_2xx() {
         let proxy = spawn_mock_proxy(&["/bad"], false);
         let urls = urls(&["/ok", "/bad"]);
-        assert!(!check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0).await);
+        assert!(!check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0).await.reachable);
     }
 
     #[tokio::test]
     async fn service_check_uses_explicit_proxy() {
         let proxy = spawn_mock_proxy(&[], false);
         let urls = urls(&["/ok"]);
-        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0).await);
+        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0).await.reachable);
     }
 
     #[tokio::test]
@@ -187,13 +263,63 @@ mod tests {
                 None => std::env::remove_var(key),
             }
         }
-        assert!(result, "environment proxy must not override explicit probe proxy");
+        assert!(result.reachable, "environment proxy must not override explicit probe proxy");
     }
 
     #[tokio::test]
     async fn empty_urls_never_pass() {
         let proxy = spawn_mock_proxy(&[], false);
         let urls: Vec<String> = Vec::new();
-        assert!(!check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0).await);
+        let outcome = check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0).await;
+        assert!(!outcome.reachable);
+        assert_eq!(outcome.failure_code, Some("empty_urls"));
+    }
+
+    #[tokio::test]
+    async fn failure_codes_are_safe_and_specific() {
+        let short_proxy = spawn_body_proxy("short", false).await;
+        let short = check_service_profile(
+            &urls(&["/ok"]),
+            &short_proxy,
+            Duration::from_millis(1000),
+            16,
+        )
+        .await;
+        assert_eq!(short.failure_code, Some("body_too_short"));
+        assert!(short.latency_ms.is_some());
+        assert!(!short.message.unwrap_or_default().contains("http://"));
+
+        let stalled_proxy = spawn_body_proxy("short", true).await;
+        let stalled = check_service_profile(
+            &urls(&["/ok"]),
+            &stalled_proxy,
+            Duration::from_millis(100),
+            16,
+        )
+        .await;
+        assert_eq!(stalled.failure_code, Some("timeout"));
+
+        let status_proxy = spawn_mock_proxy(&["/bad"], false);
+        let status = check_service_profile(
+            &urls(&["/bad"]),
+            &status_proxy,
+            Duration::from_millis(2000),
+            0,
+        )
+        .await;
+        assert_eq!(status.failure_code, Some("http_status"));
+
+        let ok_proxy = spawn_body_proxy("short", false).await;
+        let ok = check_service_profile(
+            &urls(&["/ok"]),
+            &ok_proxy,
+            Duration::from_millis(1000),
+            0,
+        )
+        .await;
+        assert!(ok.reachable);
+        assert_eq!(ok.failure_code, None);
+        assert_eq!(ok.message, None);
+        assert!(ok.latency_ms.is_some());
     }
 }

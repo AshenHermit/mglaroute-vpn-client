@@ -500,7 +500,9 @@ async fn probe_http_phase(
             // Malformed stored JSON yields no URLs; the check then fails the
             // service without exposing its contents.
             let urls = serde_json::from_str::<Vec<String>>(&service.test_urls).unwrap_or_default();
-            let reachable = check_service_profile(&urls, proxy_url, timeout, body_bytes).await;
+            let reachable = check_service_profile(&urls, proxy_url, timeout, body_bytes)
+                .await
+                .reachable;
             service_results.push(ProbeServiceResult {
                 service_profile_id: service.id.clone(),
                 reachable,
