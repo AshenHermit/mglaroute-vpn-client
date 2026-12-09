@@ -140,6 +140,30 @@ describe("Settings page navigation", () => {
     ).toHaveLength(1);
   });
 
+  it("does not render blank Tabs when mobile rehydrates a stored Updates tab", async () => {
+    localStorage.setItem(
+      "mglaroute-ui",
+      JSON.stringify({ state: { settingsTab: "updates" } }),
+    );
+    await act(async () => {
+      await useUiStore.persist.rehydrate();
+    });
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "platform_info") return { mobile: true } as never;
+      if (command === "subscription_list") return [] as never;
+      if (command === "profile_list") return [] as never;
+      if (command === "anti_dpi_status") return { status: "unsupported" } as never;
+      return undefined as never;
+    });
+
+    openSettings();
+
+    expect(desktopTabsVisible()).toBe(true);
+    expect(useUiStore.getState().settingsTab).toBe("updates");
+    expect(screen.getByRole("tab", { name: "Subscriptions" })).toBeTruthy();
+    expect(screen.getByTestId("subscriptions-marker")).toBeTruthy();
+  });
+
   it("hides the Updates tab and UpdatePanel on mobile", async () => {
     mockedInvoke.mockImplementation(async (command) => {
       if (command === "platform_info") return { mobile: true } as never;

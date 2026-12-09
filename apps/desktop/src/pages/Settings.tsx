@@ -19,13 +19,17 @@ export default function Settings({ mobile }: { mobile: boolean }) {
   const tab = useUiStore((state) => state.settingsTab);
   const setTab = useUiStore((state) => state.setSettingsTab);
   const visibleTabs = mobile ? tabs.filter(({ value }) => value !== "updates") : tabs;
+  const effectiveTab = visibleTabs.some(({ value }) => value === tab)
+    ? tab
+    : visibleTabs[0].value;
+  const showTab = (value: SettingsTab) => setTab(effectiveTab === value ? tab : value);
 
   return (
     <div className="@container flex h-full min-h-0 flex-col gap-3">
       <h2 className="text-lg font-semibold">Settings</h2>
       <Tabs
-        value={tab}
-        onValueChange={(value) => setTab(value as SettingsTab)}
+        value={effectiveTab}
+        onValueChange={(value) => showTab(value as SettingsTab)}
         className="flex min-h-0 flex-1 flex-col"
       >
         <TabsHighlight className="absolute inset-0 rounded-md bg-muted">

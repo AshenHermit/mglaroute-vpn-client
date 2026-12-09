@@ -17,6 +17,7 @@ describe("ui store", () => {
     const state = useUiStore.getState();
     expect(state.favorites).toEqual([]);
     expect(state.filter.kind).toBe("all");
+    expect(state.settingsTab).toBe("subscriptions");
   });
 
   it("toggleFavorite adds then removes an id", () => {
@@ -68,7 +69,7 @@ describe("ui store", () => {
     useUiStore.setState({ settingsTab: "routing" });
     localStorage.setItem(
       "mglaroute-ui",
-      JSON.stringify({ state: { settingsTab: "removed-tab" }, version: 0 }),
+      JSON.stringify({ state: { settingsTab: "removed-tab" } }),
     );
 
     await useUiStore.persist.rehydrate();
