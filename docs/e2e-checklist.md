@@ -139,10 +139,11 @@ Periodic current-server testing checks (Settings → **Test current server** and
    probe permit/cancel watch — no second temporary core starts after Stop,
    the full run owns the next cycle, and the connection/proxy stay up.
 3. Keep the flag on with the current server failing and another passing
-   server cached. Expected: with **Auto reconnect enabled** and
-   **Reconnect instantly on failed test** on, the app switches to the best
-   cached passing server without waiting for cooldown; with instant failover
-   off, the current connection stays up and normal cooldown rules apply.
+   server cached. Expected: with **Reconnect instantly on failed test** on,
+   the app switches to the best cached passing server without waiting for
+   cooldown, regardless of **Auto reconnect enabled**; with instant failover
+   off and auto reconnect off, the current connection stays up; with auto
+   reconnect on and instant failover off, normal cooldown rules apply.
 4. Switch the flag off or disconnect. Expected: no new current-server probe
    cores start; the loop resumes immediately with a fresh schedule if the flag
    is toggled back on while connected.

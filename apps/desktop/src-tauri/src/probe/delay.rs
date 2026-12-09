@@ -4,10 +4,16 @@ use std::time::{Duration, Instant};
 /// Returns the smallest positive elapsed millisecond count, or `None` if every
 /// attempt times out or errors. No URLs are logged.
 pub async fn measure_delay(proxy_url: &str, ping_url: &str, timeout: Duration) -> Option<u64> {
-    // `.proxy()` disables reqwest's automatic environment/system proxy detection,
-    // so every request below goes only through the explicit proxy.
+    // Ignore process environment proxy variables. `.no_proxy()` disables
+    // reqwest's automatic environment/system proxy detection; the only proxy
+    // allowed here is the one supplied by the active probe core.
+    let proxy = match reqwest::Proxy::all(proxy_url) {
+        Ok(proxy) => proxy.no_proxy(None),
+        Err(_) => return None,
+    };
     let client = reqwest::Client::builder()
-        .proxy(reqwest::Proxy::all(proxy_url).ok()?)
+        .no_proxy()
+        .proxy(proxy)
         .timeout(timeout)
         .build()
         .ok()?;
@@ -57,6 +63,39 @@ mod tests {
         .await;
         assert!(result.is_some(), "expected a positive delay sample");
         assert!(result.unwrap() > 0, "expected a positive delay sample");
+    }
+
+    #[tokio::test]
+    async fn delay_ignores_environment_proxy() {
+        let proxy = spawn_mock_proxy(&[], false);
+        let original = [
+            std::env::var_os("HTTP_PROXY"),
+            std::env::var_os("HTTPS_PROXY"),
+            std::env::var_os("ALL_PROXY"),
+            std::env::var_os("http_proxy"),
+            std::env::var_os("https_proxy"),
+            std::env::var_os("all_proxy"),
+        ];
+        let blocked = std::ffi::OsString::from("http://127.0.0.1:9");
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+            std::env::set_var(key, &blocked);
+        }
+        let result = measure_delay(
+            &proxy,
+            "http://probe.example/generate_204",
+            Duration::from_millis(2000),
+        )
+        .await;
+        for (key, value) in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+            .into_iter()
+            .zip(original)
+        {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        assert!(result.is_some(), "environment proxy must not override explicit probe proxy");
     }
 
     #[tokio::test]

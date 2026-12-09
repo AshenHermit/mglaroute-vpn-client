@@ -18,6 +18,7 @@ const settings = {
   testCurrentServerEnabled: false,
   testCurrentServerIntervalSeconds: 30,
   testTimeoutMs: 2000,
+  serviceProbeBodyBytes: 32768,
   testConcurrency: 10,
   autoReconnectEnabled: false,
   reconnectCooldownSeconds: 30,
@@ -206,6 +207,23 @@ describe("SettingsForm", () => {
           pingUrl: "https://ping.example/generate_204",
           proxyExclusions: "localhost,127.0.0.1",
         }),
+      ),
+    );
+  });
+
+  it("edits and saves service probe body bytes through settings_update", async () => {
+    render(<SettingsForm />);
+
+    const input = await screen.findByRole("spinbutton", { name: /service body bytes/i });
+    expect((input as HTMLInputElement).value).toBe("32768");
+
+    fireEvent.change(input, { target: { value: "4096" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "settings_update",
+        expect.objectContaining({ serviceProbeBodyBytes: 4096 }),
       ),
     );
   });
