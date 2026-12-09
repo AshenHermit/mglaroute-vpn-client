@@ -252,9 +252,35 @@ describe("SettingsForm", () => {
   it("uses container queries for the settings fields", async () => {
     render(<SettingsForm />);
     const toggle = await screen.findByRole("switch", { name: /auto refetch/i });
-    const grid = toggle.closest("label")?.parentElement;
-    expect(grid?.className).toContain("@lg:grid-cols-2");
-    expect(grid?.className).not.toContain("sm:grid-cols-2");
-    expect(grid?.parentElement?.className).toContain("@container");
+    const row = toggle.closest('[data-slot="setting-row"]');
+    expect(row?.className).toContain("@lg:grid-cols-2");
+    expect(row?.className).not.toContain("sm:grid-cols-2");
+    expect(row?.parentElement?.parentElement?.parentElement?.className).toContain(
+      "@container",
+    );
+  });
+
+  it("renders three setting groups with headings", async () => {
+    render(<SettingsForm />);
+    await screen.findByRole("switch", { name: /auto refetch/i });
+
+    expect(
+      screen.getByRole("heading", { name: "Subscriptions" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Testing" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Connection" })).toBeTruthy();
+    expect(screen.getAllByText(/auto refetch enabled/i).length).toBe(1);
+  });
+
+  it("pairs each flag with its numeric input in one row", async () => {
+    render(<SettingsForm />);
+    const toggle = await screen.findByRole("switch", { name: /test current server/i });
+    const input = screen.getByRole("spinbutton", {
+      name: /current server probe interval/i,
+    });
+
+    const row = toggle.closest('[data-slot="setting-row"]');
+    expect(row).toBeTruthy();
+    expect(row?.contains(input)).toBe(true);
   });
 });
