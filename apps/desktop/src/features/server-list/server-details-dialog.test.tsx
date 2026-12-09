@@ -148,6 +148,72 @@ describe("ServerDetailsDialog", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("shows per-service probe details with safe failure reasons", () => {
+    const detailed: Profile = {
+      ...profile,
+      reachable: false,
+      latencyMs: 88,
+      checkedAt: "2026-12-09T12:00:00Z",
+      serviceResults: [
+        {
+          serviceProfileId: "svc-ok",
+          name: "Passing service",
+          reachable: true,
+          latencyMs: 12,
+          failureCode: null,
+          message: null,
+          checkedAt: "2026-12-09T12:00:00Z",
+        },
+        {
+          serviceProfileId: "svc-failed",
+          name: "Failing service",
+          reachable: false,
+          latencyMs: 123,
+          failureCode: "body_too_short",
+          message: "Response body was too short",
+          checkedAt: "2026-12-09T12:00:00Z",
+        },
+      ],
+    };
+    render(
+      <ServerDetailsDialog
+        profile={detailed}
+        connected={false}
+        favorite={false}
+        onClose={vi.fn()}
+        onSetActive={vi.fn()}
+        onToggleFavorite={vi.fn()}
+      />,
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("Availability")).toBeTruthy();
+    expect(dialog.getByText("Passing service")).toBeTruthy();
+    expect(dialog.getByText("Failing service")).toBeTruthy();
+    expect(dialog.getByText("12 ms")).toBeTruthy();
+    expect(dialog.getByText("123 ms")).toBeTruthy();
+    expect(dialog.getByText("body_too_short")).toBeTruthy();
+    expect(dialog.getByText("Response body was too short")).toBeTruthy();
+    expect(dialog.getByText("Service results are from the last completed test")).toBeTruthy();
+  });
+
+  it("omits invented service details for legacy profiles", () => {
+    render(
+      <ServerDetailsDialog
+        profile={{ ...profile, serviceResults: [] }}
+        connected={false}
+        favorite={false}
+        onClose={vi.fn()}
+        onSetActive={vi.fn()}
+        onToggleFavorite={vi.fn()}
+      />,
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("Availability")).toBeTruthy();
+    expect(dialog.getByText("not tested yet")).toBeTruthy();
+    expect(dialog.queryByText("Passing service")).toBeNull();
+    expect(dialog.queryByText("body_too_short")).toBeNull();
+  });
 });
 
 
