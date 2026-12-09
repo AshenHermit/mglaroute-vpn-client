@@ -72,6 +72,9 @@ pub enum ProbeServerStatus {
 pub struct ProbeServiceResult {
     pub service_profile_id: String,
     pub reachable: bool,
+    pub latency_ms: Option<u64>,
+    pub failure_code: Option<String>,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -314,9 +317,9 @@ pub fn persist_probe_samples(
                 &sample.profile_id,
                 &result.service_profile_id,
                 result.reachable,
-                None,
-                None,
-                None,
+                result.latency_ms.map(|value| value as i64),
+                result.failure_code.as_deref(),
+                result.message.as_deref(),
                 checked_at,
             )?;
         }
@@ -457,6 +460,9 @@ fn failed_sample(profile: &Profile, services: &[ServiceProfile]) -> ProbeSample 
             .map(|service| ProbeServiceResult {
                 service_profile_id: service.id.clone(),
                 reachable: false,
+                latency_ms: None,
+                failure_code: Some("core_error".to_string()),
+                message: Some("Probe core failed".to_string()),
             })
             .collect(),
     }
@@ -500,12 +506,13 @@ async fn probe_http_phase(
             // Malformed stored JSON yields no URLs; the check then fails the
             // service without exposing its contents.
             let urls = serde_json::from_str::<Vec<String>>(&service.test_urls).unwrap_or_default();
-            let reachable = check_service_profile(&urls, proxy_url, timeout, body_bytes)
-                .await
-                .reachable;
+            let outcome = check_service_profile(&urls, proxy_url, timeout, body_bytes).await;
             service_results.push(ProbeServiceResult {
                 service_profile_id: service.id.clone(),
-                reachable,
+                reachable: outcome.reachable,
+                latency_ms: outcome.latency_ms,
+                failure_code: outcome.failure_code.map(str::to_string),
+                message: outcome.message.map(str::to_string),
             });
         }
         ProbeSample {
@@ -640,6 +647,9 @@ mod tests {
                         .map(|service| ProbeServiceResult {
                             service_profile_id: service.id.clone(),
                             reachable: true,
+                            latency_ms: Some(10),
+                            failure_code: None,
+                            message: None,
                         })
                         .collect(),
                 }))

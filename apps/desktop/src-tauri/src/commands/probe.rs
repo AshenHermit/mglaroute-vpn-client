@@ -21,6 +21,19 @@ use crate::reconnect::{
 use crate::storage::models::{Profile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo, settings_repo};
 
+/// Last saved check of one enabled service for a server.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileServiceResultPayload {
+    pub service_profile_id: String,
+    pub name: String,
+    pub reachable: bool,
+    pub latency_ms: Option<i64>,
+    pub failure_code: Option<String>,
+    pub message: Option<String>,
+    pub checked_at: Option<DateTime<Utc>>,
+}
+
 /// CamelCase mirror of the TS `Profile` contract.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +51,7 @@ pub struct ProfilePayload {
     pub latency_ms: Option<i64>,
     pub reachable: bool,
     pub checked_at: Option<DateTime<Utc>>,
+    pub service_results: Vec<ProfileServiceResultPayload>,
     pub sort_index: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -59,11 +73,65 @@ impl From<Profile> for ProfilePayload {
             latency_ms: value.latency_ms,
             reachable: value.reachable,
             checked_at: value.checked_at,
+            service_results: Vec::new(),
             sort_index: value.sort_index,
             created_at: value.created_at,
             updated_at: value.updated_at,
         }
     }
+}
+
+/// Profile payloads enriched with last saved results for enabled services.
+fn build_profile_payloads(conn: &Connection) -> rusqlite::Result<Vec<ProfilePayload>> {
+    let services = service_profile_repo::list_enabled(conn)?;
+    let results = profile_repo::list_service_results(conn)?;
+    Ok(profile_repo::list_present(conn)?
+        .into_iter()
+        .map(|profile| {
+            let mut payload = ProfilePayload::from(profile.clone());
+            payload.service_results = services
+                .iter()
+                .map(|service| {
+                    let saved = results.iter().find(|result| {
+                        result.profile_id == profile.id && result.service_profile_id == service.id
+                    });
+                    let (failure_code, message) = match saved {
+                        None => (
+                            Some("not_tested".to_string()),
+                            Some("No saved result for this service".to_string()),
+                        ),
+                        Some(result) if result.reachable => (None, None),
+                        Some(result) => (
+                            Some(
+                                result
+                                    .failure_code
+                                    .as_deref()
+                                    .unwrap_or("request_failed")
+                                    .to_string(),
+                            ),
+                            Some(
+                                result
+                                    .message
+                                    .as_deref()
+                                    .unwrap_or("Service request failed")
+                                    .to_string(),
+                            ),
+                        ),
+                    };
+                    ProfileServiceResultPayload {
+                        service_profile_id: service.id.clone(),
+                        name: service.name.clone(),
+                        reachable: saved.map(|result| result.reachable).unwrap_or(false),
+                        latency_ms: saved.and_then(|result| result.latency_ms),
+                        failure_code,
+                        message,
+                        checked_at: saved.map(|result| result.checked_at),
+                    }
+                })
+                .collect();
+            payload
+        })
+        .collect())
 }
 
 /// Reconnect candidates from persisted probe results: `(id, delay, passes_all)`.
@@ -726,8 +794,7 @@ pub async fn profile_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProfilePayload>, CommandError> {
     let conn = state.inner.conn.lock().await;
-    let rows = profile_repo::list_present(&conn)?;
-    Ok(rows.into_iter().map(ProfilePayload::from).collect())
+    Ok(build_profile_payloads(&conn)?)
 }
 
 #[cfg(test)]
@@ -793,6 +860,62 @@ mod tests {
             .expect("insert profile");
         }
         conn
+    }
+
+    #[test]
+    fn profile_payload_includes_enabled_service_results() {
+        let conn = conn_with_profiles();
+        conn.execute(
+            r#"INSERT INTO service_profiles
+             (id, name, test_urls, is_enabled, is_default, created_at, updated_at)
+             VALUES ('svc-active', 'Active service', '["https://service.test"]', 1, 0, '2026-12-09T00:00:00Z', '2026-12-09T00:00:00Z'),
+                    ('svc-off', 'Disabled service', '["https://off.test"]', 0, 0, '2026-12-09T00:00:00Z', '2026-12-09T00:00:00Z')"#,
+            [],
+        )
+        .expect("insert services");
+        profile_repo::upsert_service_result(
+            &conn,
+            "current",
+            "svc-active",
+            false,
+            Some(123),
+            Some("body_too_short"),
+            Some("Response body was too short"),
+            Utc::now(),
+        )
+        .expect("insert service result");
+
+        let payloads = build_profile_payloads(&conn).expect("build payloads");
+        let current = payloads
+            .iter()
+            .find(|profile| profile.id == "current")
+            .expect("current profile");
+        assert_eq!(current.service_results.len(), 1);
+        let result = &current.service_results[0];
+        assert_eq!(result.name, "Active service");
+        assert_eq!(result.latency_ms, Some(123));
+        assert_eq!(result.failure_code.as_deref(), Some("body_too_short"));
+        assert_eq!(result.message.as_deref(), Some("Response body was too short"));
+        assert!(result.checked_at.is_some());
+    }
+
+    #[test]
+    fn profile_payload_marks_missing_enabled_result_not_tested() {
+        let conn = conn_with_profiles();
+        conn.execute(
+            r#"INSERT INTO service_profiles
+             (id, name, test_urls, is_enabled, is_default, created_at, updated_at)
+             VALUES ('svc-active', 'Active service', '["https://service.test"]', 1, 0, '2026-12-09T00:00:00Z', '2026-12-09T00:00:00Z')"#,
+            [],
+        )
+        .expect("insert service");
+        let payloads = build_profile_payloads(&conn).expect("build payloads");
+        let result = &payloads[0].service_results[0];
+        assert!(!result.reachable);
+        assert_eq!(result.failure_code.as_deref(), Some("not_tested"));
+        assert_eq!(result.message.as_deref(), Some("No saved result for this service"));
+        assert_eq!(result.latency_ms, None);
+        assert_eq!(result.checked_at, None);
     }
 
     fn done_event(id: &str, latency: Option<u64>) -> ProbeServerEvent {
