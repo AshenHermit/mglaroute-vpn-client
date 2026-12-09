@@ -7,7 +7,8 @@ Cross-platform VPN client for the mglaroute ecosystem. Companion to `../mglarout
 Windows desktop MVP implemented. Subscription import by URL, service profiles,
 real delay + service probing, auto-sort, auto-reconnect with cooldown, system
 proxy connect/disconnect with crash + startup restore. Linux x86_64 desktop
-(AppImage) is supported too; Android and iOS deferred. Design:
+(AppImage) is supported too; Android pass implemented but not accepted; iOS
+deferred. Design:
 `docs/superpowers/specs/2026-11-24-mglaroute-vpn-client-design.md`.
 Plan: `docs/superpowers/plans/2026-11-24-mglaroute-vpn-client-mvp.md`.
 Manual pass: `docs/e2e-checklist.md`.
@@ -51,7 +52,7 @@ render as separate cards. URL edits do not auto-refetch. Design (status
 `accepted`): `docs/superpowers/specs/2026-11-28-subscription-manager-feed-design.md`.
 Plan: `docs/superpowers/plans/2026-11-28-subscription-manager-feed.md`.
 
-Responsive layout pass implemented on `refactor/fix-ui`: center-panel
+Responsive layout pass implemented: center-panel
 breakpoints are container queries on the `@container` center zone — server rows
 show Protocol/Address/State only at `@min-[560px]`, the Servers toolbar wraps
 below `@min-[640px]`, the Settings tab list is a vertical list below
@@ -70,6 +71,23 @@ Design (status `accepted`):
 `docs/superpowers/specs/2026-12-07-responsive-ui-fixes-design.md`. Plan:
 `docs/superpowers/plans/2026-12-07-responsive-ui-fixes.md`.
 
+Current-server testing pass implemented: manual test controls include a
+`Test current server` toggle with configurable seconds; a 1 s backend loop runs
+a one-profile probe only while enabled, connected, proxy-up and permit-free.
+Single-row cycle uses `sort: false`; no persisted loop timestamp or extra SQLite
+table. Design (status `accepted`):
+`docs/superpowers/specs/2026-12-08-current-server-testing-design.md`. Plan:
+`docs/superpowers/plans/2026-12-08-current-server-testing.md`.
+
+High-risk refactor pass implemented: `SAFE_CODES` centralized in
+`packages/contracts/src/errors.ts` with a TS/Rust drift test, WebView shell
+capability reduced to `core:event:default` + `updater:default` + `log:default`
+(no `shell:allow-open`; release page still opens through validated Rust),
+`SettingsForm` uses functional `setForm` updates and rolls back failed toggles,
+and `apps/desktop/src-tauri/src/commands/mod.rs` is a facade over domain modules.
+Design: `docs/superpowers/specs/2026-12-08-high-risk-refactors-design.md`. Plan:
+`docs/superpowers/plans/2026-12-09-high-risk-refactors.md`.
+
 Android VpnService TUN pass implemented but **not accepted**: real system VPN
 via Android `VpnService` + Xray native `tun` inbound, Kotlin/Rust VPN plugin,
 Android xray sidecars, gated desktop-only UI. CI compile gate `check-android`
@@ -81,8 +99,8 @@ Manual device pass: `docs/e2e-checklist.md` → "Android (manual, real device)".
 ## Stack (fixed by operator)
 
 - pnpm workspace + Nx. Node 22+.
-- Desktop: Tauri v2 (Rust), Vite, React 18, TypeScript strict.
-- UI: shadcn-style local Radix wrappers + Tailwind 3.
+- Desktop: Tauri v2 (Rust), Vite, React 19, TypeScript strict.
+- UI: shadcn-style local Radix wrappers + Tailwind 4.
 - State: Zustand 5 with `persist` only for non-secret UI preferences; durable data lives in SQLite.
 - Rust side: `tauri` commands, `rusqlite` (SQLite), `reqwest`, `serde`, `tokio`. No extra web framework.
 - Target: desktop Windows and Linux (x86_64) now. Android later; iOS after Android.
@@ -99,9 +117,9 @@ apps/desktop/
     src/subscription/     fetch + decode + upsert
     src/probe/            real delay + service checks
     src/storage/          SQLite schema + repositories
-    src/platform/         PlatformProxy trait, Windows impl
+    src/platform/         PlatformProxy trait, Windows/Linux impls
     binaries/             bundled xray + anti-DPI engine assets (gitignored)
-packages/contracts/       shared TS types/Zod schemas for Tauri payloads
+packages/contracts/       shared TS types/Zod schemas/safe error codes for Tauri payloads
 packages/ui/              shared shadcn primitives
 scripts/                  build-time binary fetch + license staging
 docs/superpowers/specs/   design docs
@@ -136,9 +154,10 @@ docs/superpowers/specs/   design docs
 
 ## Not in MVP (current limitations)
 
-- No TUN mode — Windows: per-user WinInet registry proxy only, no admin or
-  driver. Linux: `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` env vars plus
-  `gsettings`, no admin or driver.
+- No desktop TUN mode — Windows: per-user WinInet registry proxy only, no admin
+  or driver. Linux: `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` env vars
+  plus `gsettings`, no admin or driver. Android TUN pass implemented but not
+  accepted (see Status).
 - No functional anti-DPI. Engine binaries, licence notices and disabled stubs
   ship in builds; every `anti_dpi_*` command reports `unsupported`. Windows:
   winws2.exe + WinDivert driver (admin/UAC). Linux: nfqws2 built locally +
@@ -154,8 +173,8 @@ docs/superpowers/specs/   design docs
   non-GNOME desktops have no `gsettings`, so only env vars apply; the AppImage
   tray needs `libayatana-appindicator3-1`; `no_proxy` uses hostname/CIDR form,
   not WinInet wildcards.
-- Linux desktop and iOS deferred — Windows desktop; Android pass implemented
-  but not accepted until real-device verification (see Status).
+- iOS deferred — Android pass implemented but not accepted until real-device
+  verification (see Status).
 - No `subscription-userinfo` traffic/expiry parsing (v2rayN has none).
 - No credential login to the server panel; client imports public subscription URLs only.
 
@@ -170,8 +189,8 @@ docs/superpowers/specs/   design docs
   `codegen-units = 4` for dev: the Cargo dev default is 256 incremental units,
   lowering it slows compilation. `cargo check` skips codegen/link for iteration.
 
-- GitHub Actions is the authoritative check on PRs into `main` (`.github/workflows/ci.yml`): jobs `test-js` (`pnpm test`) and `test-rust` (`cargo test` with the test-only `TAURI_CONFIG` override). Both must be green; local runs are optional.
-- `pnpm test` runs Nx projects plus `vitest run scripts` (sha256/asset suites);
+- GitHub Actions is the authoritative check on PRs into `main` (`.github/workflows/ci.yml`): `test-js` (`pnpm test`), `test-rust` (`cargo test` with the test-only `TAURI_CONFIG` override) and `smoke-release` (`tauri build --no-bundle` plus headless boot; `xvfb-run` on Linux) run on `[windows-latest, ubuntu-22.04]`; `check-android` runs four Android `cargo check` targets. All must be green; local runs are optional.
+- `pnpm test` runs Nx projects plus `vitest run scripts` (sha256/asset/release-config suites);
   exit code is meaningful. `pnpm build`: set `NX_DAEMON='false'` (Nx daemon flake).
   `Cannot switch to pnpm@9` was a local Corepack warning from older pnpm-9 runs;
   pnpm 10.12.1 is now the declared/pinned version in workflows and the AppImage
@@ -196,7 +215,8 @@ docs/superpowers/specs/   design docs
   Frontend `window.onerror`, `unhandledrejection` and React `ErrorBoundary`
   report through `plugin:log|log` with a sanitized summary + at most 3
   sanitized stack frames (no URL/query/credential assignment/absolute path).
-  SAFE_CODES unchanged.
+  SAFE_CODES centralized in `packages/contracts/src/errors.ts`; drift against
+  Rust `CommandError` variants is checked by `packages/contracts/src/errors.test.ts`.
 - `pnpm binaries:fetch` / `pnpm binaries:verify`: fetch/verify staged xray with
   `.dgst` sha256. `XRAY_BINARY_PATH` overrides the binary for dev. No real binary
   in this checkout — `binaries:verify` fails with `ENOENT ... xray.exe.sha256`;
@@ -234,20 +254,24 @@ docs/superpowers/specs/   design docs
   publishable bundles. Real-device pass is operator-only; see
   `docs/e2e-checklist.md`.
 - Linux build prerequisites: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
-  `libayatana-appindicator3-1`/`-dev`, `librsvg2-dev`. `pnpm installer:build:linux`
-  (→ `installer:build:linux:inner`) fetches via `binaries:fetch:linux` (xray +
-  geo assets only, no anti-DPI staging), verifies, then
-  `tauri build --bundles appimage`. `verifyBinaries` skips the `antiddpi/`
-  check when `platform !== "win32"`. `tauri.conf.json` is one file for every
-  target, so `build.rs` creates `binaries/antiddpi/.keep` on non-Windows —
-  otherwise `tauri-build` rejects the `binaries/antiddpi/**/*` resource glob
-  for matching nothing. `.github/workflows/ci.yml` runs `test-js`,
-  `test-rust` and `smoke-release` on `[windows-latest, ubuntu-22.04]`;
-  `release.yml` adds a `release-linux` job (ubuntu-22.04, AppImage,
-  `uploadUpdaterJson: false` so only the Windows job writes `latest.json`).
-  Linux icons (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`) are
-  generated from `icon.ico` by `scripts/make-icons.mjs`; both are listed in
-  `tauri.conf.json` `bundle.icon`.
+  `libayatana-appindicator3-1-dev`, `librsvg2-dev`. `pnpm installer:build:linux`
+  (→ `installer:build:linux:inner`) runs `binaries:fetch:linux` (xray + geo
+  assets only, no anti-DPI staging) then `scripts/appimage-build.sh`; that
+  script runs the Docker build, which fetches/verifies binaries and runs
+  `tauri build --bundles appimage` inside Ubuntu 22.04. `verifyBinaries` skips
+  the `antiddpi/` check when `platform !== "win32"`. `tauri.conf.json` is one
+  file for every target, so `build.rs` creates `binaries/antiddpi/.keep` on
+  non-Windows — otherwise `tauri-build` rejects the
+  `binaries/antiddpi/**/*` resource glob for matching nothing.
+  `.github/workflows/ci.yml` runs `test-js`, `test-rust` and `smoke-release`
+  on `[windows-latest, ubuntu-22.04]`; `release.yml` uses `build-windows`,
+  `build-linux`, `build-android` and a single `publish-release` job that
+  generates `latest.json` via `scripts/generate-latest-json.mjs`. Linux icons
+  (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`) come from the
+  Tauri icon generator through `pnpm icons:make`; `scripts/make-icons.mjs`
+  defaults to master source `assets/app-icon.png` (not committed here) and
+  copies generated icons into `apps/desktop/src-tauri/icons/`. All five icon
+  files are listed in `tauri.conf.json` `bundle.icon`.
 - Linux AppImage builds must run on Ubuntu 22.04, not on the dev container
   (Debian 12). `pnpm installer:build:linux` → `scripts/appimage-build.sh`
   → `docker build docker/appimage` → `scripts/appimage-build-inner.sh`.
@@ -268,9 +292,24 @@ docs/superpowers/specs/   design docs
   closed `COMMANDS` registry (`CommandName`, `CommandArgs`, `CommandResponse`).
   Frontend `invoke(name, args?)` in `apps/desktop/src/lib/invoke.ts` derives args
   and response schema from the name; generic `invokeWithSchemas` is module-private.
-  Design (status `accepted`):
+  Rust `command_list!` in `apps/desktop/src-tauri/src/lib.rs` matches the 35
+  `COMMANDS`; `apps/desktop/src-tauri/src/commands/mod.rs` is a facade over
+  domain modules so command names/imports stay stable. Design (status
+  `accepted`):
   `docs/superpowers/specs/2026-12-08-typed-tauri-command-surface-design.md`. Plan:
   `docs/superpowers/plans/2026-12-08-typed-tauri-command-surface.md`.
+- Safe command errors: `packages/contracts/src/errors.ts` owns the `SAFE_CODES`
+  tuple and `CommandErrorCode`; `packages/contracts/src/index.ts` re-exports it
+  and `apps/desktop/src/lib/invoke.ts` imports from
+  `@mglaroute/contracts/errors`. `CommandInvocationError.code` is whitelisted;
+  native error text never reaches the UI. `packages/contracts/src/errors.test.ts`
+  verifies drift against Rust `CommandError` variants. WebView capabilities are
+  `core:event:default`, `updater:default` and `log:default` only — no
+  `shell:allow-open`; release page open remains Rust `shell::open` behind tag
+  validation. `SettingsForm` uses functional `setForm` updates and rolls back a
+  toggle when `persist` fails. Design/plan:
+  `docs/superpowers/specs/2026-12-08-high-risk-refactors-design.md`,
+  `docs/superpowers/plans/2026-12-09-high-risk-refactors.md`.
 - Android asset + probe paths: geo `*.dat` are APK assets; Kotlin
   `MglarouteVpnPlugin.stageAssets()` copies them into `filesDir/binaries`.
   xray itself is packaged as `<abi>/libxray.so` (jniLibs, extracted by the
@@ -297,9 +336,9 @@ docs/superpowers/specs/   design docs
   `https://github.com/AshenHermit/mglaroute-vpn-client/releases/latest/download/latest.json`,
   Windows `installMode: passive`. Tag `v<version>` must match `tauri.conf.json`.
   Secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`;
-  `GITHUB_TOKEN` from Actions. `tauri-action` uses `uploadUpdaterJson: true`,
-  `updaterJsonPreferNsis: true` so `latest.json` points at NSIS
-  (`windows-x86_64`). Private key stays in GitHub Secrets, never in the repo.
+  `GITHUB_TOKEN` from Actions. `release.yml` generates `latest.json` with
+  `scripts/generate-latest-json.mjs`, which prefers the NSIS artifact for
+  `windows-x86_64`. Private key stays in GitHub Secrets, never in the repo.
 - Desktop connection xray inbound listens on `0.0.0.0:<local_proxy_port>` (default
   `10808`), so the proxy is reachable via `localhost`, `127.0.0.1` and the
   machine's LAN address (for example `192.168.0.100`). Probe cores remain on
@@ -321,7 +360,7 @@ docs/superpowers/specs/   design docs
 - Update state (`update`, `updateInstalling`, `updateProgress`) is session-only
   in Zustand; no SQLite change, no persisted "skip this version".
 - Running client version: Tauri `app_version` returns
-  `app.package_info().version` (currently `0.2.2`). `AppShell` fetches it once
+  `app.package_info().version` (currently `0.2.7`). `AppShell` fetches it once
   into session-only `clientVersion: string | null`; failure leaves it `null`
   with no notice (no native error text in UI). Render sites: `v{version}` in the
   `ServerRail` title row and `Current version {version}` in `UpdatePanel` on
