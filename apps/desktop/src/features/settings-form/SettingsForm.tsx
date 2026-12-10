@@ -418,10 +418,10 @@ export function SettingsForm() {
             </SettingRow>
           </SettingGroup>
         </div>
-        <Button className="mt-4 shrink-0" onClick={() => void saveAll()}>
-          Save settings
-        </Button>
       </CardContent>
+      <div className="flex justify-end"><Button className="mt-4 shrink-0" onClick={() => void saveAll()}>
+        Save settings
+      </Button></div>
     </Card>
   );
 }

@@ -40,7 +40,7 @@ function isFailed(profile: Profile): boolean {
 }
 
 const iconButtonClass =
-  "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
+  "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded-xl text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
 
 /** Pure presentation: eligibility and reconnect decisions stay in Rust. */
 export function ServerTable({
@@ -70,7 +70,7 @@ export function ServerTable({
   return (
     <div
       data-testid="server-rows"
-      className="min-h-0 w-full flex-1 overflow-y-auto [&_td]:px-2 [&_th]:px-2 @min-[640px]:[&_td]:px-3 @min-[640px]:[&_th]:px-3"
+      className="min-h-0 w-full flex-1 overflow-y-auto [&_td]:px-2 [&_th]:px-2 @min-[640px]:[&_td]:px-3 @min-[640px]:[&_th]:px-3 rounded-xl"
     >
       <Table aria-label="Servers" className="table-fixed">
         <colgroup>
@@ -81,9 +81,9 @@ export function ServerTable({
           <col className="w-[64px] @min-[640px]:w-[70px]" />
           <col className="hidden @min-[640px]:table-column w-[120px] @min-[640px]:w-[120px]" />
         </colgroup>
-        <TableHead className="sticky top-0 z-10">
-          <TableRow>
-            <TableHeaderCell className="whitespace-nowrap" />
+        <TableHead className="sticky top-0 z-10 [&_th]:bg-muted">
+          <TableRow className="border-none">
+            <TableHeaderCell className="whitespace-nowrap rounded-tl-xl rounded-bl-xl" />
             <TableHeaderCell className="whitespace-nowrap">
               Server
             </TableHeaderCell>
@@ -93,10 +93,10 @@ export function ServerTable({
             <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               Address
             </TableHeaderCell>
-            <TableHeaderCell className="whitespace-nowrap">
+            <TableHeaderCell className="whitespace-nowrap rounded-tr-xl rounded-br-xl @min-[640px]:rounded-none">
               Delay
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell rounded-tr-xl rounded-br-xl">
               State
             </TableHeaderCell>
           </TableRow>
@@ -160,7 +160,7 @@ export function ServerTable({
                       aria-label={label}
                       onClick={() => onSelect?.(profile.id)}
                       className={cn(
-                        "inline-flex h-11 w-11 touch-manipulation items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                        "inline-flex h-11 w-11 touch-manipulation items-center justify-center rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                         buttonClass,
                       )}
                     >

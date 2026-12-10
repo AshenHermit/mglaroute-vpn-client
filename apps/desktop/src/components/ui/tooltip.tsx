@@ -15,7 +15,7 @@ export function TooltipContent({
       <TooltipPrimitive.Content
         data-slot="tooltip-content"
         className={cn(
-          "z-50 max-w-xs rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground shadow-md",
+          "z-50 max-w-xs rounded-xl border border-border bg-card px-2 py-1 text-xs text-foreground shadow-md",
           className,
         )}
         {...props}

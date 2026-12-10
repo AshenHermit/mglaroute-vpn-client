@@ -8,7 +8,7 @@ export type BottomNavProps = {
 };
 
 const tabClass =
-  "flex min-h-11 min-w-11 flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "flex min-h-11 min-w-11 flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Portrait-only tab bar: hidden by CSS at `sm` and up, no JS media query. */
 export function BottomNav({ active, onConnect, onServers, onMore }: BottomNavProps) {

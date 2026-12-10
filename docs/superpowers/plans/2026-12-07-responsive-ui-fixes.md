@@ -342,7 +342,7 @@ Expected: FAIL — `rail-header` missing; right zone still `sm:overflow-y-auto`.
       v{clientVersion}
     </span>
   )}
-  <button … className={cn("flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-border", …)}>
+  <button … className={cn("flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border border-border", …)}>
 ```
 
 - [ ] **Step 4: Run to verify pass**
@@ -456,7 +456,7 @@ Keep the current `<Card>` and `CardContent` tree. Insert a compact header as the
     aria-expanded={expanded}
     aria-label={expanded ? "Hide details" : "Details"}
     onClick={() => setExpanded((value) => !value)}
-    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
   >
     <ChevronDown aria-hidden="true" className={cn("h-4 w-4 transition-transform", expanded && "rotate-180")} />
   </button>

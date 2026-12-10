@@ -71,7 +71,7 @@ export function ServerDetailsDialog({
           {serviceResults.map((result) => {
             const state = result.failureCode === "not_tested" ? "not tested yet" : result.reachable ? "ok" : "failed";
             return (
-              <div key={result.serviceProfileId} className="rounded-md border px-3 py-2">
+              <div key={result.serviceProfileId} className="rounded-xl border px-3 py-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium">{result.name}</span>
                   <span className="text-muted-foreground">

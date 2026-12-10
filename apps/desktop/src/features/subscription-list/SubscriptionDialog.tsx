@@ -202,7 +202,7 @@ export function SubscriptionDialog({
         </div>
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as "url" | "mglaroute")}>
-          <TabsHighlight className="absolute inset-0 rounded-md bg-muted">
+          <TabsHighlight className="absolute inset-0 rounded-xl bg-muted">
             <TabsList variant="line" className="relative grid w-full grid-cols-2 gap-1 border-b border-border p-1">
               <TabsHighlightItem value="url" className="flex-1">
                 <TabsTrigger value="url">URL</TabsTrigger>

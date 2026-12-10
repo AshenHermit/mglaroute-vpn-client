@@ -193,7 +193,7 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
             aria-expanded={expanded}
             aria-label={expanded ? "Hide details" : "Details"}
             onClick={() => setExpanded((value) => !value)}
-            className="inline-flex min-h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-h-11 min-w-11 shrink-0 touch-manipulation items-center justify-center rounded-xl border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ChevronDown
               aria-hidden="true"
