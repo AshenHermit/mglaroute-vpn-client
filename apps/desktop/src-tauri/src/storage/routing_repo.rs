@@ -8,7 +8,6 @@ fn profile_from_row(row: &Row<'_>) -> Result<RoutingProfile> {
     Ok(RoutingProfile {
         id: row.get("id")?,
         name: row.get("name")?,
-        enabled: row.get("enabled")?,
         is_active: row.get("is_active")?,
         sort: row.get("sort")?,
         created_at: read_ts(row, "created_at")?,
@@ -34,12 +33,11 @@ fn rule_from_row(row: &Row<'_>) -> Result<RoutingRule> {
 pub fn insert_profile(conn: &Connection, value: &RoutingProfile) -> Result<()> {
     conn.execute(
         "INSERT INTO routing_profiles \
-         (id, name, enabled, is_active, sort, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         (id, name, is_active, sort, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             value.id,
             value.name,
-            value.enabled,
             value.is_active,
             value.sort,
             ts_string(&value.created_at),
@@ -66,7 +64,7 @@ pub fn list_profiles(conn: &Connection) -> Result<Vec<RoutingProfile>> {
 
 pub fn get_active_profile(conn: &Connection) -> Result<Option<RoutingProfile>> {
     conn.query_row(
-        "SELECT * FROM routing_profiles WHERE is_active = 1 AND enabled = 1 ORDER BY sort, id LIMIT 1",
+        "SELECT * FROM routing_profiles WHERE is_active = 1 ORDER BY sort, id LIMIT 1",
         [],
         profile_from_row,
     )
@@ -99,31 +97,24 @@ pub fn next_profile_sort(conn: &Connection) -> Result<i64> {
     Ok(max.unwrap_or(0) + 10)
 }
 
-pub fn update_profile(
-    conn: &Connection,
-    id: &str,
-    name: &str,
-    enabled: bool,
-) -> Result<()> {
+pub fn update_profile(conn: &Connection, id: &str, name: &str) -> Result<()> {
     let now = ts_string(&Utc::now());
     conn.execute(
-        "UPDATE routing_profiles SET name = ?2, enabled = ?3, \
-         is_active = CASE WHEN ?3 = 0 THEN 0 ELSE is_active END, \
-         updated_at = ?4 WHERE id = ?1",
-        params![id, name, enabled, now],
+        "UPDATE routing_profiles SET name = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, name, now],
     )?;
     Ok(())
 }
 
 pub fn activate_profile(conn: &Connection, id: &str) -> Result<bool> {
-    let enabled: Option<bool> = conn
+    let exists: Option<bool> = conn
         .query_row(
-            "SELECT enabled FROM routing_profiles WHERE id = ?1",
+            "SELECT 1 FROM routing_profiles WHERE id = ?1",
             params![id],
             |row| row.get(0),
         )
         .optional()?;
-    if !enabled.unwrap_or(false) {
+    if !exists.unwrap_or(false) {
         return Ok(false);
     }
     let tx = conn.unchecked_transaction()?;
@@ -186,7 +177,7 @@ pub fn list_active_rules(conn: &Connection) -> Result<Vec<RoutingRule>> {
     let mut stmt = conn.prepare(
         "SELECT r.* FROM routing_rules r \
          JOIN routing_profiles p ON p.id = r.profile_id \
-         WHERE r.enabled = 1 AND p.enabled = 1 AND p.is_active = 1 \
+         WHERE r.enabled = 1 AND p.is_active = 1 \
          ORDER BY r.sort, r.id",
     )?;
     let rows = stmt.query_map([], rule_from_row)?;
@@ -326,7 +317,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
     }
 
     #[test]
@@ -350,7 +341,7 @@ mod tests {
         assert!(!routing_repo::exists_profile_by_name(&conn, "alpha", Some("p1")).expect("exists"));
         assert!(routing_repo::exists_profile_by_name(&conn, "alpha", Some("p2")).expect("exists"));
 
-        routing_repo::update_profile(&conn, "p1", "gamma", true).expect("rename p1");
+        routing_repo::update_profile(&conn, "p1", "gamma").expect("rename p1");
         assert!(!routing_repo::exists_profile_by_name(&conn, "alpha", None).expect("exists"));
         assert!(routing_repo::exists_profile_by_name(&conn, "gamma", None).expect("exists"));
 
@@ -361,12 +352,13 @@ mod tests {
     }
 
     #[test]
-    fn only_one_active_profile_and_disabled_cannot_activate() {
+    fn only_one_active_profile() {
         let conn = fresh_db();
         routing_repo::insert_profile(&conn, &profile("p1", "alpha", 10)).expect("insert p1");
         routing_repo::insert_profile(&conn, &profile("p2", "beta", 20)).expect("insert p2");
 
         assert!(routing_repo::activate_profile(&conn, "p1").expect("activate p1"));
+        routing_repo::update_profile(&conn, "p1", "gamma").expect("rename active p1");
         assert!(routing_repo::get_profile(&conn, "p1")
             .expect("get p1")
             .unwrap()
@@ -376,28 +368,9 @@ mod tests {
             .expect("get p1")
             .unwrap()
             .is_active);
-
-        routing_repo::update_profile(&conn, "p1", "alpha", false).expect("disable p1");
-        assert!(!routing_repo::get_profile(&conn, "p1")
-            .expect("get p1")
-            .unwrap()
-            .is_active);
-        assert!(!routing_repo::activate_profile(&conn, "p1").expect("activate disabled p1"));
         assert!(!routing_repo::activate_profile(&conn, "missing").expect("activate missing"));
 
-        assert!(routing_repo::activate_profile(&conn, "p2").expect("activate p2 again"));
-        routing_repo::update_profile(&conn, "p2", "beta", false).expect("disable p2");
-        assert!(!routing_repo::get_profile(&conn, "p2")
-            .expect("get p2")
-            .unwrap()
-            .is_active);
-        assert!(routing_repo::get_active_profile(&conn)
-            .expect("active profile")
-            .is_none());
-
-        routing_repo::update_profile(&conn, "p1", "alpha", true).expect("enable p1");
-        assert!(routing_repo::activate_profile(&conn, "p1").expect("activate p1"));
-        routing_repo::remove_profile(&conn, "p1").expect("remove active p1");
+        routing_repo::remove_profile(&conn, "p2").expect("remove active p2");
         assert!(routing_repo::get_active_profile(&conn)
             .expect("active profile")
             .is_none());
@@ -425,11 +398,9 @@ mod tests {
     #[test]
     fn rules_order_and_active_filter() {
         let conn = fresh_db();
-        let mut p1 = profile("p1", "alpha", 10);
-        p1.enabled = true;
+        let p1 = profile("p1", "alpha", 10);
         routing_repo::insert_profile(&conn, &p1).expect("insert p1");
-        let mut p2 = profile("p2", "beta", 20);
-        p2.enabled = false;
+        let p2 = profile("p2", "beta", 20);
         routing_repo::insert_profile(&conn, &p2).expect("insert p2");
         routing_repo::activate_profile(&conn, "p1").expect("activate p1");
 
