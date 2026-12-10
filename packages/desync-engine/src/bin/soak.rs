@@ -1,11 +1,12 @@
 //! Soak batch runner: measure bare TLS handshake pass/fail over a list of
-//! `ip:port sni` endpoints for `none` vs the #429 strategy.
+//! `ip:port sni` endpoints for `none`, #429 and #480 strategies.
 //!
 //! Usage:
-//!   soak --input endpoints.txt --strategy none|429 [--timeout 3] [--concurrency 8]
+//!   soak --input endpoints.txt --strategy none|429|480 [--timeout 3] [--concurrency 8]
 //!
 //! Each line: `ip:port sni` (blank lines and `#` comments skipped). Prints
-//! `PASS|FAIL ip:port sni` per endpoint and a final `passed/total` summary.
+//! `PASS|FAIL ip:port sni reason=<HandshakeReason>` per endpoint and a final
+//! `passed/total` summary.
 //!
 //! NOTE: the raw transport needs a host with packet control (CAP_NET_RAW and,
 //! on a host with an active stack, RST suppression). It will not work in a
@@ -29,10 +30,8 @@ struct Args {
 fn parse_strategy(s: &str) -> Option<Strategy> {
     match s {
         "none" => Some(Strategy::None),
-        "429" => Some(Strategy::HostFakeSplit429 {
-            fake_host: "bing.com".to_string(),
-            ts_offset: -1000,
-        }),
+        "429" => Some(Strategy::HostFake429 { ts_offset: -1000 }),
+        "480" => Some(Strategy::TcpSeg480),
         _ => None,
     }
 }
@@ -92,7 +91,7 @@ fn main() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("soak: {e}");
-            eprintln!("usage: soak --input FILE --strategy none|429 [--timeout SECS] [--concurrency N]");
+            eprintln!("usage: soak --input FILE --strategy none|429|480 [--timeout SECS] [--concurrency N]");
             std::process::exit(2);
         }
     };
@@ -134,12 +133,14 @@ fn main() {
                     ep.ip[0], ep.ip[1], ep.ip[2], ep.ip[3], ep.port, ep.sni
                 );
                 match run_raw(ep, &strat, timeout) {
-                    Ok(o) if o.passed => {
-                        passed.fetch_add(1, Ordering::SeqCst);
-                        println!("PASS {label}");
+                    Ok(o) => {
+                        if o.passed {
+                            passed.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let state = if o.passed { "PASS" } else { "FAIL" };
+                        println!("{state} {label} reason={:?}", o.reason);
                     }
-                    Ok(_) => println!("FAIL {label} (no ServerHello)"),
-                    Err(e) => println!("FAIL {label} ({e})"),
+                    Err(e) => println!("FAIL {label} reason=Io ({e})"),
                 }
             }
         }));
@@ -181,7 +182,18 @@ mod tests {
         assert_eq!(a.input, "f.txt");
         assert_eq!(a.timeout, Duration::from_secs(5));
         assert_eq!(a.concurrency, 4);
-        assert!(matches!(a.strategy, Strategy::HostFakeSplit429 { .. }));
+        assert!(matches!(a.strategy, Strategy::HostFake429 { .. }));
+    }
+
+    #[test]
+    fn parses_480_strategy() {
+        let a = parse_args(
+            ["--input", "f.txt", "--strategy", "480"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(a.strategy, Strategy::TcpSeg480);
     }
 
     #[test]

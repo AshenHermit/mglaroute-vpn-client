@@ -16,10 +16,58 @@ pub struct Endpoint {
     pub sni: String,
 }
 
+/// Why a handshake ended, kept separate from `passed` so soak output can tell
+/// an invalid hello (`HttpError`) from a harness/RST problem (`Timeout`,
+/// `Reset`) or a genuine server refusal (`TlsAlert`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeReason {
+    ServerHello,
+    HttpError,
+    TlsAlert,
+    Timeout,
+    Reset,
+    Io,
+    NoServerHello,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outcome {
     pub passed: bool,
     pub received_len: usize,
+    pub reason: HandshakeReason,
+}
+
+/// Classify raw bytes returned by `read_some`. Empty means the read timed out
+/// with no data; otherwise ServerHello wins over HTTP/alert detection.
+pub fn classify_response(data: &[u8]) -> HandshakeReason {
+    if data.is_empty() {
+        return HandshakeReason::Timeout;
+    }
+    if is_server_hello(data) {
+        return HandshakeReason::ServerHello;
+    }
+    if data.starts_with(b"HTTP/") {
+        return HandshakeReason::HttpError;
+    }
+    if data[0] == 0x15 {
+        return HandshakeReason::TlsAlert;
+    }
+    HandshakeReason::NoServerHello
+}
+
+fn io_reason(e: &io::Error) -> HandshakeReason {
+    match e.kind() {
+        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => HandshakeReason::Reset,
+        _ => HandshakeReason::Io,
+    }
+}
+
+fn io_outcome(e: &io::Error) -> Outcome {
+    Outcome {
+        passed: false,
+        received_len: 0,
+        reason: io_reason(e),
+    }
 }
 
 /// Pick a source port for the engine (fixed default; the engine owns the whole
@@ -62,9 +110,11 @@ pub fn handshake<T: Transport>(
     client.send_plan(&segs)?;
 
     let received = client.read_some(8192, timeout)?;
+    let reason = classify_response(&received);
     Ok(Outcome {
-        passed: is_server_hello(&received),
+        passed: reason == HandshakeReason::ServerHello,
         received_len: received.len(),
+        reason,
     })
 }
 
@@ -72,8 +122,14 @@ pub fn handshake<T: Transport>(
 #[cfg(target_os = "linux")]
 pub fn run_raw(ep: &Endpoint, strategy: &Strategy, timeout: Duration) -> io::Result<Outcome> {
     use crate::transport::RawIpTransport;
-    let t = RawIpTransport::connect(ep.ip, ep.port, local_port_for(ep))?;
-    handshake(&t, ep, strategy, timeout)
+    let t = match RawIpTransport::connect(ep.ip, ep.port, local_port_for(ep)) {
+        Ok(t) => t,
+        Err(e) => return Ok(io_outcome(&e)),
+    };
+    match handshake(&t, ep, strategy, timeout) {
+        Ok(out) => Ok(out),
+        Err(e) => Ok(io_outcome(&e)),
+    }
 }
 
 /// Not available on non-Linux targets (Android uses a TUN transport instead).

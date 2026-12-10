@@ -8,7 +8,9 @@
 //! `tcp_rfc1337` to suppress it. See LEDGER.md. The `#[ignore]` test below is
 //! for a host with packet control (operator PC / admin Linux VM).
 
-use desync_engine::engine::{handshake, Endpoint, Outcome};
+use desync_engine::engine::{
+    classify_response, handshake, Endpoint, HandshakeReason, Outcome,
+};
 use desync_engine::packet::{build_ipv4_tcp, TcpOptions, TCP_ACK, TCP_PSH, TCP_SYN};
 use desync_engine::strategy::Strategy;
 use desync_engine::transport::FakeTransport;
@@ -81,6 +83,40 @@ fn engine_429_detects_server_hello() {
     assert!(out.passed, "ServerHello detected with 429; got {} bytes", out.received_len);
 }
 
+#[test]
+fn classifies_http_error_response() {
+    assert_eq!(
+        classify_response(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"),
+        HandshakeReason::HttpError
+    );
+}
+
+#[test]
+fn classifies_tls_alert_record() {
+    assert_eq!(
+        classify_response(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]),
+        HandshakeReason::TlsAlert
+    );
+}
+
+#[test]
+fn classifies_server_hello_bytes() {
+    assert_eq!(
+        classify_response(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00]),
+        HandshakeReason::ServerHello
+    );
+}
+
+#[test]
+fn classifies_empty_response_as_timeout() {
+    assert_eq!(classify_response(&[]), HandshakeReason::Timeout);
+}
+
+#[test]
+fn classifies_unrecognized_response() {
+    assert_eq!(classify_response(b"garbage"), HandshakeReason::NoServerHello);
+}
+
 /// Real raw handshake — requires a host with packet control (RST suppression).
 /// Not runnable in the dev container; run on the operator PC / admin VM.
 #[test]
@@ -90,4 +126,5 @@ fn raw_handshake_against_live_server() {
     let out = desync_engine::engine::run_raw(&ep, &Strategy::None, Duration::from_millis(2000))
         .expect("run_raw");
     assert!(out.passed, "expected ServerHello from 1.1.1.1; got {}", out.received_len);
+    assert_eq!(out.reason, HandshakeReason::ServerHello);
 }
