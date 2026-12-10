@@ -3,6 +3,8 @@ dist/
 target/
 .worktrees/
 .superpowers/
+.ai/
+.claude/
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/gen/android/app/src/main/assets/binaries/
 apps/desktop/src-tauri/gen/schemas/
