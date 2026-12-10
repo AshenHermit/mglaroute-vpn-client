@@ -410,7 +410,20 @@ mod tests {
 
     #[tokio::test]
     async fn profile_applies_each_url_rule_independently() {
+        // The fixture returns one complete 5-byte body (`Content-Length: 5`).
+        // URL A uses a status-only rule (0 bytes); URL B passes when its own
+        // rule asks for 5 bytes and fails with `body_too_short` when it asks
+        // for 16, so the assertion proves per-URL resolution without relying
+        // on a stalled stream or timeout.
         let proxy = spawn_body_proxy("short", false).await;
+        let passing_entries = vec![
+            resolved("http://service.example/a".to_string(), 0, &[]),
+            resolved("http://service.example/b".to_string(), 5, &[]),
+        ];
+        let passing =
+            check_service_profile(&passing_entries, &proxy, Duration::from_millis(1000)).await;
+        assert!(passing.reachable, "5-byte rule matches the 5-byte fixture body");
+
         let entries = vec![
             resolved("http://service.example/a".to_string(), 0, &[]),
             resolved("http://service.example/b".to_string(), 16, &[]),
