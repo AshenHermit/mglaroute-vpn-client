@@ -10,6 +10,7 @@ import {
   RoutingProfileSchema,
   RoutingRuleSchema,
   ServiceProfileSchema,
+  ServiceTestUrlsSchema,
   SettingsPatchSchema,
   SettingsSchema,
   SubscriptionSchema,
@@ -36,13 +37,13 @@ const SubscriptionUpdateArgsSchema = z.object({
 
 const ServiceProfileCreateArgsSchema = z.object({
   name: z.string(),
-  testUrls: z.array(z.string()),
+  testUrls: ServiceTestUrlsSchema,
 });
 
 const ServiceProfileUpdateArgsSchema = z.object({
   id: z.string(),
   name: z.string().optional(),
-  testUrls: z.array(z.string()).optional(),
+  testUrls: ServiceTestUrlsSchema.optional(),
   isEnabled: z.boolean().optional(),
   isDefault: z.boolean().optional(),
 });

@@ -6,6 +6,7 @@
   "test_current_server_enabled": false,
   "test_current_server_interval_seconds": 30,
   "test_timeout_ms": 5000,
+  "service_probe_deep_enabled": true,
   "service_probe_body_bytes": 32768,
   "service_success_status_codes": "",
   "test_concurrency": 10,

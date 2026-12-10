@@ -5,8 +5,19 @@ import defaults from "../../../apps/desktop/src-tauri/src/storage/defaults.json"
 // Timestamps are ISO-8601 strings from chrono's serde implementation.
 const timestamp = z.string();
 
-// Command layer decodes the DB's JSON text and always emits a canonical list.
-const testUrls = z.array(z.string());
+// Per-URL overrides for service profile test URLs. Rich entries are canonical;
+// legacy flat strings are decoded by the Rust command layer before reaching TS.
+export const ServiceTestUrlSchema = z.object({
+  url: z.string(),
+  deepProbe: z.boolean().default(true),
+  customBytes: z.boolean().default(false),
+  bodyBytes: z.number().int().min(0).max(1_048_576).optional(),
+  customSuccessCodes: z.boolean().default(false),
+  successCodes: z.string().optional(),
+});
+export type ServiceTestUrl = z.infer<typeof ServiceTestUrlSchema>;
+
+export const ServiceTestUrlsSchema = z.array(ServiceTestUrlSchema);
 
 export const SubscriptionSchema = z.object({
   id: z.string(),
@@ -68,7 +79,7 @@ export type Profile = z.infer<typeof ProfileSchema>;
 export const ServiceProfileSchema = z.object({
   id: z.string(),
   name: z.string().min(1),
-  testUrls,
+  testUrls: ServiceTestUrlsSchema,
   isEnabled: z.boolean(),
   isDefault: z.boolean(),
   createdAt: timestamp,
@@ -111,6 +122,7 @@ export const SettingsSchema = z.object({
   testCurrentServerEnabled: z.boolean(),
   testCurrentServerIntervalSeconds: z.number().int(),
   testTimeoutMs: z.number().int(),
+  serviceDeepProbeEnabled: z.boolean(),
   serviceProbeBodyBytes: z.number().int(),
   serviceSuccessStatusCodes: z.string(),
   // Default keeps older callers valid; settings_get always returns the field.
@@ -138,6 +150,7 @@ export const DEFAULT_SETTINGS: Settings = {
   testCurrentServerEnabled: defaults.test_current_server_enabled,
   testCurrentServerIntervalSeconds: defaults.test_current_server_interval_seconds,
   testTimeoutMs: defaults.test_timeout_ms,
+  serviceDeepProbeEnabled: defaults.service_probe_deep_enabled,
   serviceProbeBodyBytes: defaults.service_probe_body_bytes,
   serviceSuccessStatusCodes: defaults.service_success_status_codes,
   testConcurrency: defaults.test_concurrency,
