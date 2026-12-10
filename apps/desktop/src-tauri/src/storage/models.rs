@@ -112,6 +112,27 @@ impl Default for Profile {
     }
 }
 
+/// Rich per-URL service probe settings embedded in `ServiceProfile.test_urls`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceTestUrl {
+    pub url: String,
+    #[serde(default = "default_deep_probe")]
+    pub deep_probe: bool,
+    #[serde(default)]
+    pub custom_bytes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_bytes: Option<i64>,
+    #[serde(default)]
+    pub custom_success_codes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success_codes: Option<String>,
+}
+
+fn default_deep_probe() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServiceProfile {
     pub id: String,

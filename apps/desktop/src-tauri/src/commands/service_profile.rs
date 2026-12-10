@@ -6,18 +6,18 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 
 use super::{AppState, CommandError};
-use crate::service_profiles::validate_test_urls;
-use crate::storage::models::ServiceProfile;
+use crate::service_profiles::{canonical_test_urls_json, decode_test_urls, validate_test_urls};
+use crate::storage::models::{ServiceProfile, ServiceTestUrl};
 use crate::storage::repos::service_profile_repo;
 
-/// Command payload exposes a canonical `string[]`; the DB still stores JSON
+/// Command payload exposes canonical rich test URLs; the DB still stores JSON
 /// text internally.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceProfilePayload {
     pub id: String,
     pub name: String,
-    pub test_urls: Vec<String>,
+    pub test_urls: Vec<ServiceTestUrl>,
     pub is_enabled: bool,
     pub is_default: bool,
     pub created_at: DateTime<Utc>,
@@ -29,7 +29,7 @@ impl From<ServiceProfile> for ServiceProfilePayload {
         Self {
             id: value.id,
             name: value.name,
-            test_urls: serde_json::from_str::<Vec<String>>(&value.test_urls).unwrap_or_default(),
+            test_urls: decode_test_urls(&value.test_urls),
             is_enabled: value.is_enabled,
             is_default: value.is_default,
             created_at: value.created_at,
@@ -67,7 +67,7 @@ pub async fn service_profile_list(
 pub async fn service_profile_create(
     state: State<'_, AppState>,
     name: String,
-    test_urls: Vec<String>,
+    test_urls: Vec<ServiceTestUrl>,
 ) -> Result<ServiceProfilePayload, CommandError> {
     let _permit = state.permit()?;
     if name.is_empty() || !validate_test_urls(&test_urls) {
@@ -81,7 +81,7 @@ pub async fn service_profile_create(
     let value = ServiceProfile {
         id: new_id(&name),
         name,
-        test_urls: serde_json::to_string(&test_urls).map_err(|_| CommandError::InvalidInput)?,
+        test_urls: canonical_test_urls_json(&test_urls).map_err(|_| CommandError::InvalidInput)?,
         is_enabled: true,
         is_default: false,
         ..Default::default()
@@ -95,7 +95,7 @@ pub async fn service_profile_update(
     state: State<'_, AppState>,
     id: String,
     name: Option<String>,
-    test_urls: Option<Vec<String>>,
+    test_urls: Option<Vec<ServiceTestUrl>>,
     is_enabled: Option<bool>,
     is_default: Option<bool>,
 ) -> Result<ServiceProfilePayload, CommandError> {
@@ -115,7 +115,8 @@ pub async fn service_profile_update(
         value.name = name;
     }
     if let Some(urls) = test_urls {
-        value.test_urls = serde_json::to_string(&urls).map_err(|_| CommandError::InvalidInput)?;
+        value.test_urls =
+            canonical_test_urls_json(&urls).map_err(|_| CommandError::InvalidInput)?;
     }
     if let Some(enabled) = is_enabled {
         value.is_enabled = enabled;
