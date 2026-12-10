@@ -324,7 +324,12 @@ struct RuntimeState {
 struct AppStateInner {
     conn: Mutex<Connection>,
     connection_guard: MutationGuard,
+    /// Mass probe domain: the auto-test cycle and a manual `probe_run`.
     probe_guard: MutationGuard,
+    /// Current-server probe domain: the periodic single-server loop. Independent
+    /// of `probe_guard` so the live server can be probed while a mass cycle is
+    /// still running (total concurrent cores stay `test_concurrency + 1`).
+    current_probe_guard: MutationGuard,
     mutation_guard: MutationGuard,
     runtime: Mutex<RuntimeState>,
     config_dir: PathBuf,
@@ -349,6 +354,11 @@ struct AppStateInner {
     // required because the cancel command is sync (no await while held).
     probe_running: std::sync::Mutex<bool>,
     probe_cancel_tx: watch::Sender<bool>,
+    // Current-server probe domain, fully independent of the mass cycle: its own
+    // running flag and cancel watch so a mass Stop cannot cancel the live
+    // server probe and vice versa. Only the current loop flips this flag.
+    current_probe_running: std::sync::Mutex<bool>,
+    current_probe_cancel_tx: watch::Sender<bool>,
     /// Passing samples received during the current probe cycle, used by
     /// event-driven reconnect before persistence writes them to SQLite.
     fresh_reconnect_candidates: std::sync::Mutex<Option<Vec<(String, u64, bool)>>>,
@@ -413,6 +423,7 @@ impl AppState {
                 conn: Mutex::new(conn),
                 connection_guard: MutationGuard::default(),
                 probe_guard: MutationGuard::default(),
+                current_probe_guard: MutationGuard::default(),
                 mutation_guard: MutationGuard::default(),
                 runtime: Mutex::new(RuntimeState {
                     connection: ConnectionStatePayload {
@@ -438,6 +449,8 @@ impl AppState {
                 fd_closer,
                 probe_running: std::sync::Mutex::new(false),
                 probe_cancel_tx: watch::Sender::new(false),
+                current_probe_running: std::sync::Mutex::new(false),
+                current_probe_cancel_tx: watch::Sender::new(false),
                 fresh_reconnect_candidates: std::sync::Mutex::new(None),
                 current_server_schedule_generation: std::sync::atomic::AtomicU64::new(0),
             }),
@@ -465,6 +478,17 @@ impl AppState {
     fn probe_permit(&self) -> std::result::Result<MutationPermit, CommandError> {
         self.inner
             .probe_guard
+            .try_acquire()
+            .map_err(|_| CommandError::ProbeBusy)
+    }
+
+    /// Current-server probe domain permit. Non-blocking like every domain
+    /// guard; the loop treats a busy slot as "skip this tick". Fully independent
+    /// of `probe_permit`, so a running mass cycle does not starve the live
+    /// server probe.
+    fn current_probe_permit(&self) -> std::result::Result<MutationPermit, CommandError> {
+        self.inner
+            .current_probe_guard
             .try_acquire()
             .map_err(|_| CommandError::ProbeBusy)
     }
@@ -516,6 +540,51 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
+    /// Begin a current-server probe: clear any previous stop request, mark the
+    /// domain as running and hand out the watch receiver. Mirrors `start_probe`
+    /// but owns a separate running flag and cancel watch, so the mass cycle's
+    /// Stop and this probe never share state. Does not touch
+    /// `fresh_reconnect_candidates` — that set belongs to the mass cycle.
+    pub fn start_current_probe(&self) -> watch::Receiver<bool> {
+        let mut running = self
+            .inner
+            .current_probe_running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *running = true;
+        self.inner.current_probe_cancel_tx.send_replace(false);
+        self.inner.current_probe_cancel_tx.subscribe()
+    }
+
+    /// End a current-server probe. Clears the running flag only; the cancel
+    /// watch is reset by the next `start_current_probe`.
+    pub fn finish_current_probe(&self) {
+        let mut running = self
+            .inner
+            .current_probe_running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *running = false;
+    }
+
+    /// Stop the in-flight current-server probe (used when the loop should stop
+    /// it, e.g. on disconnect/disable). Returns `true` when a probe was running
+    /// and the flag flipped. Does not emit `probe-cancelled`: the current probe
+    /// is silent and reuses the row events only.
+    pub fn cancel_current_probe(&self) -> bool {
+        let running = self
+            .inner
+            .current_probe_running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*running {
+            return false;
+        }
+        // `send_replace` is atomic; a repeat call does not re-flip observers.
+        self.inner.current_probe_cancel_tx.send_replace(true);
+        true
+    }
+
     pub(crate) fn current_server_schedule_generation(&self) -> u64 {
         self.inner
             .current_server_schedule_generation
@@ -535,12 +604,21 @@ impl AppState {
             .map_err(|_| CommandError::MutationBusy)
     }
 
-    /// All three domain guards, for terminal teardown (updater install) that
-    /// must exclude in-flight work in every domain before disassembly.
-    pub(crate) fn guards(&self) -> (&MutationGuard, &MutationGuard, &MutationGuard) {
+    /// All domain guards, for terminal teardown (updater install) that must
+    /// exclude in-flight work in every domain before disassembly. Returns
+    /// (connection, mass probe, current probe, mutation).
+    pub(crate) fn guards(
+        &self,
+    ) -> (
+        &MutationGuard,
+        &MutationGuard,
+        &MutationGuard,
+        &MutationGuard,
+    ) {
         (
             &self.inner.connection_guard,
             &self.inner.probe_guard,
+            &self.inner.current_probe_guard,
             &self.inner.mutation_guard,
         )
     }
@@ -1055,7 +1133,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn current_server_tick_respects_probe_permit() {
+    async fn current_server_tick_runs_while_mass_probe_permit_held() {
+        // New parallel behavior: the current-server domain has its own permit,
+        // so holding the mass probe permit no longer blocks the current tick.
         let state = state_with_fake_launcher();
         let mut schedule = CurrentServerSchedule::default();
         enable_current_server_test(&state, 30).await;
@@ -1066,9 +1146,106 @@ mod tests {
             settings.system_proxy_enabled = true;
             settings_repo::update(&conn, &settings).expect("update settings");
         }
-        let _permit = state.probe_permit().expect("hold probe permit");
+        let _mass_permit = state.probe_permit().expect("hold mass probe permit");
+        assert!(
+            current_server_test_tick(&state, &mut schedule).await,
+            "current tick must start while the mass cycle holds its permit"
+        );
+        assert!(schedule.last_started.is_some());
+        // The mass domain is untouched: the permit is still held by the test.
+        assert_eq!(state.probe_permit().err(), Some(CommandError::ProbeBusy));
+    }
+
+    #[tokio::test]
+    async fn probe_domains_have_independent_permits() {
+        // Holding one domain's permit never blocks the other.
+        let state = state_with_fake_launcher();
+        let mass = state.probe_permit().expect("mass permit");
+        assert!(
+            state.current_probe_permit().is_ok(),
+            "current permit must not be blocked by the mass permit"
+        );
+        // A second mass acquire collides within the mass domain only.
+        assert_eq!(state.probe_permit().err(), Some(CommandError::ProbeBusy));
+        drop(mass);
+
+        let current = state.current_probe_permit().expect("current permit");
+        assert!(
+            state.probe_permit().is_ok(),
+            "mass permit must not be blocked by the current permit"
+        );
+        assert_eq!(
+            state.current_probe_permit().err(),
+            Some(CommandError::ProbeBusy),
+            "current permit collides within its own domain"
+        );
+        drop(current);
+        assert!(state.current_probe_permit().is_ok());
+    }
+
+    #[tokio::test]
+    async fn current_tick_skips_when_current_permit_held() {
+        // No double-start: a second current tick while one is running spawns no
+        // new core and does not advance the schedule.
+        let state = state_with_fake_launcher();
+        let mut schedule = CurrentServerSchedule::default();
+        enable_current_server_test(&state, 30).await;
+        mark_connected(&state).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.system_proxy_enabled = true;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let _current = state.current_probe_permit().expect("hold current permit");
         assert!(!current_server_test_tick(&state, &mut schedule).await);
         assert!(schedule.last_started.is_none());
+    }
+
+    #[tokio::test]
+    async fn mass_stop_does_not_cancel_current_probe() {
+        // Stop isolation: flipping the mass cancel watch leaves the current
+        // cancel watch untouched, and vice versa.
+        let state = state_with_fake_launcher();
+        let mass_cancel = state.start_probe();
+        let current_cancel = state.start_current_probe();
+
+        state.inner.probe_cancel_tx.send_replace(true);
+        assert!(*mass_cancel.borrow(), "mass cancel must be set");
+        assert!(
+            !*current_cancel.borrow(),
+            "mass Stop must not cancel the current-server probe"
+        );
+
+        state.inner.probe_cancel_tx.send_replace(false);
+        state.inner.current_probe_cancel_tx.send_replace(true);
+        assert!(*current_cancel.borrow(), "current cancel must be set");
+        assert!(
+            !*mass_cancel.borrow(),
+            "current Stop must not cancel the mass cycle"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_current_probe_leaves_mass_domain_running() {
+        // The current probe's finish only clears its own running flag; the mass
+        // running flag and its fresh candidate set are untouched.
+        let state = state_with_fake_launcher();
+        let _mass_cancel = state.start_probe();
+        let _current_cancel = state.start_current_probe();
+        assert!(state.cancel_current_probe(), "current probe was running");
+        state.finish_current_probe();
+        assert!(
+            !state.cancel_current_probe(),
+            "current probe is no longer running after finish"
+        );
+        // The mass domain still reports running: probe_cancel would be accepted.
+        let running = state
+            .inner
+            .probe_running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(*running, "mass domain must stay running");
     }
 
     #[tokio::test]
@@ -1390,6 +1567,7 @@ mod tests {
                     message: None,
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -2020,6 +2198,177 @@ mod tests {
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
         assert!(runtime.last_switch.is_some());
+    }
+
+    /// Builds a connected state (current id absent from the profile list) with
+    /// a restores counter so the absent-recovery tick can be checked for a
+    /// disconnect/restore. Returns `(state, restores, stopped)`.
+    async fn state_connected_to_absent(
+        conn: Connection,
+        config_dir: &std::path::Path,
+        port: u16,
+        original: &PreviousProxy,
+    ) -> (AppState, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let proxy = Arc::new(InMemoryProxy::new(original.clone()));
+        let restores = Arc::new(AtomicUsize::new(0));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            config_dir.to_path_buf(),
+            Box::new(SharedProxy {
+                inner: proxy,
+                restores: restores.clone(),
+            }),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-gone", original.clone(), port, stopped.clone(), false).await;
+        {
+            let mut runtime = state.inner.runtime.lock().await;
+            runtime.last_switch = None;
+        }
+        (state, restores, stopped)
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_switches_absent_current_to_passing_persisted_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let (state, restores, stopped) =
+            state_connected_to_absent(conn, dir.path(), port, &original).await;
+
+        // No probe cycle: fresh candidates are empty; the tick must use the
+        // persisted results. No cooldown and no fresh cycle needed.
+        assert!(reconnect_tick(&state).await);
+
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+            assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+            assert!(runtime.last_switch.is_none(), "absent recovery must not touch cooldown");
+        }
+        assert_eq!(restores.load(Ordering::SeqCst), 0, "must not restore proxy");
+        assert!(stopped.load(Ordering::SeqCst), "old core must be stopped");
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_absent_current_falls_back_to_positive_latency_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        // Enabled service with no reachable result: every candidate fails the
+        // passing gate, so the fallback tier must drive the switch.
+        service_profile_repo::insert(
+            &conn,
+            &ServiceProfile {
+                id: "svc-1".to_string(),
+                name: "svc".to_string(),
+                test_urls: "https://example.test/204".to_string(),
+                is_enabled: true,
+                is_default: false,
+                ..Default::default()
+            },
+        )
+        .expect("insert service");
+        profile_repo::set_result(&conn, "p-1", Some(20), true, Utc::now())
+            .expect("seed p-1 result");
+        profile_repo::set_result(&conn, "p-best", Some(10), true, Utc::now())
+            .expect("seed p-best result");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let (state, restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+
+        assert!(reconnect_tick(&state).await);
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+            assert_eq!(
+                runtime.connection.profile_id.as_deref(),
+                Some("p-best"),
+                "lowest-latency positive-latency profile wins the fallback tier"
+            );
+            assert!(runtime.last_switch.is_none());
+        }
+        assert_eq!(restores.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_absent_current_without_target_keeps_connection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // No profiles at all and no probe results: nothing is eligible.
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let (state, restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+
+        assert!(!reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-gone"));
+        assert!(runtime.last_switch.is_none());
+        drop(runtime);
+        assert_eq!(restores.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn reconnect_tick_absent_current_skips_when_connection_busy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let (state, _restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        let _permit = state.connection_permit().expect("hold connection permit");
+
+        assert!(!reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-gone"));
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
     }
 
     #[tokio::test]

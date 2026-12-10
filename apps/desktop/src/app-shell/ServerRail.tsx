@@ -25,7 +25,7 @@ function RailButton({
       title={label}
       onClick={onClick}
       className={cn(
-        "flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md px-3 text-left text-sm text-muted-foreground",
+        "flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-left text-sm text-muted-foreground",
         "sm:justify-center sm:px-0 lg:justify-start lg:px-3",
         "transition-colors hover:bg-muted hover:text-foreground",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -103,7 +103,7 @@ export function ServerRail({
           aria-pressed={isSettingsOpen}
           onClick={onToggleSettings}
           className={cn(
-            "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-border",
+            "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border border-border",
             "text-muted-foreground hover:bg-muted hover:text-foreground",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             isSettingsOpen && "bg-muted text-primary",

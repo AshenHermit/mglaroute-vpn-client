@@ -1,3 +1,4 @@
+import { Card } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent, TabsContents, TabsHighlight, TabsHighlightItem } from "../components/ui/tabs";
 import { RoutingEditor } from "../features/routing-editor/RoutingEditor";
 import { ServiceProfileEditor } from "../features/service-profile-editor/ServiceProfileEditor";
@@ -32,16 +33,18 @@ export default function Settings({ mobile }: { mobile: boolean }) {
         onValueChange={(value) => showTab(value as SettingsTab)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <TabsHighlight className="absolute inset-0 rounded-md bg-muted">
+        <Card className="mb-4">
+
+        <TabsHighlight className="absolute inset-0 rounded-xl bg-muted">
           <TabsList
             variant="line"
-            className={`relative grid w-full shrink-0 gap-1 p-2 mb-4 grid-cols-2 !h-fit ${mobile ? "@min-[500px]:grid-cols-4" : "@min-[500px]:grid-cols-5"}`}
+            className={`relative grid w-full shrink-0 gap-1 p-2 grid-cols-2 !h-fit ${mobile ? "@min-[500px]:grid-cols-4" : "@min-[500px]:grid-cols-5"}`}
           >
               {visibleTabs.map(({ value, label }) => (
                 <TabsHighlightItem key={value} value={value} className="flex-1">
                   <TabsTrigger
                     value={value}
-                    className="min-h-11 w-full min-w-0 whitespace-nowrap rounded-md px-1 py-1 text-left text-xs leading-tight font-medium @min-[500px]:text-center"
+                    className="min-h-11 w-full min-w-0 whitespace-nowrap rounded-xl px-1 py-1 text-left text-xs leading-tight font-medium @min-[500px]:text-center"
                   >
                     {label}
                   </TabsTrigger>
@@ -49,6 +52,7 @@ export default function Settings({ mobile }: { mobile: boolean }) {
               ))}
           </TabsList>
         </TabsHighlight>
+        </Card>
 
         <TabsContents className="min-h-0 flex-1">
           <TabsContent value="subscriptions" className="min-h-0 flex-1">

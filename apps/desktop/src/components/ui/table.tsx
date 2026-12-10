@@ -10,7 +10,7 @@ export function Table({ className = "", ...props }: TableHTMLAttributes<HTMLTabl
 }
 
 export function TableHead({ className = "", ...props }: HTMLAttributes<HTMLTableSectionElement>) {
-  return <thead className={`bg-muted text-left text-muted-foreground ${className}`} {...props} />;
+  return <thead className={`text-left text-muted-foreground ${className}`} {...props} />;
 }
 
 export function TableBody({ className = "", ...props }: HTMLAttributes<HTMLTableSectionElement>) {

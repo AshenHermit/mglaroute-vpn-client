@@ -33,41 +33,55 @@ function profile(
 describe("ServerTable", () => {
   afterEach(cleanup);
 
-  it("marks rows without a probe result as not tested yet while a test runs", () => {
+  it("marks rows pending in the current run as not tested yet while a test runs", () => {
+    const profiles = [
+      profile("p-previously-ok", 10, true, 0, "2026-12-08T00:00:00Z"),
+      profile("p-stale-fail", 5, false, 1),
+      profile("p-untested", null, false, 2),
+      profile("p-previously-failed", null, false, 3, "2026-12-08T00:00:00Z"),
+    ];
     const { rerender, unmount } = render(
       <ServerTable
-        profiles={[
-          profile("p-tested", 10, true, 0),
-          profile("p-stale-fail", 5, false, 1),
-          profile("p-untested", null, false, 2),
-          profile("p-previously-failed", null, false, 3, "2026-12-08T00:00:00Z"),
-        ]}
+        profiles={profiles}
         probeRunning
         testingIds={["p-stale-fail"]}
+        resultIds={[]}
       />,
     );
 
-    const rows = screen.getAllByTestId("server-row");
     const byId = new Map(
-      rows.map((row) => [row.getAttribute("data-profile-id"), row]),
+      screen
+        .getAllByTestId("server-row")
+        .map((row) => [row.getAttribute("data-profile-id"), row]),
     );
-    expect(byId.get("p-tested")?.textContent).toContain("ok");
+    // Prior ok (positive latency + checkedAt) is pending in this run, but its
+    // availability and measured delay stay visible.
+    expect(byId.get("p-previously-ok")?.textContent).toContain("not tested yet");
+    expect(byId.get("p-previously-ok")?.textContent).toContain("10 ms");
     expect(byId.get("p-stale-fail")?.textContent).toContain("Testing...");
+    expect(byId.get("p-stale-fail")?.textContent).not.toContain("not tested yet");
     expect(byId.get("p-untested")?.textContent).toContain("not tested yet");
-    expect(byId.get("p-previously-failed")?.textContent).toContain("failed");
+    expect(byId.get("p-previously-failed")?.textContent).toContain("not tested yet");
 
+    // Terminal events for this run: rows show their new result.
     rerender(
       <ServerTable
-        profiles={[
-          profile("p-tested", 10, true, 0),
-          profile("p-stale-fail", 5, false, 1),
-          profile("p-untested", null, false, 2),
-          profile("p-previously-failed", null, false, 3, "2026-12-08T00:00:00Z"),
-        ]}
+        profiles={profiles}
         probeRunning
+        testingIds={[]}
+        resultIds={["p-previously-ok", "p-stale-fail", "p-previously-failed"]}
       />,
     );
+    expect(byId.get("p-previously-ok")?.textContent).not.toContain("not tested yet");
+    expect(byId.get("p-previously-ok")?.textContent).toContain("ok");
+    expect(byId.get("p-stale-fail")?.textContent).not.toContain("Testing...");
+    expect(byId.get("p-stale-fail")?.textContent).toContain("failed");
     expect(byId.get("p-untested")?.textContent).toContain("not tested yet");
+
+    // Run settled: placeholder disappears, persisted results return.
+    rerender(<ServerTable profiles={profiles} probeRunning={false} resultIds={[]} />);
+    expect(byId.get("p-untested")?.textContent).not.toContain("not tested yet");
+    expect(byId.get("p-untested")?.textContent).toContain("failed");
     expect(byId.get("p-previously-failed")?.textContent).toContain("failed");
     unmount();
   });

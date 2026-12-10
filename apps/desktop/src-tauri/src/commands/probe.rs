@@ -12,7 +12,7 @@ use super::connection::connect_impl;
 use super::{AppState, CommandError, ConnectionStatus};
 use crate::probe::cycle::{
     persist_probe_samples, probe_cycle_detached, PersistOptions, ProbeOutcome, ProbeProgress,
-    ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress,
+    ProbeScope, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult, TauriProgress,
     XrayProbeTransport,
 };
 use crate::reconnect::{
@@ -167,6 +167,41 @@ pub fn candidates(conn: &Connection) -> rusqlite::Result<Vec<(String, u64, bool)
         .collect())
 }
 
+/// Best persisted replacement when the connected server is no longer present
+/// and enabled. Passing candidates (positive delay plus every enabled service
+/// profile) win first; with none, any present+enabled profile with a positive
+/// delay is used. The current id is never a target and `u64::MAX` sentinels are
+/// excluded. Lowest delay wins, id breaks ties. `None` keeps the live
+/// connection up.
+pub(crate) fn best_persisted_missing_target(
+    conn: &Connection,
+    current_id: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    let Some(current_id) = current_id else {
+        return Ok(None);
+    };
+    let pool = candidates(conn)?;
+    // `candidates()` is built from `list_present_enabled`, so membership means
+    // the connected profile is still present+enabled. Its stored latency may be
+    // a `u64::MAX` failed sentinel — that must not count as "vanished".
+    let still_present = pool.iter().any(|(id, _, _)| id == current_id);
+    if still_present {
+        return Ok(None);
+    }
+    let best = best_excluding_current(&pool, Some(current_id));
+    if best.is_some() {
+        return Ok(best);
+    }
+    // Fallback: any present+enabled profile with a positive delay, even when it
+    // fails an enabled service profile. Stale results are acceptable here; the
+    // next probe cycle re-sorts.
+    Ok(pool
+        .into_iter()
+        .filter(|(id, latency, _)| id.as_str() != current_id && *latency < u64::MAX)
+        .min_by(|left, right| (left.1, left.0.as_str()).cmp(&(right.1, right.0.as_str())))
+        .map(|(id, _, _)| id))
+}
+
 /// Emergency target when the connected server vanished from the active feed
 /// and a fresh probe result is usable. Uses the current sample for the probed
 /// server and persisted samples for everyone else; no cooldown and no
@@ -286,6 +321,9 @@ pub(crate) async fn apply_reconnect(
 /// the connection permit is touched. `failed_test` selects the instant switch
 /// path; otherwise the vanished-server path is evaluated. Both need a live
 /// connection and a concrete target before a switch is even attempted.
+/// `record_fresh` (mass cycle only) appends passing samples to
+/// `fresh_reconnect_candidates`; the current-server probe passes `false` so it
+/// never mutates the mass cycle's candidate set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProbeSwitchPlan {
     current_id: Option<String>,
@@ -298,6 +336,7 @@ async fn probe_switch_plan(
     settings: &Settings,
     event: &ProbeServerEvent,
     failed_test: bool,
+    record_fresh: bool,
 ) -> Result<Option<ProbeSwitchPlan>, CommandError> {
     if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
         return Ok(None);
@@ -370,7 +409,7 @@ async fn probe_switch_plan(
     // Only servers probed in the current cycle are eligible. A fresh sample
     // must also still belong to an active subscription before it can become a
     // reconnect target.
-    if fresh_passing {
+    if record_fresh && fresh_passing {
         let still_enabled = {
             let conn = state.inner.conn.lock().await;
             profile_repo::list_present_enabled(&conn)?
@@ -464,7 +503,7 @@ pub(crate) async fn switch_if_current_missing(
     settings: &Settings,
     event: &ProbeServerEvent,
 ) -> Result<(), CommandError> {
-    let Some(plan) = probe_switch_plan(state, settings, event, false).await? else {
+    let Some(plan) = probe_switch_plan(state, settings, event, false, true).await? else {
         return Ok(());
     };
     apply_probe_switch_plan(state, plan).await
@@ -479,7 +518,7 @@ pub(crate) async fn reconnect_on_failed_test(
     settings: &Settings,
     event: &ProbeServerEvent,
 ) -> Result<(), CommandError> {
-    let Some(plan) = probe_switch_plan(state, settings, event, true).await? else {
+    let Some(plan) = probe_switch_plan(state, settings, event, true, true).await? else {
         return Ok(());
     };
     apply_probe_switch_plan(state, plan).await
@@ -492,28 +531,63 @@ pub(crate) async fn reconnect_on_failed_test(
 pub struct ReconnectProgress {
     state: AppState,
     settings: Settings,
+    /// When `true` (mass cycle), passing samples are appended to
+    /// `fresh_reconnect_candidates`. The current-server probe sets this `false`
+    /// so it never mutates the mass cycle's candidate set; its instant failover
+    /// still reads the cached SQLite candidates.
+    record_fresh_candidates: bool,
+    /// Current probes emit a row-patch-only `probe-server` event and no run-level
+    /// progress/finished events, so testing the live server cannot mark other
+    /// rows `not tested yet`.
+    scope: ProbeScope,
 }
 
 impl ReconnectProgress {
+    /// Mass-cycle adapter: records passing samples into the shared candidate set.
     pub(crate) fn new(state: AppState, settings: Settings) -> Self {
-        Self { state, settings }
+        Self {
+            state,
+            settings,
+            record_fresh_candidates: true,
+            scope: ProbeScope::Mass,
+        }
+    }
+
+    /// Current-server adapter: read-only against `fresh_reconnect_candidates`.
+    pub(crate) fn current(state: AppState, settings: Settings) -> Self {
+        Self {
+            state,
+            settings,
+            record_fresh_candidates: false,
+            scope: ProbeScope::Current,
+        }
     }
 }
 
 impl ProbeProgress for ReconnectProgress {
     fn on_server(&self, event: &ProbeServerEvent) {
-        ProbeProgress::on_server(&TauriProgress, event);
+        match self.scope {
+            ProbeScope::Mass => ProbeProgress::on_server(&TauriProgress, event),
+            ProbeScope::Current => {
+                let mut scoped = event.clone();
+                scoped.scope = ProbeScope::Current;
+                crate::state::emit("probe-server", scoped);
+            }
+        }
         if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
             return;
         }
         let state = self.state.clone();
         let settings = self.settings.clone();
+        let record_fresh = self.record_fresh_candidates;
         let event = event.clone();
         // One task owns both decisions: both target sets are computed before
         // the permit is touched, so a no-op decision can never consume the
         // permit and suppress the other switch for the same event.
         tokio::spawn(async move {
-            let instant = match probe_switch_plan(&state, &settings, &event, true).await {
+            let instant = match probe_switch_plan(&state, &settings, &event, true, record_fresh)
+                .await
+            {
                 Ok(plan) => plan,
                 Err(error) => {
                     crate::logging::debug_error("reconnect_on_failed_test", &error);
@@ -524,7 +598,9 @@ impl ProbeProgress for ReconnectProgress {
                     return;
                 }
             };
-            let missing = match probe_switch_plan(&state, &settings, &event, false).await {
+            let missing = match probe_switch_plan(&state, &settings, &event, false, record_fresh)
+                .await
+            {
                 Ok(plan) => plan,
                 Err(error) => {
                     crate::logging::debug_error("switch_if_current_missing", &error);
@@ -551,7 +627,9 @@ impl ProbeProgress for ReconnectProgress {
     }
 
     fn on_progress(&self, tested: usize, total: usize) {
-        ProbeProgress::on_progress(&TauriProgress, tested, total);
+        if self.scope == ProbeScope::Mass {
+            ProbeProgress::on_progress(&TauriProgress, tested, total);
+        }
     }
 
     fn on_cancelled(&self) {
@@ -559,7 +637,9 @@ impl ProbeProgress for ReconnectProgress {
     }
 
     fn on_finished(&self, outcome: &ProbeOutcome) {
-        ProbeProgress::on_finished(&TauriProgress, outcome);
+        if self.scope == ProbeScope::Mass {
+            ProbeProgress::on_finished(&TauriProgress, outcome);
+        }
     }
 }
 
@@ -686,7 +766,10 @@ async fn run_profiles_impl(
 }
 
 /// Probe exactly one connected profile. Used by the periodic current-server
-/// loop; the caller holds the probe permit and owns the cancel watch.
+/// loop; the caller holds the current-probe permit and owns the current cancel
+/// watch. Passing samples are never recorded into `fresh_reconnect_candidates`
+/// (that set belongs to the mass cycle); instant failover still reads the cached
+/// SQLite candidates via [`ReconnectProgress::current`].
 pub(crate) async fn run_current_impl(
     state: &AppState,
     profile_id: &str,
@@ -863,6 +946,21 @@ mod tests {
     }
 
     #[test]
+    fn present_current_with_failed_result_is_not_an_absent_recovery_target() {
+        let conn = conn_with_profiles();
+        // Current is still present+enabled but has no positive delay; `fast`
+        // has a passing stored sample. Presence, not result freshness, decides
+        // whether the connected server vanished.
+        profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+            .expect("seed passing fast");
+        assert_eq!(
+            best_persisted_missing_target(&conn, Some("current"))
+                .expect("best missing target"),
+            None
+        );
+    }
+
+    #[test]
     fn profile_payload_includes_enabled_service_results() {
         let conn = conn_with_profiles();
         conn.execute(
@@ -924,6 +1022,7 @@ mod tests {
             status: ProbeServerStatus::Done,
             latency_ms: latency,
             service_results: vec![],
+            ..Default::default()
         }
     }
 
@@ -1172,6 +1271,7 @@ mod tests {
             &settings,
             &done_event("fast", Some(5)),
             false,
+            true,
         )
         .await
         .expect("plan");
@@ -1197,8 +1297,9 @@ mod tests {
             status: ProbeServerStatus::Done,
             latency_ms: Some(5),
             service_results: vec![],
+            ..Default::default()
         };
-        let plan = probe_switch_plan(&state, &settings, &fresh_fast, false)
+        let plan = probe_switch_plan(&state, &settings, &fresh_fast, false, true)
             .await
             .expect("fresh sample plan");
         assert!(plan.is_none(), "current is still present");
@@ -1209,6 +1310,35 @@ mod tests {
 
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.profile_id.as_deref(), Some("fast"));
+    }
+
+    /// The current-server probe must not mutate the mass cycle's
+    /// `fresh_reconnect_candidates`: a passing sample with `record_fresh=false`
+    /// leaves the shared set untouched, while the mass cycle still records it.
+    #[tokio::test]
+    async fn current_probe_does_not_record_fresh_candidates() {
+        let (_dir, _listener, state, settings, stopped, _now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        let _mass_cancel = state.start_probe();
+        // A passing sample for a non-connected server with `record_fresh=false`
+        // (current-server path) must not append to the candidate set.
+        let _ = probe_switch_plan(&state, &settings, &done_event("fast", Some(5)), false, false)
+            .await
+            .expect("read-only plan");
+        assert!(
+            state.fresh_reconnect_candidates().is_empty(),
+            "current probe must not write mass candidates: {:?}",
+            state.fresh_reconnect_candidates()
+        );
+        // The mass cycle (record_fresh=true) still records the same sample.
+        let _ = probe_switch_plan(&state, &settings, &done_event("fast", Some(5)), false, true)
+            .await
+            .expect("mass plan");
+        assert_eq!(
+            state.fresh_reconnect_candidates(),
+            vec![("fast".to_string(), 5, true)],
+            "mass cycle records the passing sample"
+        );
     }
 
     /// A no-op decision must not consume the permit and suppress a real switch:
@@ -1273,7 +1403,7 @@ mod tests {
                 .push(("fast".to_string(), 100, true));
         }
 
-        let plan = probe_switch_plan(&state, &settings, &done_event("fast", Some(100)), false)
+        let plan = probe_switch_plan(&state, &settings, &done_event("fast", Some(100)), false, true)
             .await
             .expect("missing target plan");
         assert!(plan.is_some());
@@ -1305,10 +1435,10 @@ mod tests {
                 .push(("fast".to_string(), 5, true));
         }
         let permit = state.connection_permit().expect("hold connection permit");
-        let instant = probe_switch_plan(&state, &settings, &failed_event("current"), true)
+        let instant = probe_switch_plan(&state, &settings, &failed_event("current"), true, true)
             .await
             .expect("instant plan before permit");
-        let missing = probe_switch_plan(&state, &settings, &failed_event("current"), false)
+        let missing = probe_switch_plan(&state, &settings, &failed_event("current"), false, true)
             .await
             .expect("missing plan before permit");
         assert_eq!(instant.as_ref().map(|plan| plan.target.as_str()), Some("fast"));
@@ -1343,10 +1473,10 @@ mod tests {
                 .expect("remove current from feed");
         }
         let permit2 = state2.connection_permit().expect("hold connection permit");
-        let instant2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), true)
+        let instant2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), true, true)
             .await
             .expect("instant no-op before permit");
-        let missing2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), false)
+        let missing2 = probe_switch_plan(&state2, &settings2, &done_event("other", Some(5)), false, true)
             .await
             .expect("missing plan before permit");
         assert!(instant2.is_none());

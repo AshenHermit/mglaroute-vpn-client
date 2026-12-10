@@ -112,6 +112,7 @@ export const SettingsSchema = z.object({
   testCurrentServerIntervalSeconds: z.number().int(),
   testTimeoutMs: z.number().int(),
   serviceProbeBodyBytes: z.number().int(),
+  serviceSuccessStatusCodes: z.string(),
   // Default keeps older callers valid; settings_get always returns the field.
   testConcurrency: testConcurrency.default(defaults.test_concurrency),
   autoReconnectEnabled: z.boolean(),
@@ -138,6 +139,7 @@ export const DEFAULT_SETTINGS: Settings = {
   testCurrentServerIntervalSeconds: defaults.test_current_server_interval_seconds,
   testTimeoutMs: defaults.test_timeout_ms,
   serviceProbeBodyBytes: defaults.service_probe_body_bytes,
+  serviceSuccessStatusCodes: defaults.service_success_status_codes,
   testConcurrency: defaults.test_concurrency,
   autoReconnectEnabled: defaults.auto_reconnect_enabled,
   reconnectCooldownSeconds: defaults.reconnect_cooldown_seconds,
@@ -182,8 +184,13 @@ export const ProbeServerEventSchema = z.object({
   status: z.enum(["testing", "done", "failed", "cancelled"]),
   latencyMs: z.number().int().nullable(),
   serviceResults: z.array(ProbeServiceResultSchema),
+  // `current` probes patch only their own row; older events without the field
+  // are mass-cycle events.
+  scope: z.enum(["mass", "current"]).default("mass"),
 });
 export type ProbeServerEvent = z.infer<typeof ProbeServerEventSchema>;
+/** Pre-parse shape: `scope` may be absent on older payloads and in tests. */
+export type ProbeServerEventInput = z.input<typeof ProbeServerEventSchema>;
 
 export const ProbeResultSchema = z.object({
   tested: z.number().int(),

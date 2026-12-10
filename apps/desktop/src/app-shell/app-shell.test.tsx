@@ -85,6 +85,7 @@ describe("AppShell", () => {
         notice: null,
         probeTesting: false,
         probeTestingIds: [],
+        probeResultIds: [],
         probeTested: 0,
         probeTotal: 0,
         lastProbeFinishedAt: null,

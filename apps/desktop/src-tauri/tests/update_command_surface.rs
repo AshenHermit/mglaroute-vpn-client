@@ -72,7 +72,7 @@ fn install_source_serializes_domains_before_cleanup() {
     let cleanup = source
         .find("cleanup(")
         .expect("install must call shared lifecycle cleanup");
-    for guard in ["connection_guard", "probe_guard", "mutation_guard"] {
+    for guard in ["connection_guard", "probe_guard", "current_probe_guard", "mutation_guard"] {
         let acquired = try_acquire_position(&source, guard);
         assert!(
             acquired < cleanup,
@@ -118,7 +118,7 @@ fn install_source_waits_for_all_domain_permits_with_one_shot_removed() {
         );
         acquisitions += 1;
     }
-    assert_eq!(acquisitions, 3, "all three domain guards must use bounded wait");
+    assert_eq!(acquisitions, 4, "all four domain guards must use bounded wait");
     assert!(
         source.contains("Duration::from_secs(2)"),
         "bounded wait must have a two-second deadline"
@@ -128,7 +128,7 @@ fn install_source_waits_for_all_domain_permits_with_one_shot_removed() {
         "bounded wait must sleep briefly between retries"
     );
 
-    for guard in ["connection_guard", "probe_guard", "mutation_guard"] {
+    for guard in ["connection_guard", "probe_guard", "current_probe_guard", "mutation_guard"] {
         let acquired = try_acquire_position(&source, guard);
         assert!(
             acquired < cleanup,

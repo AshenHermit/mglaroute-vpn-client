@@ -112,7 +112,26 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             )?;
         }
     }
-    tx.execute_batch("PRAGMA user_version = 6;")?;
+    let has_success_status_codes = if has_settings_table {
+        let mut stmt = tx.prepare("PRAGMA table_info(settings)")?;
+        let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in columns {
+            if name? == "service_success_status_codes" {
+                found = true;
+                break;
+            }
+        }
+        found
+    } else {
+        false
+    };
+    if has_settings_table && !has_success_status_codes {
+        tx.execute_batch(
+            "ALTER TABLE settings ADD COLUMN service_success_status_codes TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    tx.execute_batch("PRAGMA user_version = 7;")?;
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.commit()
 }
@@ -146,7 +165,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let value: i64 = conn
             .query_row(
                 "SELECT test_concurrency FROM settings WHERE id = 1",
@@ -184,7 +203,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let value: i64 = conn
             .query_row(
                 "SELECT service_probe_body_bytes FROM settings WHERE id = 1",
@@ -219,7 +238,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let value: i64 = conn
             .query_row(
                 "SELECT reconnect_instant_on_failed_test FROM settings WHERE id = 1",
@@ -257,7 +276,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let settings = super::repos::settings_repo::get(&conn).unwrap();
         assert!(!settings.test_current_server_enabled);
         assert_eq!(settings.test_current_server_interval_seconds, 30);
@@ -315,7 +334,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let result = super::repos::profile_repo::list_service_results(&conn).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].latency_ms, None);
@@ -338,5 +357,58 @@ mod tests {
         assert_eq!(result[0].latency_ms, Some(123));
         assert_eq!(result[0].failure_code.as_deref(), Some("body_too_short"));
         assert_eq!(result[0].message.as_deref(), Some("Response body was too short"));
+    }
+
+    #[test]
+    fn migrates_v6_settings_to_success_status_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join("v6.db")).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 6;
+             CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1),
+               auto_refetch_enabled INTEGER NOT NULL DEFAULT 0,
+               refetch_interval_minutes INTEGER NOT NULL DEFAULT 15,
+               auto_test_enabled INTEGER NOT NULL DEFAULT 0,
+               test_interval_minutes INTEGER NOT NULL DEFAULT 15,
+               test_timeout_ms INTEGER NOT NULL DEFAULT 5000,
+               service_probe_body_bytes INTEGER NOT NULL DEFAULT 32768,
+               test_concurrency INTEGER NOT NULL DEFAULT 10,
+               auto_reconnect_enabled INTEGER NOT NULL DEFAULT 0,
+               reconnect_cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+               reconnect_instant_on_failed_test INTEGER NOT NULL DEFAULT 0,
+               test_current_server_enabled INTEGER NOT NULL DEFAULT 0,
+               test_current_server_interval_seconds INTEGER NOT NULL DEFAULT 30,
+               ping_url TEXT NOT NULL DEFAULT 'x',
+               local_proxy_port INTEGER NOT NULL DEFAULT 10808,
+               proxy_exclusions TEXT NOT NULL DEFAULT '[]',
+               system_proxy_enabled INTEGER NOT NULL DEFAULT 1);
+             INSERT INTO settings (id) VALUES (1);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+        let value: String = conn
+            .query_row(
+                "SELECT service_success_status_codes FROM settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "");
+
+        // Migration is idempotent on an already-current database.
+        migrate(&conn).unwrap();
+        let value: String = conn
+            .query_row(
+                "SELECT service_success_status_codes FROM settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "");
     }
 }

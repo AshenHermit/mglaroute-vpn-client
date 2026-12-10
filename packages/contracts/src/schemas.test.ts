@@ -146,6 +146,7 @@ describe("contract schemas", () => {
         testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
         serviceProbeBodyBytes: 32768,
+        serviceSuccessStatusCodes: "",
         autoReconnectEnabled: false,
         reconnectCooldownSeconds: 60,
         reconnectInstantOnFailedTest: false,
@@ -166,6 +167,7 @@ describe("contract schemas", () => {
         testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
         serviceProbeBodyBytes: 32768,
+        serviceSuccessStatusCodes: "200,204",
         autoReconnectEnabled: true,
         reconnectCooldownSeconds: 60,
         reconnectInstantOnFailedTest: true,
@@ -190,6 +192,11 @@ describe("contract schemas", () => {
     });
     expect(() => SettingsPatchSchema.parse({ serviceProbeBodyBytes: "32768" })).toThrow();
     expect(() => SettingsPatchSchema.parse({ serviceProbeBodyBytes: 1.5 })).toThrow();
+
+    expect(SettingsPatchSchema.parse({ serviceSuccessStatusCodes: "200,204" })).toEqual({
+      serviceSuccessStatusCodes: "200,204",
+    });
+    expect(() => SettingsPatchSchema.parse({ serviceSuccessStatusCodes: 200 })).toThrow();
 
     for (const status of ["disconnected", "connecting", "connected", "faulted"] as const) {
       expect(
@@ -222,6 +229,7 @@ describe("contract schemas", () => {
       status: "done",
       latencyMs: 12,
       serviceResults: [{ serviceProfileId: "svc-1", reachable: true }],
+      scope: "mass",
     });
     expect(
       ProbeServerEventSchema.parse({
@@ -231,6 +239,15 @@ describe("contract schemas", () => {
         serviceResults: [],
       }).status,
     ).toBe("cancelled");
+    expect(
+      ProbeServerEventSchema.parse({
+        profileId: "p-3",
+        status: "testing",
+        latencyMs: null,
+        serviceResults: [],
+        scope: "current",
+      }).scope,
+    ).toBe("current");
 
     expect(
       ProfileSchema.parse({

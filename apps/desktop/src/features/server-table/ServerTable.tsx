@@ -14,7 +14,12 @@ type ServerTableProps = {
   profiles: Profile[];
   /** Ids currently being probed, supplied by the probe UI. */
   testingIds?: string[];
-  /** True while a probe cycle is active; untested rows get a placeholder. */
+  /**
+   * Ids that already settled in the current run (session-only, supplied by the
+   * probe UI). While a run is active, rows outside this set are pending.
+   */
+  resultIds?: string[];
+  /** True while a probe cycle is active; pending rows get a placeholder. */
   probeRunning?: boolean;
   /** Session-only active target; drives the next Connect while disconnected. */
   selectedId?: string | null;
@@ -34,17 +39,14 @@ function isFailed(profile: Profile): boolean {
   );
 }
 
-function hasResult(profile: Profile): boolean {
-  return profile.latencyMs !== null && profile.latencyMs > 0;
-}
-
 const iconButtonClass =
-  "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
+  "inline-flex h-11 w-8 min-w-0 shrink-0 touch-manipulation items-center justify-center rounded-xl text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-11";
 
 /** Pure presentation: eligibility and reconnect decisions stay in Rust. */
 export function ServerTable({
   profiles,
   testingIds,
+  resultIds,
   probeRunning = false,
   selectedId,
   connectedId,
@@ -53,6 +55,7 @@ export function ServerTable({
   onOpenDetails,
 }: ServerTableProps) {
   const testing = new Set(testingIds ?? []);
+  const settled = new Set(resultIds ?? []);
   const activeId = connectedId ?? selectedId;
   const favoriteIds = new Set(favorites);
   const sorted = [...profiles].sort((left, right) => {
@@ -67,7 +70,7 @@ export function ServerTable({
   return (
     <div
       data-testid="server-rows"
-      className="min-h-0 w-full flex-1 overflow-y-auto [&_td]:px-2 [&_th]:px-2 @min-[640px]:[&_td]:px-3 @min-[640px]:[&_th]:px-3"
+      className="min-h-0 w-full flex-1 overflow-y-auto [&_td]:px-2 [&_th]:px-2 @min-[640px]:[&_td]:px-3 @min-[640px]:[&_th]:px-3 rounded-xl"
     >
       <Table aria-label="Servers" className="table-fixed">
         <colgroup>
@@ -78,9 +81,9 @@ export function ServerTable({
           <col className="w-[64px] @min-[640px]:w-[70px]" />
           <col className="hidden @min-[640px]:table-column w-[120px] @min-[640px]:w-[120px]" />
         </colgroup>
-        <TableHead className="sticky top-0 z-10">
-          <TableRow>
-            <TableHeaderCell className="whitespace-nowrap" />
+        <TableHead className="sticky top-0 z-10 [&_th]:bg-muted">
+          <TableRow className="border-none">
+            <TableHeaderCell className="whitespace-nowrap rounded-tl-xl rounded-bl-xl" />
             <TableHeaderCell className="whitespace-nowrap">
               Server
             </TableHeaderCell>
@@ -90,10 +93,10 @@ export function ServerTable({
             <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               Address
             </TableHeaderCell>
-            <TableHeaderCell className="whitespace-nowrap">
+            <TableHeaderCell className="whitespace-nowrap rounded-tr-xl rounded-br-xl @min-[640px]:rounded-none">
               Delay
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell rounded-tr-xl rounded-br-xl">
               State
             </TableHeaderCell>
           </TableRow>
@@ -109,8 +112,14 @@ export function ServerTable({
             sorted.map((profile) => {
               const failed = isFailed(profile);
               const isTesting = testing.has(profile.id);
+              // Pending in the current run: no terminal result yet, whatever
+              // the persisted result was before this run started.
               const notTestedYet =
-                probeRunning && !isTesting && !hasResult(profile) && !profile.checkedAt;
+                probeRunning && !isTesting && !settled.has(profile.id);
+              // Previously measured rows keep their stored availability and
+              // delay while pending this run; only State marks them pending.
+              const pendingWithDelay =
+                notTestedYet && profile.latencyMs !== null && profile.latencyMs > 0;
               const isConnected = connectedId === profile.id;
               const isActive = activeId === profile.id;
               const isFavorite = favoriteIds.has(profile.id);
@@ -137,7 +146,7 @@ export function ServerTable({
                   data-profile-id={profile.id}
                   data-active={isActive ? "true" : "false"}
                   className={`${isActive ? "bg-muted" : ""} ${
-                    failed || notTestedYet
+                    failed || (notTestedYet && !pendingWithDelay)
                       ? "opacity-60 text-muted-foreground"
                       : ""
                   }`}
@@ -151,7 +160,7 @@ export function ServerTable({
                       aria-label={label}
                       onClick={() => onSelect?.(profile.id)}
                       className={cn(
-                        "inline-flex h-11 w-11 touch-manipulation items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                        "inline-flex h-11 w-11 touch-manipulation items-center justify-center rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                         buttonClass,
                       )}
                     >
@@ -202,7 +211,7 @@ export function ServerTable({
                   <TableCell className="whitespace-nowrap">
                     {isTesting
                       ? "…"
-                      : notTestedYet
+                      : notTestedYet && !pendingWithDelay
                         ? "—"
                         : failed
                           ? "—"

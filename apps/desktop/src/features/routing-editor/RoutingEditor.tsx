@@ -245,7 +245,7 @@ export function RoutingEditor() {
             {profiles.length === 0 ? (
               <p className="mt-3 text-sm text-muted-foreground">No routing profiles yet.</p>
             ) : (
-              <ul className="mt-3 divide-y divide-border rounded-md border border-border">
+              <ul className="mt-3 divide-y divide-border rounded-xl border border-border">
                 {profiles.map((profile) => (
                   <li key={profile.id} className="flex flex-wrap items-center gap-2 p-2">
                     <Button
@@ -336,7 +336,7 @@ export function RoutingEditor() {
         )}
 
         {draft && (
-          <div className="mt-4 grid gap-3 rounded-md border border-border p-3 @lg:grid-cols-2">
+          <div className="mt-4 grid gap-3 rounded-xl border border-border p-3 @lg:grid-cols-2">
             <div className="min-w-0">
               <label htmlFor="routing-rule-remark" className="mb-1 block text-xs text-muted-foreground">
                 Remark

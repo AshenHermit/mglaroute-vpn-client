@@ -19,7 +19,7 @@ use crate::core::job::JobHandle;
 use crate::core::snapshot::ConfigSnapshot;
 use crate::core::supervisor::{spawn_with_dir, wait_for_port};
 use crate::probe::temp::ProbeTempFiles;
-use crate::probe::{check_service_profile, measure_delay};
+use crate::probe::{check_service_profile, measure_delay, parse_status_codes};
 use crate::storage::models::{Profile, ServiceProfile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo};
 
@@ -84,6 +84,29 @@ pub struct ProbeServerEvent {
     pub status: ProbeServerStatus,
     pub latency_ms: Option<u64>,
     pub service_results: Vec<ProbeServiceResult>,
+    /// `current` events patch only their row; `mass` events drive run state.
+    #[serde(default)]
+    pub scope: ProbeScope,
+}
+
+impl Default for ProbeServerEvent {
+    fn default() -> Self {
+        Self {
+            profile_id: String::new(),
+            status: ProbeServerStatus::Testing,
+            latency_ms: None,
+            service_results: Vec::new(),
+            scope: ProbeScope::Mass,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProbeScope {
+    #[default]
+    Mass,
+    Current,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -252,6 +275,7 @@ fn tracked_probe<'a>(
             status: ProbeServerStatus::Testing,
             latency_ms: None,
             service_results: Vec::new(),
+            ..Default::default()
         });
         // Exactly one terminal event per started profile. A cancelled future
         // gets `cancelled`; infrastructure errors are retried by
@@ -281,6 +305,7 @@ fn tracked_probe<'a>(
                 .as_ref()
                 .map(|sample| sample.service_results.clone())
                 .unwrap_or_default(),
+            ..Default::default()
         });
         Ok(sample)
     })
@@ -499,6 +524,7 @@ async fn probe_http_phase(
     }
     let timeout = Duration::from_millis(settings.test_timeout_ms.max(1) as u64);
     let body_bytes = settings.service_probe_body_bytes.clamp(0, 1_048_576) as usize;
+    let accepted_codes = parse_status_codes(&settings.service_success_status_codes);
     let http = async {
         let latency_ms = measure_delay(proxy_url, &settings.ping_url, timeout).await;
         let mut service_results = Vec::with_capacity(services.len());
@@ -506,7 +532,8 @@ async fn probe_http_phase(
             // Malformed stored JSON yields no URLs; the check then fails the
             // service without exposing its contents.
             let urls = serde_json::from_str::<Vec<String>>(&service.test_urls).unwrap_or_default();
-            let outcome = check_service_profile(&urls, proxy_url, timeout, body_bytes).await;
+            let outcome =
+                check_service_profile(&urls, proxy_url, timeout, body_bytes, &accepted_codes).await;
             service_results.push(ProbeServiceResult {
                 service_profile_id: service.id.clone(),
                 reachable: outcome.reachable,

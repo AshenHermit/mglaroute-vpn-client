@@ -277,6 +277,7 @@ mod tests {
                     message: None,
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 

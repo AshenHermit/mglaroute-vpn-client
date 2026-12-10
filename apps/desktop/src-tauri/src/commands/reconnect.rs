@@ -13,7 +13,7 @@ use crate::probe::scheduler::{
 };
 use crate::reconnect::{decide_reconnect, ReconnectDecision};
 use crate::storage::models::Settings;
-use crate::storage::repos::settings_repo;
+use crate::storage::repos::{profile_repo, settings_repo};
 
 use super::{
      probe, AppState, CommandError, ConnectionStatus,
@@ -79,6 +79,11 @@ pub(crate) struct CurrentServerSchedule {
 /// was started. Gating failures leave `last_started` untouched so the next tick
 /// can start immediately once the conditions are met again. A settings update
 /// that enables the feature bumps the generation and clears the old timestamp.
+///
+/// Uses the independent current-probe domain (`current_probe_permit` /
+/// `start_current_probe` / `finish_current_probe`), so it runs even while the
+/// mass cycle holds `probe_permit`. A second current tick while one is already
+/// running skips: the guard is busy, no new core is spawned.
 pub(crate) async fn current_server_test_tick(state: &AppState, schedule: &mut CurrentServerSchedule) -> bool {
     let generation = state.current_server_schedule_generation();
     if schedule.generation != generation {
@@ -111,17 +116,21 @@ pub(crate) async fn current_server_test_tick(state: &AppState, schedule: &mut Cu
     let Some(profile_id) = profile_id else {
         return false;
     };
-    if state.probe_permit().is_err() {
+    // Hold the guard across the whole probe: updater shutdown waits on this
+    // domain, so dropping it before the await would let install proceed while a
+    // temporary core is still in flight.
+    let Ok(_current_permit) = state.current_probe_permit() else {
+        crate::logging::debug_code("current_server_test", "current_probe_busy");
         return false;
-    }
-    let cancel = state.start_probe();
+    };
+    let cancel = state.start_current_probe();
     schedule.last_started = Some(Instant::now());
     if let Err(error) = probe::run_current_impl(
         state,
         &profile_id,
         true,
         cancel,
-        &ReconnectProgress::new(state.clone(), settings),
+        &ReconnectProgress::current(state.clone(), settings),
     )
     .await
     {
@@ -131,13 +140,16 @@ pub(crate) async fn current_server_test_tick(state: &AppState, schedule: &mut Cu
             crate::logging::error_code(&error),
         );
     }
-    state.finish_probe();
+    state.finish_current_probe();
     true
 }
 
 /// Periodic probe of the single connected server. Ticks once a second; the
 /// user-facing `test_current_server_interval_seconds` gate owns when a run
-/// starts. Shares the probe permit with manual and mass auto-tests.
+/// starts. Owns the current-probe domain permit, independent of the mass cycle
+/// (`probe_permit`), so it runs in parallel with the auto-test cycle and a
+/// manual Run test. When the connected server drops or the feature is disabled
+/// while a run is in flight, its cancel watch is flipped so the core stops.
 pub async fn current_server_test_loop(state: AppState) {
     let mut ticker = tokio::time::interval(CURRENT_SERVER_TEST_TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -207,16 +219,32 @@ pub(crate) async fn reconnect_tick(state: &AppState) -> bool {
     // cycle the pool is empty, so persisted results from an older run cannot
     // move the connection.
     let reconnect_candidates = state.fresh_reconnect_candidates();
-    if reconnect_target(
+    let cycle_target = reconnect_target(
         current_id.as_deref(),
         current_status,
         last_switch,
         &settings,
         &reconnect_candidates,
         Utc::now(),
-    )
-    .is_none()
-    {
+    );
+    // Absent-server recovery is independent of probe cycles: when the connected
+    // profile is no longer present+enabled (refetch marked it absent, or its
+    // subscription was disabled or deleted) the tick picks the best persisted
+    // replacement. Bypasses cooldown and never records `last_switch`.
+    let missing_target = if current_status == ConnectionStatus::Connected {
+        let conn = state.inner.conn.lock().await;
+        match probe::best_persisted_missing_target(&conn, current_id.as_deref()) {
+            Ok(target) => target,
+            Err(_) => {
+                // rusqlite messages can echo inputs; log a stable code only.
+                crate::logging::warn_code("reconnect_loop", CommandError::Storage.code());
+                return false;
+            }
+        }
+    } else {
+        None
+    };
+    if cycle_target.is_none() && missing_target.is_none() {
         return false;
     }
 
@@ -233,20 +261,52 @@ pub(crate) async fn reconnect_tick(state: &AppState) -> bool {
             runtime.last_switch,
         )
     };
-    let Some(profile_id) = reconnect_target(
+    // Recompute after the permit so a user-initiated Connect or a concurrent
+    // probe switch is never overwritten. A still-valid cycle target keeps its
+    // `last_switch` contract; the absent-server target is revalidated as
+    // present+enabled and skips the cooldown write.
+    let cycle_target = reconnect_target(
         current_id.as_deref(),
         current_status,
         last_switch,
         &settings,
         &reconnect_candidates,
         Utc::now(),
-    ) else {
+    );
+    let missing_target = if cycle_target.is_none() {
+        let conn = state.inner.conn.lock().await;
+        match probe::best_persisted_missing_target(&conn, current_id.as_deref()) {
+            Ok(target) => target,
+            Err(_) => return false,
+        }
+    } else {
+        None
+    };
+    let absent_recovery = cycle_target.is_none() && missing_target.is_some();
+    let Some(profile_id) = cycle_target.or(missing_target) else {
         return false;
     };
+    if absent_recovery {
+        // Re-validate at switch time: a refetch may have changed the list while
+        // this tick was waiting for the permit.
+        let conn = state.inner.conn.lock().await;
+        let eligible = match profile_repo::list_present_enabled(&conn) {
+            Ok(profiles) => profiles.iter().any(|profile| profile.id == profile_id),
+            Err(_) => return false,
+        };
+        if !eligible {
+            return false;
+        }
+    }
     if let Err(error) = connect_impl(state, Some(profile_id)).await {
         crate::logging::debug_error("reconnect_loop", &error);
         crate::logging::warn_code("reconnect_loop", crate::logging::error_code(&error));
         return false;
+    }
+    if absent_recovery {
+        // No cooldown write: recovery from a vanished server is not periodic
+        // reconnection (matches `switch_if_current_missing`).
+        return true;
     }
     let mut runtime = state.inner.runtime.lock().await;
     runtime.last_switch = Some(Utc::now());

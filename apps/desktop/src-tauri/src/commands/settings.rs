@@ -16,6 +16,7 @@ pub struct SettingsPayload {
     pub test_current_server_interval_seconds: i64,
     pub test_timeout_ms: i64,
     pub service_probe_body_bytes: i64,
+    pub service_success_status_codes: String,
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
     pub reconnect_cooldown_seconds: i64,
@@ -37,6 +38,7 @@ impl From<Settings> for SettingsPayload {
             test_current_server_interval_seconds: value.test_current_server_interval_seconds,
             test_timeout_ms: value.test_timeout_ms,
             service_probe_body_bytes: value.service_probe_body_bytes,
+            service_success_status_codes: value.service_success_status_codes,
             test_concurrency: value.test_concurrency,
             auto_reconnect_enabled: value.auto_reconnect_enabled,
             reconnect_cooldown_seconds: value.reconnect_cooldown_seconds,
@@ -75,6 +77,7 @@ pub async fn settings_update(
     test_current_server_interval_seconds: Option<i64>,
     test_timeout_ms: Option<i64>,
     service_probe_body_bytes: Option<i64>,
+    service_success_status_codes: Option<String>,
     test_concurrency: Option<i64>,
     auto_reconnect_enabled: Option<bool>,
     reconnect_cooldown_seconds: Option<i64>,
@@ -130,6 +133,9 @@ pub async fn settings_update(
     if let Some(input) = service_probe_body_bytes {
         value.service_probe_body_bytes = clamp_service_probe_body_bytes(input);
     }
+    if let Some(input) = service_success_status_codes {
+        value.service_success_status_codes = input;
+    }
     if let Some(input) = test_concurrency {
         value.test_concurrency = input;
     }
@@ -157,6 +163,10 @@ pub async fn settings_update(
     settings_repo::update(&conn, &value)?;
     if !was_current_server_testing && value.test_current_server_enabled {
         state.reset_current_server_schedule();
+    } else if was_current_server_testing && !value.test_current_server_enabled {
+        // Feature turned off: stop any in-flight current-server probe. This is
+        // the current domain's own cancel, independent of the mass cycle.
+        state.cancel_current_probe();
     }
     Ok(value.into())
 }

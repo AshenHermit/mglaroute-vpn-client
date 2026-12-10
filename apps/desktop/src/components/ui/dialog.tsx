@@ -48,7 +48,7 @@ export function Dialog({
             </DialogPrimitive.Title>
             <DialogPrimitive.Close
               aria-label={closeLabel}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl px-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             >
               ×
             </DialogPrimitive.Close>
