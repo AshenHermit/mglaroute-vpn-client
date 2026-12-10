@@ -66,7 +66,9 @@ pub fn decode_test_urls(raw: &str) -> Vec<ServiceTestUrl> {
 pub fn validate_test_urls(urls: &[ServiceTestUrl]) -> bool {
     !urls.is_empty()
         && urls.iter().all(|entry| {
-            entry.url.starts_with("https://") && reqwest::Url::parse(&entry.url).is_ok()
+            entry.url.starts_with("https://")
+                && reqwest::Url::parse(&entry.url).is_ok()
+                && !(entry.custom_bytes && entry.body_bytes.is_none())
         })
 }
 
@@ -211,6 +213,13 @@ mod tests {
         assert!(!json.contains("bodyBytes"));
         assert!(!json.contains("successCodes"));
         assert!(json.contains("\"deepProbe\":true"));
+
+        let clamped = vec![super::ServiceTestUrl {
+            custom_bytes: true,
+            ..urls[0].clone()
+        }];
+        let json = super::canonical_test_urls_json(&clamped).unwrap();
+        assert!(json.contains("\"bodyBytes\":1048576"));
     }
 
     #[test]
@@ -226,9 +235,15 @@ mod tests {
         assert!(super::validate_test_urls(&[good.clone()]));
         let bad = super::ServiceTestUrl {
             url: "http://a.example".to_string(),
-            ..good
+            ..good.clone()
         };
         assert!(!super::validate_test_urls(&[]));
         assert!(!super::validate_test_urls(&[bad]));
+        let missing_bytes = super::ServiceTestUrl {
+            custom_bytes: true,
+            body_bytes: None,
+            ..good
+        };
+        assert!(!super::validate_test_urls(&[missing_bytes]));
     }
 }
