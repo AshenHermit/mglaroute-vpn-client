@@ -57,7 +57,6 @@ const RoutingProfileCreateArgsSchema = z.object({ name: z.string() });
 const RoutingProfileUpdateArgsSchema = z.object({
   id: z.string(),
   name: z.string(),
-  enabled: z.boolean(),
 });
 
 const RoutingRuleListArgsSchema = z.object({ profileId: z.string() });

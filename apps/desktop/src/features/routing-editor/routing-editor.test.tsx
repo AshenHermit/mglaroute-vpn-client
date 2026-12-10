@@ -13,7 +13,6 @@ const profiles = [
   {
     id: "rp-1",
     name: "Bypass local",
-    enabled: true,
     isActive: true,
     sort: 0,
     createdAt: timestamp,
@@ -22,7 +21,6 @@ const profiles = [
   {
     id: "rp-2",
     name: "Proxy all",
-    enabled: true,
     isActive: false,
     sort: 1,
     createdAt: timestamp,

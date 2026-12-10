@@ -49,4 +49,11 @@ describe("COMMANDS", () => {
     expect(COMMANDS.settings_get.args.parse({})).toEqual({});
     expect(COMMANDS.update_check.args.parse({})).toEqual({});
   });
+
+  it("accepts routing_profile_update args without enabled", () => {
+    expect(COMMANDS.routing_profile_update.args.parse({ id: "rp-1", name: "Renamed" })).toEqual({
+      id: "rp-1",
+      name: "Renamed",
+    });
+  });
 });

@@ -341,37 +341,27 @@ describe("contract schemas", () => {
     expect(() => AntiDpiStatusSchema.parse({ status: "enabled" })).toThrow();
   });
 
-  it("parses a routing profile payload", () => {
-    expect(
-      RoutingProfileSchema.parse({
-        id: "rp-1",
-        name: "Bypass local",
-        enabled: true,
-        isActive: false,
-        sort: 0,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      }),
-    ).toEqual({
+  it("parses a routing profile payload without enabled", () => {
+    const profile = {
       id: "rp-1",
       name: "Bypass local",
-      enabled: true,
       isActive: false,
       sort: 0,
       createdAt: timestamp,
       updatedAt: timestamp,
-    });
-    expect(() =>
-      RoutingProfileSchema.parse({
+    };
+    expect(RoutingProfileSchema.parse(profile)).toEqual(profile);
+    expect(RoutingProfileSchema.safeParse({ ...profile, enabled: true }).success).toBe(true);
+    expect(
+      RoutingProfileSchema.safeParse({
         id: "rp-1",
         name: "Bypass local",
-        enabled: true,
         is_active: false,
         sort: 0,
         createdAt: timestamp,
         updatedAt: timestamp,
-      }),
-    ).toThrow();
+      }).success,
+    ).toBe(false);
   });
 
   it("parses routing rules with proxy/direct/block and rejects unknown outbound", () => {
