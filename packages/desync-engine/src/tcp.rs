@@ -104,7 +104,7 @@ impl<'t, T: Transport> TcpClient<'t, T> {
                 self.t.peer().0,
                 seg.ttl,
                 true,
-                0,
+                seg.ip_id,
                 self.t.local_port(),
                 self.t.peer().1,
                 seg.seq,

@@ -68,8 +68,8 @@ fn send_plan_emits_one_packet_per_segment_in_order() {
     let _ = t.take_outbox(); // drop SYN/ACK
 
     let segs = vec![
-        OutSegment { seq: 1001, ttl: 64, ts_val: 400, data: b"aa".to_vec(), fake: false },
-        OutSegment { seq: 1003, ttl: 3, ts_val: 500, data: b"ff".to_vec(), fake: true },
+        OutSegment { seq: 1001, ttl: 64, ts_val: 400, data: b"aa".to_vec(), fake: false, ip_id: 0 },
+        OutSegment { seq: 1003, ttl: 3, ts_val: 500, data: b"ff".to_vec(), fake: true, ip_id: 0 },
     ];
     c.send_plan(&segs).expect("send");
     let out = t.take_outbox();
@@ -96,7 +96,7 @@ fn read_returns_server_payload_after_plan() {
     c.connect(Duration::from_millis(500)).expect("connect");
     let _ = t.take_outbox();
 
-    let segs = vec![OutSegment { seq: 1001, ttl: 64, ts_val: 400, data: b"hi".to_vec(), fake: false }];
+    let segs = vec![OutSegment { seq: 1001, ttl: 64, ts_val: 400, data: b"hi".to_vec(), fake: false, ip_id: 0 }];
     c.send_plan(&segs).expect("send");
 
     // Server replies with payload "SH" (a fake ServerHello prefix).
