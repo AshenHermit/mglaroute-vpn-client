@@ -1,4 +1,4 @@
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY,
@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS settings (
     test_timeout_ms INTEGER NOT NULL DEFAULT 5000,
     service_probe_body_bytes INTEGER NOT NULL DEFAULT 32768,
     service_success_status_codes TEXT NOT NULL DEFAULT '',
+    service_probe_deep_enabled INTEGER NOT NULL DEFAULT 1,
     test_concurrency INTEGER NOT NULL DEFAULT 10,
     auto_reconnect_enabled INTEGER NOT NULL DEFAULT 0,
     reconnect_cooldown_seconds INTEGER NOT NULL DEFAULT 60,

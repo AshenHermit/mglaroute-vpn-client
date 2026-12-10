@@ -17,6 +17,7 @@ pub struct SettingsPayload {
     pub test_timeout_ms: i64,
     pub service_probe_body_bytes: i64,
     pub service_success_status_codes: String,
+    pub service_probe_deep_enabled: bool,
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
     pub reconnect_cooldown_seconds: i64,
@@ -39,6 +40,7 @@ impl From<Settings> for SettingsPayload {
             test_timeout_ms: value.test_timeout_ms,
             service_probe_body_bytes: value.service_probe_body_bytes,
             service_success_status_codes: value.service_success_status_codes,
+            service_probe_deep_enabled: value.service_probe_deep_enabled,
             test_concurrency: value.test_concurrency,
             auto_reconnect_enabled: value.auto_reconnect_enabled,
             reconnect_cooldown_seconds: value.reconnect_cooldown_seconds,
@@ -78,6 +80,7 @@ pub async fn settings_update(
     test_timeout_ms: Option<i64>,
     service_probe_body_bytes: Option<i64>,
     service_success_status_codes: Option<String>,
+    service_probe_deep_enabled: Option<bool>,
     test_concurrency: Option<i64>,
     auto_reconnect_enabled: Option<bool>,
     reconnect_cooldown_seconds: Option<i64>,
@@ -135,6 +138,9 @@ pub async fn settings_update(
     }
     if let Some(input) = service_success_status_codes {
         value.service_success_status_codes = input;
+    }
+    if let Some(input) = service_probe_deep_enabled {
+        value.service_probe_deep_enabled = input;
     }
     if let Some(input) = test_concurrency {
         value.test_concurrency = input;
