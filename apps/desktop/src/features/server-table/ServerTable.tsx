@@ -83,7 +83,7 @@ export function ServerTable({
         </colgroup>
         <TableHead className="sticky top-0 z-10 [&_th]:bg-muted">
           <TableRow className="border-none">
-            <TableHeaderCell className="whitespace-nowrap rounded-tl-xl rounded-bl-xl" />
+            <TableHeaderCell className="whitespace-nowrap rounded-tl-xl" />
             <TableHeaderCell className="whitespace-nowrap">
               Server
             </TableHeaderCell>
@@ -93,10 +93,10 @@ export function ServerTable({
             <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell">
               Address
             </TableHeaderCell>
-            <TableHeaderCell className="whitespace-nowrap rounded-tr-xl rounded-br-xl @min-[640px]:rounded-none">
+            <TableHeaderCell className="whitespace-nowrap rounded-tr-xl @min-[640px]:rounded-none">
               Delay
             </TableHeaderCell>
-            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell rounded-tr-xl rounded-br-xl">
+            <TableHeaderCell className="hidden whitespace-nowrap @min-[640px]:table-cell rounded-tr-xl">
               State
             </TableHeaderCell>
           </TableRow>

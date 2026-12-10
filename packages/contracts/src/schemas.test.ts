@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import defaults from "../../../apps/desktop/src-tauri/src/storage/defaults.json";
 import {
@@ -14,6 +15,7 @@ import {
   RoutingProfileSchema,
   RoutingRuleSchema,
   ServiceProfileSchema,
+  ServiceTestUrlSchema,
   SettingsPatchSchema,
   SettingsSchema,
   SubscriptionSchema,
@@ -96,7 +98,7 @@ describe("contract schemas", () => {
     ).toThrow();
   });
 
-  it("requires testUrls to be a canonical string list", () => {
+  it("requires testUrls to be a canonical rich entry list", () => {
     const base = {
       id: "sp",
       name: "YouTube",
@@ -105,13 +107,53 @@ describe("contract schemas", () => {
       createdAt: timestamp,
       updatedAt: timestamp,
     };
-    expect(ServiceProfileSchema.parse({ ...base, testUrls: ["https://www.youtube.com"] }).testUrls).toEqual([
-      "https://www.youtube.com",
+    expect(ServiceProfileSchema.parse({ ...base, testUrls: [{ url: "https://www.youtube.com" }] }).testUrls).toEqual([
+      {
+        url: "https://www.youtube.com",
+        deepProbe: true,
+        customBytes: false,
+        customSuccessCodes: false,
+      },
     ]);
     expect(() =>
-      ServiceProfileSchema.parse({ ...base, testUrls: '["https://www.youtube.com"]' }),
+      ServiceProfileSchema.parse({ ...base, testUrls: ["https://www.youtube.com"] }),
     ).toThrow();
     expect(() => ServiceProfileSchema.parse({ ...base, testUrls: "not-json" })).toThrow();
+  });
+
+  it("parses rich service test URLs with defaults and bounds", () => {
+    expect(
+      ServiceProfileSchema.parse({
+        id: "svc-1",
+        name: "Test",
+        testUrls: [{
+          url: "https://example.com",
+          deepProbe: false,
+          customBytes: true,
+          bodyBytes: 4096,
+          customSuccessCodes: true,
+          successCodes: "200,204",
+        }],
+        isEnabled: true,
+        isDefault: false,
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      }).testUrls[0].deepProbe,
+    ).toBe(false);
+
+    expect(DEFAULT_SETTINGS.serviceDeepProbeEnabled).toBe(true);
+    expect(SettingsPatchSchema.parse({ serviceDeepProbeEnabled: false })).toEqual({
+      serviceDeepProbeEnabled: false,
+    });
+    expect(() =>
+      ServiceTestUrlSchema.parse({
+        url: "https://example.com",
+        deepProbe: true,
+        customBytes: true,
+        bodyBytes: 1_048_577,
+        customSuccessCodes: false,
+      }),
+    ).toThrow();
   });
 
   it("parses all remaining command payload shapes", () => {
@@ -145,6 +187,7 @@ describe("contract schemas", () => {
         testCurrentServerEnabled: false,
         testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
+        serviceDeepProbeEnabled: true,
         serviceProbeBodyBytes: 32768,
         serviceSuccessStatusCodes: "",
         autoReconnectEnabled: false,
@@ -166,6 +209,7 @@ describe("contract schemas", () => {
         testCurrentServerEnabled: false,
         testCurrentServerIntervalSeconds: 30,
         testTimeoutMs: 5000,
+        serviceDeepProbeEnabled: true,
         serviceProbeBodyBytes: 32768,
         serviceSuccessStatusCodes: "200,204",
         autoReconnectEnabled: true,
@@ -388,10 +432,30 @@ describe("contract schemas", () => {
     expect(() => FeedServiceSchema.parse({ id: "svc-3" })).toThrow();
   });
 
+  it("keeps settings_get payload field names in lockstep with Rust", () => {
+    const rust = readFileSync(
+      "../../apps/desktop/src-tauri/src/commands/settings.rs",
+      "utf8",
+    );
+    const payloadStruct = rust.match(/pub struct SettingsPayload \{([\s\S]*?)\n\}/)?.[1];
+    expect(payloadStruct).toBeDefined();
+
+    const rustFields = [...payloadStruct!.matchAll(/(?:#\[serde\(rename = "([^"]+)"\)\]\s*)?pub (\w+):/g)]
+      .map((match) => match[1] ?? match[2].replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()))
+      .sort();
+
+    expect(rustFields).toEqual(Object.keys(SettingsSchema.shape).sort());
+  });
+
   it("keeps DEFAULT_SETTINGS in lockstep with the embedded JSON defaults", () => {
     expect(SettingsSchema.safeParse(DEFAULT_SETTINGS).success).toBe(true);
 
-    const toCamelCase = (key: string) => key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+    // One persisted key intentionally diverges from a mechanical snake_case
+    // conversion: service_probe_deep_enabled -> serviceDeepProbeEnabled.
+    const contractKeys: Record<string, string> = {
+      service_probe_deep_enabled: "serviceDeepProbeEnabled",
+    };
+    const toCamelCase = (key: string) => contractKeys[key] ?? key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
     const source = defaults as Record<string, unknown>;
     const derived: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(source)) derived[toCamelCase(key)] = value;

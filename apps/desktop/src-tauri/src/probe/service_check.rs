@@ -2,6 +2,15 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+/// Fully resolved per-URL service probe rule. `accepted_codes` empty means any
+/// 2xx; `body_bytes` zero keeps a status-only check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedServiceUrl {
+    pub url: String,
+    pub body_bytes: usize,
+    pub accepted_codes: Vec<u16>,
+}
+
 /// Parse a comma-separated list of HTTP status codes. Tokens are trimmed and
 /// parsed as `u16`; only `100..=599` is kept. Invalid, out-of-range and
 /// duplicate codes are dropped. Empty or whitespace-only input yields an empty
@@ -54,15 +63,13 @@ enum UrlCheckFailure {
 
 /// Check every URL in a service profile through the same explicit proxy.
 /// `reachable` is true only when the list is non-empty and every URL returns
-/// an accepted status code (2xx when `accepted_codes` is empty) and, when
+/// an accepted status code (2xx when its accepted list is empty) and, when its
 /// `body_bytes` is positive, delivers at least that many body bytes. Failures
 /// map to stable codes and fixed safe messages.
 pub async fn check_service_profile(
-    urls: &[String],
+    urls: &[ResolvedServiceUrl],
     proxy_url: &str,
     timeout: Duration,
-    body_bytes: usize,
-    accepted_codes: &[u16],
 ) -> ServiceCheckOutcome {
     let started = Instant::now();
     let latency = || started.elapsed().as_millis() as u64;
@@ -98,29 +105,29 @@ pub async fn check_service_profile(
         }
     };
 
-    let checks = urls.iter().map(|url| {
+    let checks = urls.iter().map(|entry| {
         let client = client.clone();
         async move {
             let check = async {
                 let response = client
-                    .get(url)
+                    .get(&entry.url)
                     .send()
                     .await
                     .map_err(|_| UrlCheckFailure::RequestFailed)?;
-                let status_ok = if accepted_codes.is_empty() {
+                let status_ok = if entry.accepted_codes.is_empty() {
                     response.status().is_success()
                 } else {
-                    accepted_codes.contains(&response.status().as_u16())
+                    entry.accepted_codes.contains(&response.status().as_u16())
                 };
                 if !status_ok {
                     return Err(UrlCheckFailure::HttpStatus);
                 }
-                if body_bytes == 0 {
+                if entry.body_bytes == 0 {
                     return Ok(());
                 }
                 let mut stream = response.bytes_stream();
                 let mut received = 0usize;
-                while received < body_bytes {
+                while received < entry.body_bytes {
                     let chunk = stream
                         .next()
                         .await
@@ -193,11 +200,23 @@ mod tests {
         assert!(parse_status_codes("   ,  , ").is_empty());
     }
 
-    fn urls(paths: &[&str]) -> Vec<String> {
+    fn urls(paths: &[&str]) -> Vec<ResolvedServiceUrl> {
         paths
             .iter()
-            .map(|p| format!("http://service.example{}", p))
+            .map(|p| ResolvedServiceUrl {
+                url: format!("http://service.example{}", p),
+                body_bytes: 0,
+                accepted_codes: Vec::new(),
+            })
             .collect()
+    }
+
+    fn resolved(url: String, body_bytes: usize, accepted_codes: &[u16]) -> ResolvedServiceUrl {
+        ResolvedServiceUrl {
+            url,
+            body_bytes,
+            accepted_codes: accepted_codes.to_vec(),
+        }
     }
 
     async fn spawn_body_proxy(body: &'static str, stall: bool) -> String {
@@ -238,7 +257,14 @@ mod tests {
         let proxy = spawn_body_proxy("0123456789abcdef", false).await;
         let urls = urls(&["/ok"]);
         assert!(
-            check_service_profile(&urls, &proxy, Duration::from_millis(1000), 16, &[])
+            check_service_profile(
+                &urls
+                    .iter()
+                    .map(|entry| resolved(entry.url.clone(), 16, &[]))
+                    .collect::<Vec<_>>(),
+                &proxy,
+                Duration::from_millis(1000),
+            )
                 .await
                 .reachable
         );
@@ -249,7 +275,14 @@ mod tests {
         let proxy = spawn_body_proxy("short", false).await;
         let urls = urls(&["/ok"]);
         assert!(
-            !check_service_profile(&urls, &proxy, Duration::from_millis(1000), 16, &[])
+            !check_service_profile(
+                &urls
+                    .iter()
+                    .map(|entry| resolved(entry.url.clone(), 16, &[]))
+                    .collect::<Vec<_>>(),
+                &proxy,
+                Duration::from_millis(1000),
+            )
                 .await
                 .reachable
         );
@@ -260,9 +293,16 @@ mod tests {
         let proxy = spawn_body_proxy("short", true).await;
         let urls = urls(&["/ok"]);
         assert!(
-            !check_service_profile(&urls, &proxy, Duration::from_millis(100), 16, &[])
-                .await
-                .reachable
+            !check_service_profile(
+                &urls
+                    .iter()
+                    .map(|entry| resolved(entry.url.clone(), 16, &[]))
+                    .collect::<Vec<_>>(),
+                &proxy,
+                Duration::from_millis(100),
+            )
+            .await
+            .reachable
         );
     }
 
@@ -270,39 +310,39 @@ mod tests {
     async fn zero_body_bytes_keeps_status_only_check() {
         let proxy = spawn_body_proxy("short", false).await;
         let urls = urls(&["/ok"]);
-        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(1000), 0, &[]).await.reachable);
+        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(1000))
+            .await
+            .reachable);
     }
 
     #[tokio::test]
     async fn profile_fails_when_any_url_non_2xx() {
         let proxy = spawn_mock_proxy(&["/bad"], false);
         let urls = urls(&["/ok", "/bad"]);
-        assert!(!check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0, &[]).await.reachable);
+        assert!(
+            !check_service_profile(&urls, &proxy, Duration::from_millis(2000))
+                .await
+                .reachable
+        );
     }
 
     #[tokio::test]
     async fn accepted_codes_pass_listed_status_and_fail_unlisted() {
         let accepted = [200, 204];
         let ok_proxy = spawn_status_proxy("204 No Content");
-        let ok = check_service_profile(
-            &urls(&["/ok"]),
-            &ok_proxy,
-            Duration::from_millis(2000),
-            0,
-            &accepted,
-        )
-        .await;
+        let ok_entries = urls(&["/ok"])
+            .into_iter()
+            .map(|entry| resolved(entry.url, 0, &accepted))
+            .collect::<Vec<_>>();
+        let ok = check_service_profile(&ok_entries, &ok_proxy, Duration::from_millis(2000)).await;
         assert!(ok.reachable, "204 is in the accepted list");
 
         let bad_proxy = spawn_status_proxy("201 Created");
-        let bad = check_service_profile(
-            &urls(&["/ok"]),
-            &bad_proxy,
-            Duration::from_millis(2000),
-            0,
-            &accepted,
-        )
-        .await;
+        let bad_entries = urls(&["/ok"])
+            .into_iter()
+            .map(|entry| resolved(entry.url, 0, &accepted))
+            .collect::<Vec<_>>();
+        let bad = check_service_profile(&bad_entries, &bad_proxy, Duration::from_millis(2000)).await;
         assert!(!bad.reachable, "201 is not in the accepted list");
         assert_eq!(bad.failure_code, Some("http_status"));
         assert_eq!(bad.message, Some("HTTP status not accepted"));
@@ -311,25 +351,12 @@ mod tests {
     #[tokio::test]
     async fn empty_accepted_codes_keeps_default_2xx_rule() {
         let ok_proxy = spawn_status_proxy("204 No Content");
-        assert!(check_service_profile(
-            &urls(&["/ok"]),
-            &ok_proxy,
-            Duration::from_millis(2000),
-            0,
-            &[],
-        )
-        .await
-        .reachable);
+        assert!(check_service_profile(&urls(&["/ok"]), &ok_proxy, Duration::from_millis(2000))
+            .await
+            .reachable);
 
         let bad_proxy = spawn_status_proxy("302 Found");
-        let bad = check_service_profile(
-            &urls(&["/ok"]),
-            &bad_proxy,
-            Duration::from_millis(2000),
-            0,
-            &[],
-        )
-        .await;
+        let bad = check_service_profile(&urls(&["/ok"]), &bad_proxy, Duration::from_millis(2000)).await;
         assert!(!bad.reachable, "non-2xx must fail with the default rule");
         assert_eq!(bad.failure_code, Some("http_status"));
     }
@@ -338,7 +365,9 @@ mod tests {
     async fn service_check_uses_explicit_proxy() {
         let proxy = spawn_mock_proxy(&[], false);
         let urls = urls(&["/ok"]);
-        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0, &[]).await.reachable);
+        assert!(check_service_profile(&urls, &proxy, Duration::from_millis(2000))
+            .await
+            .reachable);
     }
 
     #[tokio::test]
@@ -356,14 +385,8 @@ mod tests {
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
             std::env::set_var(key, &blocked);
         }
-        let result = check_service_profile(
-            &urls(&["/ok"]),
-            &proxy,
-            Duration::from_millis(2000),
-            0,
-            &[],
-        )
-        .await;
+        let result =
+            check_service_profile(&urls(&["/ok"]), &proxy, Duration::from_millis(2000)).await;
         for (key, value) in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
             .into_iter()
             .zip(original)
@@ -379,58 +402,66 @@ mod tests {
     #[tokio::test]
     async fn empty_urls_never_pass() {
         let proxy = spawn_mock_proxy(&[], false);
-        let urls: Vec<String> = Vec::new();
-        let outcome = check_service_profile(&urls, &proxy, Duration::from_millis(2000), 0, &[]).await;
+        let urls: Vec<ResolvedServiceUrl> = Vec::new();
+        let outcome = check_service_profile(&urls, &proxy, Duration::from_millis(2000)).await;
         assert!(!outcome.reachable);
         assert_eq!(outcome.failure_code, Some("empty_urls"));
     }
 
     #[tokio::test]
+    async fn profile_applies_each_url_rule_independently() {
+        // The fixture returns one complete 5-byte body (`Content-Length: 5`).
+        // URL A uses a status-only rule (0 bytes); URL B passes when its own
+        // rule asks for 5 bytes and fails with `body_too_short` when it asks
+        // for 16, so the assertion proves per-URL resolution without relying
+        // on a stalled stream or timeout.
+        let proxy = spawn_body_proxy("short", false).await;
+        let passing_entries = vec![
+            resolved("http://service.example/a".to_string(), 0, &[]),
+            resolved("http://service.example/b".to_string(), 5, &[]),
+        ];
+        let passing =
+            check_service_profile(&passing_entries, &proxy, Duration::from_millis(1000)).await;
+        assert!(passing.reachable, "5-byte rule matches the 5-byte fixture body");
+
+        let entries = vec![
+            resolved("http://service.example/a".to_string(), 0, &[]),
+            resolved("http://service.example/b".to_string(), 16, &[]),
+        ];
+        let outcome = check_service_profile(&entries, &proxy, Duration::from_millis(1000)).await;
+        assert!(!outcome.reachable);
+        assert_eq!(outcome.failure_code, Some("body_too_short"));
+    }
+
+    #[tokio::test]
     async fn failure_codes_are_safe_and_specific() {
         let short_proxy = spawn_body_proxy("short", false).await;
-        let short = check_service_profile(
-            &urls(&["/ok"]),
-            &short_proxy,
-            Duration::from_millis(1000),
-            16,
-            &[],
-        )
-        .await;
+        let short_entries = urls(&["/ok"])
+            .into_iter()
+            .map(|entry| resolved(entry.url, 16, &[]))
+            .collect::<Vec<_>>();
+        let short =
+            check_service_profile(&short_entries, &short_proxy, Duration::from_millis(1000)).await;
         assert_eq!(short.failure_code, Some("body_too_short"));
         assert!(short.latency_ms.is_some());
         assert!(!short.message.unwrap_or_default().contains("http://"));
 
         let stalled_proxy = spawn_body_proxy("short", true).await;
-        let stalled = check_service_profile(
-            &urls(&["/ok"]),
-            &stalled_proxy,
-            Duration::from_millis(100),
-            16,
-            &[],
-        )
-        .await;
+        let stalled_entries = urls(&["/ok"])
+            .into_iter()
+            .map(|entry| resolved(entry.url, 16, &[]))
+            .collect::<Vec<_>>();
+        let stalled =
+            check_service_profile(&stalled_entries, &stalled_proxy, Duration::from_millis(100)).await;
         assert_eq!(stalled.failure_code, Some("timeout"));
 
         let status_proxy = spawn_mock_proxy(&["/bad"], false);
-        let status = check_service_profile(
-            &urls(&["/bad"]),
-            &status_proxy,
-            Duration::from_millis(2000),
-            0,
-            &[],
-        )
-        .await;
+        let status =
+            check_service_profile(&urls(&["/bad"]), &status_proxy, Duration::from_millis(2000)).await;
         assert_eq!(status.failure_code, Some("http_status"));
 
         let ok_proxy = spawn_body_proxy("short", false).await;
-        let ok = check_service_profile(
-            &urls(&["/ok"]),
-            &ok_proxy,
-            Duration::from_millis(1000),
-            0,
-            &[],
-        )
-        .await;
+        let ok = check_service_profile(&urls(&["/ok"]), &ok_proxy, Duration::from_millis(1000)).await;
         assert!(ok.reachable);
         assert_eq!(ok.failure_code, None);
         assert_eq!(ok.message, None);

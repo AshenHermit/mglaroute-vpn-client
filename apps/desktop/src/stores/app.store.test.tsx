@@ -205,7 +205,12 @@ describe("app store backend events", () => {
         {
           id: "svc-1",
           name: "Google",
-          testUrls: ["https://www.google.com"],
+          testUrls: [{
+            url: "https://www.google.com",
+            deepProbe: true,
+            customBytes: false,
+            customSuccessCodes: false,
+          }],
           isEnabled: true,
           isDefault: true,
           createdAt: "2026-01-01T00:00:00.000Z",

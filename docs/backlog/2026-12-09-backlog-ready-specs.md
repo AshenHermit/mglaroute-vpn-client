@@ -230,7 +230,7 @@ Manual:
 ## Item 3 — Configurable successful HTTP status codes
 
 ### Verdict
-READY WITH RISKS
+COMPLETE — implemented as global `serviceSuccessStatusCodes` (see `AGENTS.md`).
 
 ### Source
 Backlog bullet: "feat: добавить настройку успешных http кодов ответа".
@@ -241,7 +241,7 @@ Related code:
 - `apps/desktop/src-tauri/src/probe/service_check.rs:119` — message
   "HTTP status was not 2xx".
 - `apps/desktop/src-tauri/src/probe/delay.rs` — real-delay probe uses the ping
-  URL; check whether it also validates status.
+  URL and is unaffected by this setting.
 - `packages/contracts/src/schemas.ts:106` — `SettingsSchema`.
 - `apps/desktop/src-tauri/src/storage/{schema.sql,defaults.json,models.rs,repos.rs,mod.rs}`.
 - `apps/desktop/src/features/settings-form/SettingsForm.tsx:287`.
@@ -272,49 +272,47 @@ In:
 
 Out:
 - Per-service-profile overrides (this is a global setting only).
-- Real-delay probe status handling (keep `generate_204` semantics; only service
-  checks use the list) — unless the delay probe already reuses
-  `check_service_profile`, in which case it inherits the setting, which is
-  acceptable.
-- Redirect-following changes (`reqwest` default redirect policy stays).
+- Real-delay probe status handling (`generate_204` semantics kept; only service
+  checks use the list).
+- Redirect-following changes (`reqwest` default redirect policy unchanged).
 
-### Proposed Implementation Direction
-Likely files/modules:
-- `packages/contracts/src/schemas.ts`: add `serviceSuccessStatusCodes: z.string()`
-  to `SettingsSchema` + `DEFAULT_SETTINGS` from `defaults.service_success_status_codes`.
-- `apps/desktop/src-tauri/src/storage/defaults.json`: add
+### Implementation
+Files/modules updated:
+- `packages/contracts/src/schemas.ts`: `serviceSuccessStatusCodes: z.string()`
+  in `SettingsSchema` + `DEFAULT_SETTINGS` from `defaults.service_success_status_codes`.
+- `apps/desktop/src-tauri/src/storage/defaults.json`:
   `"service_success_status_codes": ""`.
-- `apps/desktop/src-tauri/src/storage/schema.sql`: add column
+- `apps/desktop/src-tauri/src/storage/schema.sql`: column
   `service_success_status_codes TEXT NOT NULL DEFAULT ''`.
-- `apps/desktop/src-tauri/src/storage/mod.rs`: bump `PRAGMA user_version`
-  (currently 6 → 7) with additive `ALTER TABLE`.
-- `apps/desktop/src-tauri/src/storage/models.rs`: add field + mapping.
-- `apps/desktop/src-tauri/src/storage/repos.rs`: read/write column.
+- `apps/desktop/src-tauri/src/storage/mod.rs`: `PRAGMA user_version` bumped
+  (6 → 7) with additive `ALTER TABLE`.
+- `apps/desktop/src-tauri/src/storage/models.rs`: field + mapping.
+- `apps/desktop/src-tauri/src/storage/repos.rs`: reads/writes column.
 - `apps/desktop/src-tauri/src/commands/settings.rs`: payload + patch field.
-- `apps/desktop/src-tauri/src/probe/service_check.rs`: new param
-  `accepted: &[u16]`; helper `parse_status_codes(&str) -> Vec<u16>`.
-- Callers: `probe/cycle.rs` / wherever `check_service_profile` is invoked —
-  pass the parsed setting.
+- `apps/desktop/src-tauri/src/probe/service_check.rs`: `accepted: &[u16]` param;
+  `parse_status_codes(&str) -> Vec<u16>` helper.
+- Callers: `probe/cycle.rs` and other `check_service_profile` invocations pass
+  the parsed setting.
 - `apps/desktop/src/features/settings-form/SettingsForm.tsx`: text input near
-  "Service body bytes".
+  "Default service body bytes".
 
 Implementation notes:
-- Keep the parser in one place (Rust) and test it; the frontend sends the raw
-  string.
+- The parser stays in one place (Rust) with unit tests; the frontend sends the
+  raw string.
 - No raw URL/body logging; the accepted list is not secret.
 
-Reuse existing code:
-- Mirror the `service_probe_body_bytes` plumbing end to end (schema, defaults,
+Reused existing code:
+- Mirrored the `service_probe_body_bytes` plumbing end to end (schema, defaults,
   models, repos, settings commands, form input, migration).
 
 ### Acceptance Criteria
-- [ ] Default `""` behaves exactly like today (2xx only).
-- [ ] Setting `200,204` makes a `204` response pass and a `201` fail.
-- [ ] Setting `200,301` makes a `301` pass (final response after redirect policy).
-- [ ] Invalid tokens (`abc`, `0`, `999`) are dropped; empty result ⇒ 2xx rule.
-- [ ] Setting persists across restart (v6→v7 migration on an existing DB).
-- [ ] Rust unit tests for the parser and for pass/fail by status.
-- [ ] Settings UI input round-trips; `AGENTS.md` documents the new setting.
+- [x] Default `""` behaves exactly like today (2xx only).
+- [x] Setting `200,204` makes a `204` response pass and a `201` fail.
+- [x] Setting `200,301` makes a `301` pass (final response after redirect policy).
+- [x] Invalid tokens (`abc`, `0`, `999`) are dropped; empty result ⇒ 2xx rule.
+- [x] Setting persists across restart (v6→v7 migration on an existing DB).
+- [x] Rust unit tests for the parser and for pass/fail by status.
+- [x] Settings UI input round-trips; `AGENTS.md` documents the new setting.
 
 ### Validation
 Automated:
@@ -325,12 +323,12 @@ Manual:
   the default and success after adding the code.
 
 ### Risks And Dependencies
-- New DB migration (`user_version` 7); must be additive and idempotent like
-  prior ones (check `storage/mod.rs` column-existence guard).
-- If the real-delay probe shares `check_service_profile`, the setting affects it
-  too — confirm and document.
-- Accepting `3xx` may interact with redirects; document that the final status
-  after redirect is what counts.
+- DB migration (`user_version` 7) is additive and idempotent, using the
+  `storage/mod.rs` column-existence guard.
+- The real-delay probe does not share `check_service_profile`; the setting
+  affects service checks only.
+- Accepting `3xx` interacts with redirects: the final status after redirect is
+  what counts.
 
 ### Decisions
 - Explicit codes only (e.g. `200,204,301`). No ranges like `2xx`/`200-299`;

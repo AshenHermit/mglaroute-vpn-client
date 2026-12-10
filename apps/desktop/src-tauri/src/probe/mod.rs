@@ -2,6 +2,7 @@ pub mod cycle;
 pub mod delay;
 pub mod scheduler;
 pub mod service_check;
+pub mod service_urls;
 pub mod temp;
 
 pub use cycle::{
@@ -10,7 +11,7 @@ pub use cycle::{
 };
 pub use delay::measure_delay;
 pub use scheduler::should_refetch;
-pub use service_check::{check_service_profile, parse_status_codes};
+pub use service_check::{check_service_profile, parse_status_codes, ResolvedServiceUrl};
 
 #[cfg(test)]
 pub(crate) mod test_support {

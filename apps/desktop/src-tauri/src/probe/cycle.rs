@@ -18,8 +18,10 @@ use crate::core::config::build_probe_config_with_asset_dir;
 use crate::core::job::JobHandle;
 use crate::core::snapshot::ConfigSnapshot;
 use crate::core::supervisor::{spawn_with_dir, wait_for_port};
+use crate::probe::service_urls::resolve_service_urls;
 use crate::probe::temp::ProbeTempFiles;
-use crate::probe::{check_service_profile, measure_delay, parse_status_codes};
+use crate::probe::{check_service_profile, measure_delay};
+use crate::service_profiles::decode_test_urls;
 use crate::storage::models::{Profile, ServiceProfile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo};
 
@@ -523,17 +525,15 @@ async fn probe_http_phase(
         return None;
     }
     let timeout = Duration::from_millis(settings.test_timeout_ms.max(1) as u64);
-    let body_bytes = settings.service_probe_body_bytes.clamp(0, 1_048_576) as usize;
-    let accepted_codes = parse_status_codes(&settings.service_success_status_codes);
     let http = async {
         let latency_ms = measure_delay(proxy_url, &settings.ping_url, timeout).await;
         let mut service_results = Vec::with_capacity(services.len());
         for service in services {
             // Malformed stored JSON yields no URLs; the check then fails the
             // service without exposing its contents.
-            let urls = serde_json::from_str::<Vec<String>>(&service.test_urls).unwrap_or_default();
-            let outcome =
-                check_service_profile(&urls, proxy_url, timeout, body_bytes, &accepted_codes).await;
+            let entries = decode_test_urls(&service.test_urls);
+            let resolved = resolve_service_urls(&entries, settings);
+            let outcome = check_service_profile(&resolved, proxy_url, timeout).await;
             service_results.push(ProbeServiceResult {
                 service_profile_id: service.id.clone(),
                 reachable: outcome.reachable,

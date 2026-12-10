@@ -13,6 +13,7 @@ pub struct SettingsDefaults {
     pub test_timeout_ms: i64,
     pub service_probe_body_bytes: i64,
     pub service_success_status_codes: String,
+    pub service_probe_deep_enabled: bool,
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
     pub reconnect_cooldown_seconds: i64,
@@ -111,6 +112,27 @@ impl Default for Profile {
     }
 }
 
+/// Rich per-URL service probe settings embedded in `ServiceProfile.test_urls`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceTestUrl {
+    pub url: String,
+    #[serde(default = "default_deep_probe")]
+    pub deep_probe: bool,
+    #[serde(default)]
+    pub custom_bytes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_bytes: Option<i64>,
+    #[serde(default)]
+    pub custom_success_codes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success_codes: Option<String>,
+}
+
+fn default_deep_probe() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServiceProfile {
     pub id: String,
@@ -159,6 +181,7 @@ pub struct Settings {
     pub test_timeout_ms: i64,
     pub service_probe_body_bytes: i64,
     pub service_success_status_codes: String,
+    pub service_probe_deep_enabled: bool,
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
     pub reconnect_cooldown_seconds: i64,
@@ -182,6 +205,7 @@ impl Default for Settings {
             test_timeout_ms: d.test_timeout_ms,
             service_probe_body_bytes: d.service_probe_body_bytes,
             service_success_status_codes: d.service_success_status_codes,
+            service_probe_deep_enabled: d.service_probe_deep_enabled,
             test_concurrency: d.test_concurrency,
             auto_reconnect_enabled: d.auto_reconnect_enabled,
             reconnect_cooldown_seconds: d.reconnect_cooldown_seconds,
