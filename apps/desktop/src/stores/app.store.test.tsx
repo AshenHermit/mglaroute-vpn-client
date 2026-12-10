@@ -367,6 +367,30 @@ describe("app store backend events", () => {
     expect(state.profiles.find((p) => p.id === "p-ok")?.latencyMs).toBe(42);
   });
 
+  it("current-scope cancelled events keep the stored row result", () => {
+    const okServer: Profile = {
+      ...server,
+      id: "p-ok",
+      serverId: "p-ok",
+      latencyMs: 20,
+      reachable: true,
+      checkedAt: "2026-12-08T00:00:00Z",
+    };
+    act(() => {
+      useAppStore.setState({ profiles: [okServer] });
+      useAppStore.getState().setProbeServer({
+        profileId: "p-ok",
+        status: "cancelled",
+        latencyMs: null,
+        serviceResults: [],
+        scope: "current",
+      } as never);
+    });
+    const row = useAppStore.getState().profiles[0];
+    expect(row?.latencyMs).toBe(20);
+    expect(row?.reachable).toBe(true);
+  });
+
   it("tracks live server statuses and progress counts from probe events", () => {
     render(<App />);
 

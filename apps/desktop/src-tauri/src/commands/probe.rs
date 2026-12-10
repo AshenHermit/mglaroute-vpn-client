@@ -181,9 +181,10 @@ pub(crate) fn best_persisted_missing_target(
         return Ok(None);
     };
     let pool = candidates(conn)?;
-    let still_present = pool
-        .iter()
-        .any(|(id, latency, _)| id == current_id && *latency < u64::MAX);
+    // `candidates()` is built from `list_present_enabled`, so membership means
+    // the connected profile is still present+enabled. Its stored latency may be
+    // a `u64::MAX` failed sentinel — that must not count as "vanished".
+    let still_present = pool.iter().any(|(id, _, _)| id == current_id);
     if still_present {
         return Ok(None);
     }
@@ -942,6 +943,21 @@ mod tests {
             .expect("insert profile");
         }
         conn
+    }
+
+    #[test]
+    fn present_current_with_failed_result_is_not_an_absent_recovery_target() {
+        let conn = conn_with_profiles();
+        // Current is still present+enabled but has no positive delay; `fast`
+        // has a passing stored sample. Presence, not result freshness, decides
+        // whether the connected server vanished.
+        profile_repo::set_result(&conn, "fast", Some(5), true, Utc::now())
+            .expect("seed passing fast");
+        assert_eq!(
+            best_persisted_missing_target(&conn, Some("current"))
+                .expect("best missing target"),
+            None
+        );
     }
 
     #[test]

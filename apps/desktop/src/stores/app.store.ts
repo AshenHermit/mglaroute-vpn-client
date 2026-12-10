@@ -109,7 +109,7 @@ export const useAppStore = create<AppStore>((set) => ({
       // Current-server probes are silent run-wise: they patch only their own
       // row and never mark other rows pending or start a mass run.
       if (event.scope === "current") {
-        return event.status === "testing"
+        return event.status === "testing" || event.status === "cancelled"
           ? {}
           : { profiles: patchProbeRow(state, event) };
       }

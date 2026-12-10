@@ -116,12 +116,13 @@ pub(crate) async fn current_server_test_tick(state: &AppState, schedule: &mut Cu
     let Some(profile_id) = profile_id else {
         return false;
     };
-    if state.current_probe_permit().is_err() {
-        // A current-server probe is already in flight. Skip this tick without
-        // spawning another core; the next scheduled tick retries.
+    // Hold the guard across the whole probe: updater shutdown waits on this
+    // domain, so dropping it before the await would let install proceed while a
+    // temporary core is still in flight.
+    let Ok(_current_permit) = state.current_probe_permit() else {
         crate::logging::debug_code("current_server_test", "current_probe_busy");
         return false;
-    }
+    };
     let cancel = state.start_current_probe();
     schedule.last_started = Some(Instant::now());
     if let Err(error) = probe::run_current_impl(

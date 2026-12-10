@@ -433,10 +433,13 @@ docs/superpowers/specs/   design docs
 - `probe-server` carries a `scope` (`mass` | `current`, default `mass` for older
   payloads). Current-server probes emit only scoped row-patch events: they never
   emit `probe-progress`/`probe-finished` and never touch `probeTestingIds`,
-  `probeResultIds`, `probeRunning` or other rows. `testing` events leave the
-  stored delay untouched; terminal `done`/`failed` events patch only that row's
-  `latencyMs`/`reachable`. A live-server test therefore cannot mark every other
-  server `not tested yet` or block a concurrent mass run.
+  `probeResultIds`, `probeRunning` or other rows. `testing` and `cancelled`
+  events leave the stored delay untouched; terminal `done`/`failed` events patch
+  only that row's `latencyMs`/`reachable`. A live-server test therefore cannot
+  mark every other server `not tested yet` or block a concurrent mass run.
+  `current_server_test_tick` holds the owned current-probe guard across the
+  whole `run_current_impl().await`, so updater shutdown cannot acquire all
+  guards while a temporary core is still in flight.
 - Manual Run test sets only optimistic `probeTesting` on click (spinner, Stop
   test) and clears it in `finally`; it starts with `probeTestingIds: []` and
   never reads `test_concurrency`. A fast `probe_busy` or cycle error emits no
@@ -517,7 +520,10 @@ docs/superpowers/specs/   design docs
   `candidates()` when `Connected`. Target preference is passing-first (positive
   latency + all enabled services) then any present+enabled profile with positive
   latency; lowest latency wins, id breaks ties, current id excluded, `u64::MAX`
-  sentinels dropped. No candidate ⇒ connection stays up and the tick retries.
+  sentinels dropped. The connected id counts as still present when it appears in
+  `candidates()` (built from `list_present_enabled`) at all — a failed/`null`
+  stored latency (`u64::MAX`) is NOT "absent", so no cooldown-bypassing switch.
+  No candidate ⇒ connection stays up and the tick retries.
   It takes `try_connection_permit` (busy ⇒ skip), re-reads the runtime connection
   and re-validates the target via `list_present_enabled` before `connect_impl`.
   Never `disconnect_impl`, no proxy restore, no `last_switch` write (the
