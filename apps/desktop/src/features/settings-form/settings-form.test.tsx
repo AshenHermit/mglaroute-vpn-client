@@ -18,6 +18,7 @@ const settings = {
   testCurrentServerEnabled: false,
   testCurrentServerIntervalSeconds: 30,
   testTimeoutMs: 2000,
+  serviceDeepProbeEnabled: true,
   serviceProbeBodyBytes: 32768,
   serviceSuccessStatusCodes: "",
   testConcurrency: 10,

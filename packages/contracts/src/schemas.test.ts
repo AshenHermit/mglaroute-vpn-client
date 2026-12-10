@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import defaults from "../../../apps/desktop/src-tauri/src/storage/defaults.json";
 import {
@@ -429,6 +430,21 @@ describe("contract schemas", () => {
       FeedServiceListSchema.parse([{ id: "svc-2", name: "Discord" }]),
     ).toEqual([{ id: "svc-2", name: "Discord" }]);
     expect(() => FeedServiceSchema.parse({ id: "svc-3" })).toThrow();
+  });
+
+  it("keeps settings_get payload field names in lockstep with Rust", () => {
+    const rust = readFileSync(
+      "../../apps/desktop/src-tauri/src/commands/settings.rs",
+      "utf8",
+    );
+    const payloadStruct = rust.match(/pub struct SettingsPayload \{([\s\S]*?)\n\}/)?.[1];
+    expect(payloadStruct).toBeDefined();
+
+    const rustFields = [...payloadStruct!.matchAll(/(?:#\[serde\(rename = "([^"]+)"\)\]\s*)?pub (\w+):/g)]
+      .map((match) => match[1] ?? match[2].replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()))
+      .sort();
+
+    expect(rustFields).toEqual(Object.keys(SettingsSchema.shape).sort());
   });
 
   it("keeps DEFAULT_SETTINGS in lockstep with the embedded JSON defaults", () => {

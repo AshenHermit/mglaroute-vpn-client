@@ -17,6 +17,7 @@ pub struct SettingsPayload {
     pub test_timeout_ms: i64,
     pub service_probe_body_bytes: i64,
     pub service_success_status_codes: String,
+    #[serde(rename = "serviceDeepProbeEnabled")]
     pub service_probe_deep_enabled: bool,
     pub test_concurrency: i64,
     pub auto_reconnect_enabled: bool,
@@ -179,7 +180,8 @@ pub async fn settings_update(
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_current_server_interval, clamp_service_probe_body_bytes};
+    use super::{clamp_current_server_interval, clamp_service_probe_body_bytes, SettingsPayload};
+    use crate::storage::models::Settings;
 
     #[test]
     fn service_probe_body_bytes_patch_is_clamped() {
@@ -195,5 +197,14 @@ mod tests {
         assert_eq!(clamp_current_server_interval(-5), 1);
         assert_eq!(clamp_current_server_interval(30), 30);
         assert_eq!(clamp_current_server_interval(86_401), 86_400);
+    }
+
+    #[test]
+    fn settings_payload_uses_contract_field_name_for_deep_probe() {
+        let payload = SettingsPayload::from(Settings::default());
+        let value = serde_json::to_value(payload).unwrap();
+
+        assert_eq!(value["serviceDeepProbeEnabled"], serde_json::json!(true));
+        assert!(value.get("serviceProbeDeepEnabled").is_none());
     }
 }
