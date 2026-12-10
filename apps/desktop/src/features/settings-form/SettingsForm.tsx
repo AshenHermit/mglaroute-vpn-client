@@ -12,6 +12,10 @@ import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { invoke } from "../../lib/invoke";
 import { useAppStore } from "../../stores/app.store";
+import {
+  SERVICE_PROBE_FIELD_LABELS,
+  serviceProbeTogglePatch,
+} from "./service-probe-fields";
 
 type BooleanField =
   | "autoRefetchEnabled"
@@ -19,7 +23,8 @@ type BooleanField =
   | "testCurrentServerEnabled"
   | "autoReconnectEnabled"
   | "systemProxyEnabled"
-  | "reconnectInstantOnFailedTest";
+  | "reconnectInstantOnFailedTest"
+  | "serviceDeepProbeEnabled";
 
 // `refetchIntervalMinutes` stays in the settings contract/storage but is not
 // surfaced here: refetch cadence is per subscription (`autoRefetchMinutes`).
@@ -199,7 +204,11 @@ export function SettingsForm() {
   const toggle = (field: BooleanField) => (checked: boolean) => {
     const rollbackValue = form[field];
     setForm((current) => (current ? { ...current, [field]: checked } : current));
-    void persist({ [field]: checked }).then((success) => {
+    const patch =
+      field === "serviceDeepProbeEnabled"
+        ? serviceProbeTogglePatch(checked)
+        : { [field]: checked };
+    void persist(patch).then((success) => {
       if (!success) {
         setForm((current) =>
           current ? { ...current, [field]: rollbackValue } : current,
@@ -297,14 +306,24 @@ export function SettingsForm() {
               />
             </SettingRow>
             <SettingRow
-              title="Service body bytes"
+              title={SERVICE_PROBE_FIELD_LABELS.deepProbeEnabled}
+              description="When off, service URLs are checked by HTTP status only"
+            >
+              <SettingSwitch
+                checked={form.serviceDeepProbeEnabled}
+                label={SERVICE_PROBE_FIELD_LABELS.deepProbeEnabled}
+                onCheckedChange={toggle("serviceDeepProbeEnabled")}
+              />
+            </SettingRow>
+            <SettingRow
+              title={SERVICE_PROBE_FIELD_LABELS.bodyBytes}
               description="Required response body bytes for a service check; 0 disables body read."
-              htmlFor={slug("Service body bytes")}
+              htmlFor={slug(SERVICE_PROBE_FIELD_LABELS.bodyBytes)}
             >
               <NumberInput
-                label="Service body bytes"
+                label={SERVICE_PROBE_FIELD_LABELS.bodyBytes}
                 placeholder="32768"
-                hint="0 disables body read"
+                hint="Per-URL custom bytes override this"
                 value={numberValue("serviceProbeBodyBytes")}
                 onChange={setNumber("serviceProbeBodyBytes")}
                 min={0}
@@ -312,7 +331,7 @@ export function SettingsForm() {
               />
             </SettingRow>
             <SettingRow
-              title="Successful HTTP status codes"
+              title={SERVICE_PROBE_FIELD_LABELS.successCodes}
               description="Accepted status codes for service profile checks only."
               htmlFor="service-success-status-codes"
             >
@@ -326,6 +345,8 @@ export function SettingsForm() {
                 />
                 <p className="mt-1 text-xs text-muted-foreground">
                   Comma-separated, empty = any 2xx
+                  <br />
+                  Per-URL custom codes override this
                 </p>
               </div>
             </SettingRow>
