@@ -83,7 +83,7 @@ export function ServiceProfileEditor() {
       : null;
 
   return (
-    <Card>
+    <Card scrollableBody>
       <CardHeader className="flex-row items-center justify-between gap-4">
         <CardTitle>Service profiles</CardTitle>
         <Button
