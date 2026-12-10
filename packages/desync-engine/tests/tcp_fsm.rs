@@ -10,6 +10,7 @@ fn synack(peer_isn: u32, ack: u32) -> Vec<u8> {
         [127, 0, 0, 1],
         64,
         true,
+        0,
         443,
         40000,
         peer_isn,
@@ -28,6 +29,7 @@ fn hello_ack() -> Vec<u8> {
         [127, 0, 0, 1],
         64,
         true,
+        0,
         443,
         40000,
         8001,
@@ -99,7 +101,7 @@ fn read_returns_server_payload_after_plan() {
 
     // Server replies with payload "SH" (a fake ServerHello prefix).
     let reply = build_ipv4_tcp(
-        [127, 0, 0, 1], [127, 0, 0, 1], 64, true, 443, 40000,
+        [127, 0, 0, 1], [127, 0, 0, 1], 64, true, 0, 443, 40000,
         8001, 1003, TCP_ACK | 0x08, 65535, &TcpOptions::ts(10001, 400), b"SH",
     );
     t.inject(hello_ack()); // bare ack first

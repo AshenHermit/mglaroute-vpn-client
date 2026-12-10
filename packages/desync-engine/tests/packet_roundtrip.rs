@@ -8,7 +8,7 @@ fn quad() -> ([u8; 4], [u8; 4], u16, u16) {
 fn builds_and_parses_syn_with_timestamp() {
     let (src, dst, sp, dp) = quad();
     let opts = TcpOptions { ts_val: Some(0x11223344), ts_ecr: Some(0x55667788) };
-    let pkt = build_ipv4_tcp(src, dst, 64, true, sp, dp, 1234, 0, TCP_SYN, 65535, &opts, &[]);
+    let pkt = build_ipv4_tcp(src, dst, 64, true, 0, sp, dp, 1234, 0, TCP_SYN, 65535, &opts, &[]);
 
     let p = parse_ipv4_tcp(&pkt).expect("parse");
     assert_eq!(p.src, src);
@@ -25,7 +25,7 @@ fn builds_and_parses_syn_with_timestamp() {
 #[test]
 fn ttl_is_encoded_and_parsed() {
     let (src, dst, sp, dp) = quad();
-    let pkt = build_ipv4_tcp(src, dst, 3, false, sp, dp, 1, 0, TCP_ACK, 65535, &TcpOptions::none(), b"hi");
+    let pkt = build_ipv4_tcp(src, dst, 3, false, 0, sp, dp, 1, 0, TCP_ACK, 65535, &TcpOptions::none(), b"hi");
     let p = parse_ipv4_tcp(&pkt).expect("parse");
     assert_eq!(p.ttl, 3);
     assert_eq!(&pkt[p.payload_off..], b"hi");
@@ -34,11 +34,24 @@ fn ttl_is_encoded_and_parsed() {
 #[test]
 fn checksum_breaks_when_payload_flipped() {
     let (src, dst, sp, dp) = quad();
-    let mut pkt = build_ipv4_tcp(src, dst, 64, true, sp, dp, 1, 0, TCP_ACK, 65535, &TcpOptions::none(), b"hello");
+    let mut pkt = build_ipv4_tcp(src, dst, 64, true, 0, sp, dp, 1, 0, TCP_ACK, 65535, &TcpOptions::none(), b"hello");
     assert!(ipv4_tcp_checksum_ok(&pkt));
     let last = pkt.len() - 1;
     pkt[last] ^= 0xff;
     assert!(!ipv4_tcp_checksum_ok(&pkt));
+}
+
+#[test]
+fn explicit_ipv4_id_roundtrips_with_valid_checksums() {
+    let (src, dst, sp, dp) = quad();
+    let pkt = build_ipv4_tcp(
+        src, dst, 64, true, 0x1234, sp, dp, 1, 0, TCP_ACK, 65535,
+        &TcpOptions::none(), b"id",
+    );
+    let p = parse_ipv4_tcp(&pkt).expect("parse");
+    assert_eq!(p.ip_id, 0x1234);
+    assert_eq!(&pkt[p.payload_off..], b"id");
+    assert!(ipv4_tcp_checksum_ok(&pkt));
 }
 
 #[test]

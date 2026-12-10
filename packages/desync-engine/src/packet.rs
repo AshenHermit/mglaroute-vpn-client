@@ -34,6 +34,8 @@ pub type IpPacket = Vec<u8>;
 /// Parsed view of a received IPv4+TCP packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedTcp {
+    /// IPv4 identification field from bytes `[4..6]` of the IP header.
+    pub ip_id: u16,
     pub src: [u8; 4],
     pub dst: [u8; 4],
     pub src_port: u16,
@@ -102,12 +104,17 @@ fn encode_options(opts: &TcpOptions) -> Vec<u8> {
 }
 
 /// Build an IPv4 + TCP segment. IP header has no options (IHL 5).
+///
+/// Argument order: `src, dst, ttl, df, ip_id, src_port, dst_port, seq, ack,
+/// flags, window, options, payload`. `ip_id` is written verbatim into IPv4
+/// bytes `[4..6]`; callers that do not care pass `0`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_ipv4_tcp(
     src: [u8; 4],
     dst: [u8; 4],
     ttl: u8,
     df: bool,
+    ip_id: u16,
     src_port: u16,
     dst_port: u16,
     seq: u32,
@@ -152,7 +159,7 @@ pub fn build_ipv4_tcp(
     ip.push(0x45); // version 4, IHL 5
     ip.push(0);
     ip.extend_from_slice(&be16(total_len as u16));
-    ip.extend_from_slice(&be16(0)); // id
+    ip.extend_from_slice(&be16(ip_id)); // id
     let flags_off = if df { 0x4000u16 } else { 0u16 };
     ip.extend_from_slice(&be16(flags_off));
     ip.push(ttl);
@@ -234,6 +241,7 @@ pub fn parse_ipv4_tcp(raw: &[u8]) -> Option<ParsedTcp> {
     }
 
     Some(ParsedTcp {
+        ip_id: rd16(raw, 4),
         src,
         dst,
         src_port,
