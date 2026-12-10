@@ -147,6 +147,8 @@ function createApi() {
 
 type RuleStore = { rows: () => RoutingRule[]; set: (rows: RoutingRule[]) => void };
 
+let createdSeq = 0;
+
 /** One fake backend; `store` lets a test observe reorder-driven mutations. */
 function mockRouting(store?: RuleStore) {
   mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
@@ -163,9 +165,10 @@ function mockRouting(store?: RuleStore) {
       case "routing_profile_activate":
         return { ...profiles[1], isActive: true } as never;
       case "routing_rule_create": {
+        createdSeq += 1;
         const created = {
           ...rules[0],
-          id: "rr-new",
+          id: `rr-new-${createdSeq}`,
           profileId: payload.profileId,
           remark: payload.remark,
           enabled: payload.enabled,
@@ -526,6 +529,29 @@ describe("RoutingEditor", () => {
     expect(commands()).not.toContain("routing_rule_update");
     expect(commands()).not.toContain("routing_profile_create");
     expect(countCalls("routing_profile_list")).toBe(2);
+  });
+
+  it("moves a rule several positions with repeated one-step reorders", async () => {
+    const rows = [
+      ...rules,
+      { ...rules[0], id: "rr-3", remark: "Third", sort: 2 } as RoutingRule,
+    ];
+    mockRouting({ rows: () => rows, set: (next) => rows.splice(0, rows.length, ...next) });
+    const modal = await openEdit();
+    const list = await waitFor(() => {
+      const found = within(modal).getByRole("list", { name: "Rules" });
+      expect(within(found).getAllByRole("listitem")).toHaveLength(3);
+      return found;
+    });
+
+    fireEvent.click(within(list).getByRole("button", { name: "Private networks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move down" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move down" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(countCalls("routing_rule_reorder")).toBe(2);
+    expect(rows.map((rule) => rule.id)).toEqual(["rr-2", "rr-3", "rr-1"]);
   });
 
   it("keeps the dialog open with a safe notice when Save fails", async () => {
