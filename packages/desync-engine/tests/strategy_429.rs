@@ -75,6 +75,37 @@ fn four_two_nine_has_one_fake_with_shifted_real_ts() {
 }
 
 #[test]
+fn fake_host_from_strategy_without_explicit_host() {
+    let h = hello();
+    let sni = find_sni(&h).unwrap();
+    let real_host = sni.host(&h).unwrap();
+    let inp = input(&h, sni.start, 1000, 500);
+    let segs = plan(&Strategy::HostFake429 { ts_offset: -1000 }, &inp);
+    let fake = segs.iter().find(|s| s.fake).expect("fake segment");
+    let fake_sni = find_sni(&fake.data).expect("fake sni");
+    assert_ne!(fake_sni.host(&fake.data).unwrap(), real_host);
+}
+
+#[test]
+fn fake_host_is_reproducible_for_same_input_and_varies_with_time() {
+    let h = hello();
+    let sni = find_sni(&h).unwrap();
+    let a = input(&h, sni.start, 1000, 500);
+    let b = input(&h, sni.start, 1000, 500);
+    let c = input(&h, sni.start, 1000, 501);
+
+    let host = |inp: &PlanInput| {
+        let segs = plan(&Strategy::HostFake429 { ts_offset: -1000 }, inp);
+        let fake = segs.iter().find(|s| s.fake).unwrap();
+        let sni = find_sni(&fake.data).unwrap();
+        sni.host(&fake.data).unwrap().to_vec()
+    };
+
+    assert_eq!(host(&a), host(&b), "same SNI + now_ts must repeat");
+    assert_ne!(host(&a), host(&c), "different now_ts must change fake host");
+}
+
+#[test]
 fn four_two_nine_disorders_after_sni() {
     let h = hello();
     let sni = find_sni(&h).unwrap();
