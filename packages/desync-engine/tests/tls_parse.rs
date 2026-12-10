@@ -31,11 +31,22 @@ fn client_hello_has_tls13_supported_versions() {
 fn client_hello_has_key_share() {
     let hello = build_client_hello("example.com", [0x44; 32]);
     let body = extension(&hello, 0x0033);
-    assert!(body.len() >= 38, "key_share body too short: {}", body.len());
-    assert_eq!(u16::from_be_bytes([body[0], body[1]]), 32);
-    assert_eq!(u16::from_be_bytes([body[2], body[3]]), 0x001d);
-    assert_eq!(u16::from_be_bytes([body[4], body[5]]), 32);
-    assert_eq!(body[6..38].len(), 32);
+    assert_eq!(body.len(), 38, "key_share extension body length");
+
+    let client_shares_len = u16::from_be_bytes([body[0], body[1]]) as usize;
+    assert_eq!(client_shares_len, 36, "RFC 8446 client_shares vector length");
+    assert_eq!(client_shares_len + 2, body.len(), "vector consumes extension");
+
+    let entry = &body[2..];
+    assert_eq!(entry.len(), 36, "single KeyShareEntry length");
+    let group = u16::from_be_bytes([entry[0], entry[1]]);
+    let key_len = u16::from_be_bytes([entry[2], entry[3]]) as usize;
+    assert_eq!(group, 0x001d, "x25519 group");
+    assert_eq!(key_len, 32, "x25519 key_exchange length");
+    assert_eq!(4 + key_len, entry.len(), "entry consumes all remaining bytes");
+
+    let expected_key = [&[0x4a, 0x6a, 0x1c, 0x01][..], &[0x2f; 28][..]].concat();
+    assert_eq!(&entry[4..], expected_key.as_slice(), "synthetic u-coordinate");
 }
 
 #[test]

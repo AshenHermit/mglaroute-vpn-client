@@ -120,10 +120,7 @@ fn plan_480(input: &PlanInput) -> Vec<OutSegment> {
     let s = input.sni_start.min(h.len());
     let e = (input.sni_start + input.sni_len).min(h.len());
     let midsld = s + (e - s) / 2;
-    let real_sni = find_sni(h)
-        .and_then(|sn| sn.host(h))
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .unwrap_or_default();
+    let real_sni = String::from_utf8_lossy(&h[s..e]).into_owned();
     let (id0, id_mid) = deterministic_ip_ids(&real_sni, input.now_ts);
 
     let real = OutSegment {
@@ -219,10 +216,7 @@ fn plan_429(fake_host: Option<&str>, ts_offset: i32, input: &PlanInput) -> Vec<O
     let host = match fake_host {
         Some(h) => h.to_string(),
         None => {
-            let real_sni = find_sni(input.hello)
-                .and_then(|s| s.host(input.hello))
-                .map(|b| String::from_utf8_lossy(b).into_owned())
-                .unwrap_or_default();
+            let real_sni = String::from_utf8_lossy(&input.hello[s..e]).into_owned();
             deterministic_fake_host(&real_sni, input.now_ts)
         }
     };

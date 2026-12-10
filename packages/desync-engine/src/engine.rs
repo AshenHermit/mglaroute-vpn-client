@@ -175,3 +175,26 @@ fn pseudo_random_seed(sni: &str) -> [u8; 32] {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_reason_maps_reset_and_generic_io() {
+        let reset = io::Error::new(io::ErrorKind::ConnectionReset, "reset");
+        assert_eq!(io_reason(&reset), HandshakeReason::Reset);
+        let broken = io::Error::new(io::ErrorKind::BrokenPipe, "broken");
+        assert_eq!(io_reason(&broken), HandshakeReason::Reset);
+
+        let generic = io::Error::new(io::ErrorKind::Other, "boom");
+        assert_eq!(io_reason(&generic), HandshakeReason::Io);
+        let out = io_outcome(&generic);
+        assert!(!out.passed);
+        assert_eq!(out.received_len, 0);
+        assert_eq!(out.reason, HandshakeReason::Io);
+
+        let timeout = io::Error::new(io::ErrorKind::TimedOut, "timeout");
+        assert_eq!(io_reason(&timeout), HandshakeReason::Io);
+    }
+}

@@ -44,14 +44,14 @@ pub fn build_client_hello(host: &str, random: [u8; 32]) -> Vec<u8> {
     push_u16(&mut exts, 0x002b);
     push_u16(&mut exts, 5);
     exts.extend_from_slice(&[0x02, 0x03, 0x04, 0x03, 0x03]);
-    // key_share (0x0033): fixed synthetic 32-byte u-coordinate. Only a
+    // key_share (0x0033): fixed synthetic 32-byte X25519 u-coordinate. Only a
     // ServerHello is needed for validation; no key agreement is performed,
-    // so a documented all-nonzero deterministic scalar is sufficient.
-    // Never log these bytes. The leading length is the asserted 32 (the
-    // number of key bytes), followed by group 0x001d and key_len 0x0020.
+    // so a documented all-nonzero key_exchange value is sufficient.
+    // Never log these bytes. RFC 8446 §4.2.8 client_shares length is 36:
+    // group (2) + key_len (2) + key_exchange (32); extension body is 38.
     push_u16(&mut exts, 0x0033);
     push_u16(&mut exts, 38);
-    push_u16(&mut exts, 32);
+    push_u16(&mut exts, 36);
     push_u16(&mut exts, 0x001d);
     push_u16(&mut exts, 32);
     exts.extend_from_slice(&[0x4a, 0x6a, 0x1c, 0x01]);

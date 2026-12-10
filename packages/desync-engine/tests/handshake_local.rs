@@ -2,11 +2,10 @@
 //! server. This exercises the full glue (connect → plan → send → read →
 //! ServerHello detection) deterministically.
 //!
-//! A real raw-socket handshake against a live kernel/server is NOT runnable in
-//! this container: the container kernel RSTs the server's SYN-ACK (no listener
-//! on our ephemeral port) and there is no CAP_NET_ADMIN / netfilter / writable
-//! `tcp_rfc1337` to suppress it. See LEDGER.md. The `#[ignore]` test below is
-//! for a host with packet control (operator PC / admin Linux VM).
+//! A real raw-socket handshake against a live kernel/server requires a
+//! `CAP_NET_ADMIN` / raw-socket-capable host such as pktlab (with RST DROP);
+//! ordinary containers still RST the server's SYN-ACK. See LEDGER.md. The
+//! `#[ignore]` test below stays ignored in ordinary CI.
 
 use desync_engine::engine::{
     classify_response, handshake, Endpoint, HandshakeReason, Outcome,

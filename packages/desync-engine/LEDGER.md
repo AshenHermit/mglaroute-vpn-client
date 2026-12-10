@@ -35,9 +35,10 @@ single file owner; reviews remain per-task gates.
 ## Rulings
 
 - Ruling: obsolete MVP ledger note “raw e2e impossible in any container” is superseded by pktlab facts. pktlab facts: container has `CAP_NET_ADMIN` (and `CAP_NET_RAW`), `/dev/net/tun` exists, `iptables -S` succeeds, an OUTPUT RST-DROP rule is installed/verified, and the raw `SYN → SYN-ACK → ACK` exchange is confirmed with RST DROP active. Clean egress and handshake setup alone do not make the raw path pass.
-- Ruling: keep new key share as deterministic fake scalar per plan. A clean-egress direct `socket.connect(("1.1.1.1", 443))` using the generated TLS 1.3 hello receives a ServerHello (`16 03 03 00 7a 02 ...`), so egress itself is not the blocker.
+- Ruling: keep the fixed synthetic X25519 `key_exchange` u-coordinate, but encode RFC 8446 §4.2.8 lengths correctly: `client_shares_len=36` (`group(2) + key_len(2) + key_exchange(32)`), extension body `38`. A clean-egress direct `socket.connect(("1.1.1.1", 443))` receives a ServerHello (`16 03 03 00 7a 02 ...`), so egress itself is not the blocker.
 - Operator deviation / acceptance (binding controller ruling): Step 4 (“real x25519 iteration/rerun when `HttpError`”) was intentionally skipped under the controller Task 6 time box; no new real-x25519 implementation was added. Live raw failure remains `DONE_WITH_CONCERNS`, not waived, and not accepted as a raw handshake pass.
 - Ruling: live raw handshake failure is recorded honestly, not waived. Observed mismatch: the same hello succeeds over the kernel TCP path but fails over `RawIpTransport` with `HTTP/1.1 400 Bad Request`; suspected SYN option / TSPU sensitivity was not resolved within the Task 6 time box. Neither `429` nor `480` beats `none`; no bypass claim is made. Operator TSPU device pass remains manual and required: raw packet-level validation on the operator PC with TSPU disabled/enabled may still differ from pktlab.
+- Final-fix ruling (whole-branch review): the prior plan/test pinned `client_shares_len=32`, which is invalid under RFC 8446 §4.2.8 because a `KeyShareEntry` includes `group + key_len + key_exchange`. Code and plan now use `36` (`0x0024`) while keeping extension body `38`. All live evidence below marked “pre-fix” was collected with the old malformed length; the current-HEAD rerun is reported separately and is still a failure, not a pass.
 
 ## Live validation — 2026-12-10 UTC (pktlab)
 
@@ -52,13 +53,20 @@ cd /workspace/desync-live-validation-final/packages/desync-engine
 bash scripts/validate-pktlab.sh
 ```
 
-Observed final run:
+Pre-fix evidence (superseded; collected with malformed `client_shares_len=32`):
 
-- deterministic `cargo test --release` suites: **37 passed, 0 failed, 1 ignored**. All deterministic tests use in-memory/fake transports and the committed fixture; no network or RST rule required.
-- `cargo test --release --test handshake_local -- --ignored --nocapture`: **FAILED** (`assertion failed: expected ServerHello from 1.1.1.1; got 316`); harness records `LIVE_IGNORED_TEST_FAILED` and continues to soak.
-- `soak --strategy none --timeout 5`: first final-harness run `reason=Io`; immediate rerun `reason=HttpError`. Earlier diagnostic capture shows `HTTP/1.1 400 Bad Request` from cloudflare, 316 bytes.
+- deterministic suites: **37 passed, 0 failed, 1 ignored**.
+- ignored live test: **FAILED** (`assertion failed: expected ServerHello from 1.1.1.1; got 316`).
+- soak `none`: `reason=Io` on one run, `reason=HttpError` on rerun; `429`: `reason=HttpError`; `480`: `reason=HttpError`.
+- Earlier diagnostic capture showed `HTTP/1.1 400 Bad Request` from cloudflare, 316 bytes.
+
+Current-HEAD evidence (after `client_shares_len=36` fix):
+
+- deterministic `cargo test --release` suites: **38 passed, 0 failed, 1 ignored**. All deterministic tests use in-memory/fake transports and the committed fixture; no network or RST rule required.
+- `cargo test --release --test handshake_local -- --ignored --nocapture`: **FAILED** (`test raw_handshake_against_live_server ... FAILED`, panic at `tests/handshake_local.rs:127:5`, expected ServerHello assertion); harness records `LIVE_IGNORED_TEST_FAILED` and continues to soak.
+- `soak --strategy none --timeout 5`: `reason=Io`.
 - `soak --strategy 429 --timeout 5`: `reason=HttpError`.
 - `soak --strategy 480 --timeout 5`: `reason=HttpError`.
 - Harness exit code: `1` with `=== LIVE VALIDATION FAILED ===` after printing all soak evidence.
 
-Conclusion: deterministic suites are green and infra-independent; live raw ServerHello validation is **blocked/failed** in pktlab. Neither `429` nor `480` beats `none`; no bypass claim is made. Manual operator TSPU device pass remains required. Do not claim a raw handshake pass from this run.
+Conclusion: deterministic suites are green and infra-independent; live raw ServerHello validation remains **blocked/failed** in pktlab at current HEAD. Neither `429` nor `480` beats `none`; no bypass claim is made. Manual operator TSPU device pass remains required. Do not claim a raw handshake pass from this run.

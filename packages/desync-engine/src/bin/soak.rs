@@ -140,7 +140,7 @@ fn main() {
                         let state = if o.passed { "PASS" } else { "FAIL" };
                         println!("{state} {label} reason={:?}", o.reason);
                     }
-                    Err(e) => println!("FAIL {label} reason=Io ({e})"),
+                    Err(_) => println!("FAIL {label} reason=Io"),
                 }
             }
         }));

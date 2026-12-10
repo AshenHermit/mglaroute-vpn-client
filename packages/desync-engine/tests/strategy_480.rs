@@ -46,4 +46,11 @@ fn four_eighty_emits_real_hello_and_two_partial_extras() {
     assert_ne!(mid.ip_id, 0);
     assert_ne!(pos0.ip_id, mid.ip_id, "ip_id=rnd for extras");
     assert_eq!(ids.iter().filter(|&&id| id != 0).count(), 2, "only extras have random IDs");
+
+    let inp_again = input_with_sni(&hello, sni.start, sni.len);
+    let ids_again: Vec<u16> = plan(&Strategy::TcpSeg480, &inp_again)
+        .iter()
+        .map(|s| s.ip_id)
+        .collect();
+    assert_eq!(ids, ids_again, "same PlanInput must reproduce IP IDs");
 }

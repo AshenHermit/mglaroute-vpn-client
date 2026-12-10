@@ -74,6 +74,12 @@ fn four_two_nine_has_one_fake_with_shifted_real_ts() {
     }
 }
 
+fn assert_fake_host_format(host: &[u8]) {
+    assert_eq!(host.len(), 12, "fake host must be 8 letters plus .com");
+    assert!(host[..8].iter().all(u8::is_ascii_lowercase), "8 lowercase letters");
+    assert_eq!(&host[8..], b".com");
+}
+
 #[test]
 fn fake_host_from_strategy_without_explicit_host() {
     let h = hello();
@@ -83,7 +89,9 @@ fn fake_host_from_strategy_without_explicit_host() {
     let segs = plan(&Strategy::HostFake429 { ts_offset: -1000 }, &inp);
     let fake = segs.iter().find(|s| s.fake).expect("fake segment");
     let fake_sni = find_sni(&fake.data).expect("fake sni");
-    assert_ne!(fake_sni.host(&fake.data).unwrap(), real_host);
+    let fake_host = fake_sni.host(&fake.data).unwrap();
+    assert_fake_host_format(fake_host);
+    assert_ne!(fake_host, real_host);
 }
 
 #[test]
@@ -103,6 +111,7 @@ fn fake_host_is_reproducible_for_same_input_and_varies_with_time() {
 
     assert_eq!(host(&a), host(&b), "same SNI + now_ts must repeat");
     assert_ne!(host(&a), host(&c), "different now_ts must change fake host");
+    assert_fake_host_format(&host(&a));
 }
 
 #[test]

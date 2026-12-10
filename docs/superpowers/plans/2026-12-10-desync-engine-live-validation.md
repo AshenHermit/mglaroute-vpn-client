@@ -34,7 +34,7 @@ Files: `src/tls.rs`, `tests/tls_parse.rs`.
     length is `3`, bytes are `[0x02, 0x03, 0x04, 0x03, 0x03]` (list len 2,
     TLS 1.3 then TLS 1.2);
   - find `0x0033` (`key_share`) and assert body starts with client share list
-    len `32`, key group `0x001d`, key length `32`, then 32 bytes;
+    len `36` (`0x0024`), key group `0x001d`, key length `32`, then 32 bytes;
   - assert `find_sni` still returns `start`/`len` for `example.com`;
   - assert `is_server_hello(&[0x16,0x03,0x03,0x00,0x04,0x02,0,0,0,0])`.
 - [ ] **Step 2: run to verify RED** — `docker exec pktlab sh -c 'cd
@@ -45,10 +45,12 @@ Files: `src/tls.rs`, `tests/tls_parse.rs`.
   - append `supported_versions` (`0x002b`, len 5, body `03 03 02 03 04`)
     — note the actual body is `list_len=2` then `0x0304`, `0x0303`, i.e.
     bytes `[0x02, 0x03, 0x04, 0x03, 0x03]`;
-  - append `key_share` (`0x0033`, body = `client_shares_len(2 bytes)=32,
-    group=0x001d, key_len=0x0020, 32-byte synthetic key`). Use a fixed,
-    documented synthetic u-coordinate: `4a 6a 1c ...` (any 32 nonzero bytes;
-    document that the engine only needs a ServerHello, not key agreement);
+  - append `key_share` (`0x0033`, body length `38` = `client_shares_len(2
+    bytes)=36` plus one `KeyShareEntry`; the `36` covers `group(2) +
+    key_len(2) + key_exchange(32)`, per RFC 8446 §4.2.8). Use
+    `group=0x001d`, `key_len=0x0020`, and a fixed, documented synthetic
+    u-coordinate: `4a 6a 1c ...` (any 32 nonzero bytes; document that the
+    engine only needs a ServerHello, not key agreement);
     if clean-egress servers reject it, Task 6 allows replacing it with a real
     x25519 implementation in this same module;
   - never log the key bytes.
