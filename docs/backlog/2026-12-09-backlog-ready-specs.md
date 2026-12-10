@@ -230,7 +230,7 @@ Manual:
 ## Item 3 — Configurable successful HTTP status codes
 
 ### Verdict
-READY WITH RISKS
+COMPLETE — implemented as global `serviceSuccessStatusCodes` (see `AGENTS.md`).
 
 ### Source
 Backlog bullet: "feat: добавить настройку успешных http кодов ответа".

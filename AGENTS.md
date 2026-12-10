@@ -110,6 +110,17 @@ Failure code stays `http_status` with fixed message `HTTP status not accepted`.
 Persists via `PRAGMA user_version = 7` (v6→v7 additive column). Task:
 `docs/backlog/2026-12-09-backlog-ready-specs.md` → Item 3.
 
+Pretty Service Profiles pass implemented: service profile test URLs are rich
+JSON entries (flat legacy JSON still decodes) with per-URL `deepProbe`, body-byte
+and success-code overrides; one Add/Edit `ServiceProfileDialog` replaces
+create-only rows. Global `serviceDeepProbeEnabled` (default `true`) plus
+`serviceProbeBodyBytes` / `serviceSuccessStatusCodes` remain the defaults that
+per-URL values override. Persists via `PRAGMA user_version = 8` (v7→v8 additive
+column). Aggregate per-service probe results, commands/events and real-delay
+probe are unchanged; no per-URL result rows or safe-code changes. Design
+(status `accepted`):
+`docs/superpowers/specs/2026-12-10-pretty-service-profiles-design.md`.
+
 High-risk refactor pass implemented: `SAFE_CODES` centralized in
 `packages/contracts/src/errors.ts` with a TS/Rust drift test, WebView shell
 capability reduced to `core:event:default` + `updater:default` + `log:default`
