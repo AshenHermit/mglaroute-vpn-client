@@ -10,6 +10,8 @@ import { invoke } from "../lib/invoke";
  */
 export type NoticeVariant = "info" | "success" | "error" | "loading";
 
+export type ListSetter<T> = (value: T[] | ((current: T[]) => T[])) => void;
+
 export type AppStore = {
   subscriptions: Subscription[];
   serviceProfiles: ServiceProfile[];
@@ -37,7 +39,7 @@ export type AppStore = {
   updateProgress: UpdateProgressEvent | null;
   clientVersion: string | null;
   setSubscriptions: (subscriptions: Subscription[]) => void;
-  setServiceProfiles: (serviceProfiles: ServiceProfile[]) => void;
+  setServiceProfiles: ListSetter<ServiceProfile>;
   setProfiles: (profiles: Profile[]) => void;
   setSettings: (settings: Settings) => void;
   setProbeProgress: (tested: number, total: number) => void;
@@ -100,7 +102,11 @@ export const useAppStore = create<AppStore>((set) => ({
   updateProgress: null,
   clientVersion: null,
   setSubscriptions: (subscriptions) => set({ subscriptions }),
-  setServiceProfiles: (serviceProfiles) => set({ serviceProfiles }),
+  setServiceProfiles: (value) =>
+    set((state) => ({
+      serviceProfiles:
+        typeof value === "function" ? value(state.serviceProfiles) : value,
+    })),
   setProfiles: (profiles) => set({ profiles }),
   setSettings: (settings) => set({ settings }),
   setProbeProgress: (probeTested, probeTotal) => set({ probeTested, probeTotal }),

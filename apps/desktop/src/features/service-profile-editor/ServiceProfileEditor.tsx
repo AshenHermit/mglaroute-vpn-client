@@ -46,7 +46,7 @@ export function ServiceProfileEditor() {
     setBusyId(id);
     try {
       const updated = await invoke("service_profile_update", { id, isEnabled });
-      setServiceProfiles(serviceProfiles.map((row) => (row.id === id ? updated : row)));
+      setServiceProfiles((rows) => rows.map((row) => (row.id === id ? updated : row)));
       await load();
     } catch {
       setNotice("Could not update service profile", "error");
@@ -70,11 +70,9 @@ export function ServiceProfileEditor() {
   const onSaved = (saved: ServiceProfile) => {
     const mode = dialog?.mode ?? "add";
     if (mode === "edit") {
-      setServiceProfiles(
-        serviceProfiles.map((row) => (row.id === saved.id ? saved : row)),
-      );
+      setServiceProfiles((rows) => rows.map((row) => (row.id === saved.id ? saved : row)));
     } else {
-      setServiceProfiles([...serviceProfiles, saved]);
+      setServiceProfiles((rows) => [...rows, saved]);
     }
     void load();
   };

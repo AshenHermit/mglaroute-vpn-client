@@ -206,7 +206,7 @@ export function ServiceProfileDialog({
         )}
 
         <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
           <Button data-testid="save-service-profile" onClick={() => void save()} disabled={saving}>

@@ -156,8 +156,8 @@ Reuse existing code:
       entries.
 - [ ] Settings show `Deep probe enabled`, `Default service body bytes`, and
       `Default successful HTTP status codes`.
-- [ ] Global `serviceDeepProbeEnabled` defaults to `true`, persists, clamps
-      not needed, rolls back on failed toggle.
+- [ ] Global `serviceDeepProbeEnabled` defaults to `true`, persists, rolls back
+      on failed toggle.
 - [ ] `user_version` 7 → 8 migration adds
       `service_probe_deep_enabled INTEGER NOT NULL DEFAULT 1`.
 - [ ] Probe precedence: global off forces status-only; per-URL custom bytes

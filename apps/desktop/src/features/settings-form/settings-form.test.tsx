@@ -212,6 +212,12 @@ describe("SettingsForm", () => {
     );
   });
 
+  it("shows per-URL override hints on the default service probe fields", async () => {
+    render(<SettingsForm />);
+    expect(await screen.findByText(/Per-URL custom bytes override this/)).toBeTruthy();
+    expect(screen.getByText(/Per-URL custom codes override this/)).toBeTruthy();
+  });
+
   it("edits and saves service probe body bytes through settings_update", async () => {
     render(<SettingsForm />);
 

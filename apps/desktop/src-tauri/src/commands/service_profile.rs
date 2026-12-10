@@ -38,6 +38,12 @@ impl From<ServiceProfile> for ServiceProfilePayload {
     }
 }
 
+/// Reject blank names at the command boundary. Trimming keeps the DB free of
+/// whitespace-only names and matches the dialog's own validation.
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty()
+}
+
 fn new_id(name: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -70,9 +76,10 @@ pub async fn service_profile_create(
     test_urls: Vec<ServiceTestUrl>,
 ) -> Result<ServiceProfilePayload, CommandError> {
     let _permit = state.permit()?;
-    if name.is_empty() || !validate_test_urls(&test_urls) {
+    if !valid_name(&name) || !validate_test_urls(&test_urls) {
         return Err(CommandError::InvalidInput);
     }
+    let name = name.trim().to_string();
 
     let conn = state.inner.conn.lock().await;
     if service_profile_repo::exists_by_name(&conn, &name)? {
@@ -100,9 +107,11 @@ pub async fn service_profile_update(
     is_default: Option<bool>,
 ) -> Result<ServiceProfilePayload, CommandError> {
     let _permit = state.permit()?;
-    if name.as_deref().is_some_and(str::is_empty) {
-        return Err(CommandError::InvalidInput);
-    }
+    let name = match name {
+        Some(name) if valid_name(&name) => Some(name.trim().to_string()),
+        Some(_) => return Err(CommandError::InvalidInput),
+        None => None,
+    };
     if let Some(urls) = test_urls.as_deref() {
         if !validate_test_urls(urls) {
             return Err(CommandError::InvalidInput);
@@ -146,4 +155,17 @@ pub async fn service_profile_remove(
     }
     service_profile_repo::remove(&conn, &id)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_name;
+
+    #[test]
+    fn command_name_validation_rejects_trimmed_empty() {
+        assert!(valid_name("YouTube"));
+        assert!(!valid_name(""));
+        assert!(!valid_name("   "));
+        assert!(!valid_name("\t\n "));
+    }
 }
