@@ -1,425 +1,138 @@
-import type { RoutingProfile, RoutingRule } from "@mglaroute/contracts";
-import { useCallback, useEffect, useState } from "react";
+import type { RoutingProfile } from "@mglaroute/contracts";
+import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
-import { Select, Textarea } from "../../components/ui/field";
-import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { invoke } from "../../lib/invoke";
 import { useAppStore } from "../../stores/app.store";
+import { RoutingProfileDialog } from "./RoutingProfileDialog";
 
-type Outbound = RoutingRule["outbound"];
-
-type Draft = {
-  id: string | null;
-  remark: string;
-  enabled: boolean;
-  outbound: Outbound;
-  domains: string;
-  ips: string;
+type DialogState = {
+  mode: "add" | "edit";
+  profileId: string | null;
 };
-
-const emptyDraft = (): Draft => ({
-  id: null,
-  remark: "",
-  enabled: true,
-  outbound: "proxy",
-  domains: "",
-  ips: "",
-});
-
-const splitEntries = (text: string): string[] =>
-  text
-    .split(/[\n,]+/)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-
-const ruleDraft = (rule: RoutingRule): Draft => ({
-  id: rule.id,
-  remark: rule.remark,
-  enabled: rule.enabled,
-  outbound: rule.outbound,
-  domains: rule.domains.join("\n"),
-  ips: rule.ips.join("\n"),
-});
 
 /** Local-only editor: routing state lives in SQLite, never in Zustand persist. */
 export function RoutingEditor() {
   const setNotice = useAppStore((store) => store.setNotice);
   const [profiles, setProfiles] = useState<RoutingProfile[]>([]);
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
-  const [rules, setRules] = useState<RoutingRule[]>([]);
-  const [newProfileName, setNewProfileName] = useState("");
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
-  const refresh = useCallback(
-    async (preferredId?: string | null) => {
-      try {
-        const rows = await invoke("routing_profile_list");
-        setProfiles(rows);
-        const selected =
-          preferredId && rows.some((profile) => profile.id === preferredId)
-            ? preferredId
-            : (rows[0]?.id ?? null);
-        setSelectedProfileId(selected);
-        if (!selected) {
-          setRules([]);
-          return;
-        }
-        const nextRules = await invoke("routing_rule_list", {
-          profileId: selected,
-        });
-        setRules(nextRules);
-      } catch {
-        setNotice("Could not load routing profiles");
-      }
-    },
-    [setNotice],
-  );
+  const load = async () => {
+    try {
+      const rows = await invoke("routing_profile_list");
+      setProfiles(rows);
+    } catch {
+      setNotice("Could not load routing profiles", "error");
+    }
+  };
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const selectProfile = async (profileId: string) => {
-    setError(null);
-    setDraft(null);
-    setSelectedProfileId(profileId);
-    try {
-      const rows = await invoke("routing_rule_list", {
-        profileId,
+    let active = true;
+    void invoke("routing_profile_list")
+      .then((rows) => {
+        if (active) setProfiles(rows);
+      })
+      .catch(() => {
+        if (active) setNotice("Could not load routing profiles", "error");
       });
-      setRules(rows);
-    } catch {
-      setNotice("Could not load routing rules");
-    }
-  };
-
-  const createProfile = async () => {
-    const name = newProfileName.trim();
-    if (!name) {
-      setError("Enter a profile name.");
-      return;
-    }
-    setError(null);
-    try {
-      const created = await invoke("routing_profile_create", {
-        name,
-      });
-      setNewProfileName("");
-      await refresh(created.id);
-    } catch {
-      setNotice("Could not create routing profile");
-    }
-  };
-
-  const activateProfile = async (profile: RoutingProfile) => {
-    try {
-      await invoke("routing_profile_activate", { id: profile.id });
-      await refresh(selectedProfileId);
-    } catch {
-      setNotice("Could not activate routing profile");
-    }
-  };
-
-  const toggleProfile = async (profile: RoutingProfile) => {
-    try {
-      await invoke("routing_profile_update", {
-        id: profile.id,
-        name: profile.name,
-        enabled: !profile.enabled,
-      });
-      await refresh(selectedProfileId);
-    } catch {
-      setNotice("Could not update routing profile");
-    }
-  };
-
-  const saveRule = async () => {
-    if (!draft) return;
-    const remark = draft.remark.trim();
-    if (!selectedProfileId) {
-      setError("Select a profile first.");
-      return;
-    }
-    if (!remark) {
-      setError("Enter a rule remark.");
-      return;
-    }
-    const payload = {
-      remark,
-      enabled: draft.enabled,
-      outbound: draft.outbound,
-      domains: splitEntries(draft.domains),
-      ips: splitEntries(draft.ips),
+    return () => {
+      active = false;
     };
-    setError(null);
+  }, [setNotice]);
+
+  /** Activation is the only profile selection; there is no deactivate call. */
+  const activate = async (id: string) => {
+    setBusyId(id);
     try {
-      if (draft.id) {
-        await invoke("routing_rule_update", {
-          id: draft.id,
-          ...payload,
-        });
-      } else {
-        await invoke("routing_rule_create", {
-          profileId: selectedProfileId,
-          ...payload,
-        });
-      }
-      setDraft(null);
-      await refresh(selectedProfileId);
+      await invoke("routing_profile_activate", { id });
+      await load();
     } catch {
-      setNotice("Could not save routing rule");
+      setNotice("Could not activate routing profile", "error");
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const toggleRule = async (rule: RoutingRule) => {
+  const remove = async (id: string) => {
+    setBusyId(id);
     try {
-      await invoke("routing_rule_update", {
-        id: rule.id,
-        remark: rule.remark,
-        enabled: !rule.enabled,
-        outbound: rule.outbound,
-        domains: rule.domains,
-        ips: rule.ips,
-      });
-      if (draft?.id === rule.id) setDraft({ ...draft, enabled: !rule.enabled });
-      await refresh(selectedProfileId);
+      await invoke("routing_profile_remove", { id });
+      await load();
     } catch {
-      setNotice("Could not update routing rule");
+      setNotice("Could not remove routing profile", "error");
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const removeRule = async () => {
-    if (!draft?.id) return;
-    try {
-      await invoke("routing_rule_remove", { id: draft.id });
-      setDraft(null);
-      await refresh(selectedProfileId);
-    } catch {
-      setNotice("Could not remove routing rule");
-    }
-  };
-
-  const reorderRule = async (direction: -1 | 1) => {
-    if (!draft?.id) return;
-    try {
-      await invoke("routing_rule_reorder", {
-        id: draft.id,
-        direction,
-      });
-      await refresh(selectedProfileId);
-    } catch {
-      setNotice("Could not reorder routing rules");
-    }
-  };
+  const editedProfile =
+    dialog?.mode === "edit"
+      ? (profiles.find((profile) => profile.id === dialog.profileId) ?? null)
+      : null;
 
   return (
-    <Card className="max-h-full grid grid-rows-[auto_1fr]">
+    <Card>
       <CardHeader>
         <CardTitle>Routing profiles</CardTitle>
+        <Button onClick={() => setDialog({ mode: "add", profileId: null })}>
+          Add profile
+        </Button>
       </CardHeader>
-      <CardContent className="overflow-y-auto max-h-full">
-        <div className="@container grid min-w-0 gap-4 @lg:grid-cols-2">
-          <div className="min-w-0">
-            <label htmlFor="routing-new-profile" className="mb-1 block text-xs text-muted-foreground">
-              New profile name
-            </label>
-            <div className="flex gap-2">
-              <Input
-                id="routing-new-profile"
-                className="min-w-0"
-                value={newProfileName}
-                onChange={(event) => setNewProfileName(event.target.value)}
-                placeholder="Bypass local"
-              />
-              <Button
-                className="shrink-0"
-                aria-label="Add routing profile"
-                onClick={() => void createProfile()}
+      <CardContent>
+        {profiles.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No routing profiles yet.</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {profiles.map((profile) => (
+              <li
+                key={profile.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-3 py-2"
               >
-                +
-              </Button>
-            </div>
-            {profiles.length === 0 ? (
-              <p className="mt-3 text-sm text-muted-foreground">No routing profiles yet.</p>
-            ) : (
-              <ul className="mt-3 divide-y divide-border rounded-xl border border-border">
-                {profiles.map((profile) => (
-                  <li key={profile.id} className="flex flex-wrap items-center gap-2 p-2">
-                    <Button
-                      variant={profile.id === selectedProfileId ? "primary" : "secondary"}
-                      className="min-w-0 flex-1 justify-start"
-                      onClick={() => void selectProfile(profile.id)}
-                    >
-                      <span className="truncate">{profile.name}</span>
-                      {profile.isActive && (
-                        <span className="ml-2 shrink-0 text-xs">Active</span>
-                      )}
-                    </Button>
-                    <Switch
-                      checked={profile.enabled}
-                      aria-label={`Enable ${profile.name}`}
-                      onCheckedChange={() => void toggleProfile(profile)}
-                    />
-                    {!profile.isActive && (
-                      <Button
-                        variant="secondary"
-                        aria-label={`Activate ${profile.name}`}
-                        onClick={() => void activateProfile(profile)}
-                      >
-                        Activate
-                      </Button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="min-w-0">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">Rules</span>
-              <Button onClick={() => setDraft(emptyDraft())}>+ Rule</Button>
-            </div>
-            {rules.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No rules in this profile.</p>
-            ) : (
-              <div className="w-full min-w-0 overflow-x-auto">
-                <table className="w-full min-w-[360px] border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border text-xs text-muted-foreground">
-                    <th className="p-2">Enabled</th>
-                    <th className="p-2">Remark</th>
-                    <th className="p-2">Outbound</th>
-                    <th className="p-2">Domains / IPs</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rules.map((rule) => (
-                    <tr key={rule.id} className="border-b border-border align-top">
-                      <td className="p-2">
-                        <input
-                          type="checkbox"
-                          aria-label={`Enable ${rule.remark}`}
-                          checked={rule.enabled}
-                          onChange={() => void toggleRule(rule)}
-                        />
-                      </td>
-                      <td className="p-2">
-                        <Button
-                          variant="secondary"
-                          className="min-w-0"
-                          onClick={() => setDraft(ruleDraft(rule))}
-                        >
-                          <span className="truncate">{rule.remark}</span>
-                        </Button>
-                      </td>
-                      <td className="p-2">{rule.outbound}</td>
-                      <td className="p-2 text-xs text-muted-foreground">
-                        {[...rule.domains, ...rule.ips].join(", ")}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {error && (
-          <p role="alert" className="mt-3 text-sm text-destructive">
-            {error}
-          </p>
-        )}
-
-        {draft && (
-          <div className="mt-4 grid gap-3 rounded-xl border border-border p-3 @lg:grid-cols-2">
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-remark" className="mb-1 block text-xs text-muted-foreground">
-                Remark
-              </label>
-              <Input
-                id="routing-rule-remark"
-                value={draft.remark}
-                onChange={(event) => setDraft({ ...draft, remark: event.target.value })}
-                placeholder="Bypass private networks"
-              />
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-outbound" className="mb-1 block text-xs text-muted-foreground">
-                Outbound
-              </label>
-              <Select
-                id="routing-rule-outbound"
-                value={draft.outbound}
-                onChange={(event) =>
-                  setDraft({ ...draft, outbound: event.target.value as Outbound })
-                }
-              >
-                <option value="proxy">proxy</option>
-                <option value="direct">direct</option>
-                <option value="block">block</option>
-              </Select>
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-domains" className="mb-1 block text-xs text-muted-foreground">
-                Domains
-              </label>
-              <Textarea
-                id="routing-rule-domains"
-                rows={3}
-                value={draft.domains}
-                onChange={(event) => setDraft({ ...draft, domains: event.target.value })}
-                placeholder={"reg.ru\ngeosite:private"}
-              />
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="routing-rule-ips" className="mb-1 block text-xs text-muted-foreground">
-                IP / CIDR
-              </label>
-              <Textarea
-                id="routing-rule-ips"
-                rows={3}
-                value={draft.ips}
-                onChange={(event) => setDraft({ ...draft, ips: event.target.value })}
-                placeholder={"geoip:private\n10.0.0.0/8"}
-              />
-            </div>
-            <Switch
-              checked={draft.enabled}
-              aria-label="Enabled"
-              onCheckedChange={(checked) => {
-                if (draft.id) {
-                  const rule = rules.find((item) => item.id === draft.id);
-                  if (rule) void toggleRule({ ...rule, enabled: !checked });
-                } else {
-                  setDraft({ ...draft, enabled: checked });
-                }
-              }}
-            />
-            <div className="flex flex-wrap items-center gap-2 @lg:col-span-2">
-              <Button onClick={() => void saveRule()}>Save rule</Button>
-              <Button variant="secondary" onClick={() => setDraft(null)}>
-                Cancel
-              </Button>
-              {draft.id && <Button variant="danger" onClick={() => void removeRule()}>Delete rule</Button>}
-              {draft.id && (
-                <>
-                  <Button variant="secondary" onClick={() => void reorderRule(-1)}>
-                    Move up
+                <span className="font-medium">{profile.name}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Switch
+                    aria-label={`Enable ${profile.name}`}
+                    checked={profile.isActive}
+                    disabled={busyId === profile.id}
+                    onCheckedChange={() => void activate(profile.id)}
+                  />
+                  <Button
+                    variant="secondary"
+                    aria-label={`Edit ${profile.name}`}
+                    onClick={() =>
+                      setDialog({ mode: "edit", profileId: profile.id })
+                    }
+                  >
+                    Edit
                   </Button>
-                  <Button variant="secondary" onClick={() => void reorderRule(1)}>
-                    Move down
+                  <Button
+                    variant="danger"
+                    aria-label={`Delete ${profile.name}`}
+                    disabled={busyId === profile.id}
+                    onClick={() => void remove(profile.id)}
+                  >
+                    Delete
                   </Button>
-                </>
-              )}
-            </div>
-          </div>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </CardContent>
+
+      <RoutingProfileDialog
+        key={dialog ? `${dialog.mode}:${dialog.profileId ?? "new"}` : "closed"}
+        open={dialog !== null}
+        mode={dialog?.mode ?? "add"}
+        profile={editedProfile}
+        onClose={() => setDialog(null)}
+        onSaved={() => {
+          setDialog(null);
+          void load();
+        }}
+      />
     </Card>
   );
 }
