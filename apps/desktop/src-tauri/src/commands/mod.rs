@@ -1359,6 +1359,57 @@ mod tests {
         assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
     }
 
+    #[tokio::test]
+    async fn recovery_early_connect_error_restores_retryable_status_and_retries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            // Port 0 makes connect_impl fail early (InvalidInput) after
+            // recovery_tick has already emitted Reconnecting.
+            settings.local_proxy_port = 0;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(
+            runtime_status(&state).await,
+            ConnectionStatus::Faulted,
+            "early connect error must leave retryable Faulted, not Reconnecting"
+        );
+        assert_eq!(state.recovery_attempts(), 1);
+        assert!(!state.recovery_due(), "backoff deadline must be recorded");
+
+        // Make the next tick due with a valid port and prove it re-attempts.
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.local_proxy_port = i64::from(port);
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        state.reset_recovery_backoff();
+        assert!(
+            recovery_tick(&state, generation).await,
+            "later tick must re-attempt and connect"
+        );
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Connected);
+        assert_eq!(state.recovery_attempts(), 0);
+    }
+
     #[test]
     fn recovery_backoff_monotonic_and_capped_state() {
         let state = state_with_fake_launcher();

@@ -414,6 +414,18 @@ pub(crate) async fn recovery_tick(state: &AppState, generation: u64) -> bool {
         }
         Err(error) => {
             state.record_recovery_failure();
+            // Early connect_impl errors propagate without mark_faulted, so the
+            // status can still be Reconnecting and the next tick would gate
+            // forever. Restore the pre-attempt retryable status (and emit)
+            // only when connect_impl left it as Reconnecting; never override
+            // a status it already changed (Faulted/Disconnected/Connected).
+            {
+                let mut runtime = state.inner.runtime.lock().await;
+                if runtime.connection.status == ConnectionStatus::Reconnecting {
+                    runtime.connection.status = current_status;
+                    emit_connection(&runtime.connection);
+                }
+            }
             crate::logging::debug_error("recovery_loop", &error);
             crate::logging::warn_code("recovery_loop", crate::logging::error_code(&error));
             false

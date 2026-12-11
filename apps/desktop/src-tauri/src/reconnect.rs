@@ -139,6 +139,9 @@ pub(crate) fn next_recovery_delay(current_seconds: u64) -> u64 {
 pub(crate) fn recovery_delay_after_attempt(attempt: u32) -> u64 {
     let mut delay = RECOVERY_INITIAL_SECONDS;
     for _ in 0..attempt {
+        if delay >= RECOVERY_MAX_SECONDS {
+            break;
+        }
         delay = next_recovery_delay(delay);
     }
     delay
