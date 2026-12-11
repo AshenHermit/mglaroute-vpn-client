@@ -163,6 +163,59 @@ describe("ConnectionPanel", () => {
     expect(getByTestId("connection-status").textContent).toBe("Disconnected");
   });
 
+  it("shows Reconnecting full+compact, yellow Disconnect button, no faulted alert; disconnect clears", async () => {
+    act(() => {
+      useAppStore.setState({
+        profiles: [makeProfile("p-1", "node 1", "node.example.com")],
+        selectedProfileId: "p-1",
+      });
+    });
+    mockedInvoke.mockResolvedValueOnce({
+      status: "reconnecting",
+      profileId: "p-1",
+      proxyPort: 10808,
+    });
+    render(<ConnectionPanel />);
+
+    expect((await screen.findByTestId("connection-status")).textContent).toBe(
+      "Reconnecting",
+    );
+    const compact = screen.getByTestId("connection-compact");
+    expect(compact.textContent).toContain("Reconnecting");
+    // compact status element keeps 420px boundary class
+    expect(compact.innerHTML).toContain("@min-[420px]:inline");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.queryByText("Connection faulted. Reconnect to continue."),
+    ).toBeNull();
+
+    const power = within(screen.getByTestId("connection-details")).getByRole(
+      "button",
+      { name: "Disconnect" },
+    );
+    expect(power.className).toMatch(/amber|yellow/);
+    expect(power.className).toMatch(/ring/);
+    expect(power.className).toMatch(/border-amber|border-yellow/);
+
+    mockedInvoke.mockResolvedValueOnce({
+      status: "disconnected",
+      profileId: null,
+      proxyPort: null,
+    });
+    fireEvent.click(power);
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("connection_disconnect"),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("connection-status").textContent).toBe(
+        "Disconnected",
+      ),
+    );
+    expect(screen.getByTestId("connection-compact").textContent).not.toContain(
+      "Reconnecting",
+    );
+  });
+
   it("keeps the faulted alert and the Reconnect name", async () => {
     mockedInvoke.mockResolvedValueOnce({
       status: "faulted",

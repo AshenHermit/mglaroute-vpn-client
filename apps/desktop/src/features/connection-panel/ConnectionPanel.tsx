@@ -11,6 +11,7 @@ const labels = {
   disconnected: "Disconnected",
   connecting: "Connecting",
   connected: "Connected",
+  reconnecting: "Reconnecting",
   faulted: "Faulted",
 } as const;
 
@@ -131,7 +132,9 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
 
   const connected = state.status === "connected";
   const connecting = state.status === "connecting";
-  const powerName = connected || connecting
+  const reconnecting = state.status === "reconnecting";
+  const showDisconnect = connected || connecting || reconnecting;
+  const powerName = showDisconnect
     ? "Disconnect"
     : state.status === "faulted"
       ? "Reconnect"
@@ -178,12 +181,14 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
             type="button"
             aria-label={powerName}
             aria-pressed={connected}
-            onClick={() => void (connected || connecting ? disconnect() : connect())}
+            onClick={() => void (showDisconnect ? disconnect() : connect())}
             disabled={busy}
             className={cn(
               "flex size-11 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
               connected &&
                 "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary ring-offset-2 ring-offset-background shadow-[0_0_0_8px_color-mix(in_oklch,var(--primary)_12%,transparent)]",
+              reconnecting &&
+                "border-amber-400 bg-amber-100 text-amber-800 ring-2 ring-amber-400 ring-offset-2 ring-offset-background dark:border-amber-400 dark:bg-amber-400/10 dark:text-amber-300",
             )}
           >
             <Power className="size-4" aria-hidden="true" />
@@ -210,12 +215,14 @@ export function ConnectionPanel({ mobile = false }: { mobile?: boolean }) {
               type="button"
               aria-label={powerName}
               aria-pressed={connected}
-              onClick={() => void (connected || connecting ? disconnect() : connect())}
+              onClick={() => void (showDisconnect ? disconnect() : connect())}
               disabled={busy}
               className={cn(
                 "flex size-28 items-center justify-center rounded-full border border-border bg-muted text-foreground transition-transform hover:scale-1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
                 connected &&
                   "border-primary/40 bg-primary/10 text-primary ring-2 ring-primary ring-offset-2 ring-offset-background shadow-[0_0_0_8px_color-mix(in_oklch,var(--primary)_12%,transparent)]",
+                reconnecting &&
+                  "border-amber-400 bg-amber-100 text-amber-800 ring-2 ring-amber-400 ring-offset-2 ring-offset-background dark:border-amber-400 dark:bg-amber-400/10 dark:text-amber-300",
               )}
             >
               <Power className="size-10" aria-hidden="true" />
