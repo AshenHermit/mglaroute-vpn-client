@@ -39,7 +39,7 @@ function makeProfile(id: string, remarks: string, address: string): Profile {
     port: 443,
     rawConfig: '{"secret":true}',
     present: true,
-    latencyMs: 42,
+    latencyMs: 34,
     reachable: true,
     checkedAt: null,
     sortIndex: 0,
@@ -303,5 +303,6 @@ describe("ConnectionPanel", () => {
       screen.getByRole("button", { name: "Hide details" }).getAttribute("aria-expanded"),
     ).toBe("true");
     expect(screen.getByText("Latency")).toBeTruthy();
+    expect(screen.getAllByText("34 ms").length).toBeGreaterThan(0);
   });
 });

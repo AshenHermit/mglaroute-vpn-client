@@ -328,4 +328,42 @@ mod tests {
         let entries = candidates(&[("current", 5, false)]);
         assert_eq!(best_excluding_current(&entries, Some("current")), None);
     }
+
+    #[test]
+    fn lowest_positive_median_wins() {
+        let now = utc(NOW);
+        let entries = candidates(&[("current", 817, true), ("fast", 34, true)]);
+        assert_eq!(
+            decide_reconnect(
+                Some("current"),
+                &entries,
+                &settings(60),
+                now,
+                Some(now - Duration::seconds(61))
+            ),
+            ReconnectDecision::Switch {
+                profile_id: "fast".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn failed_median_candidates_are_excluded() {
+        let now = utc(NOW);
+        let entries = candidates(&[
+            ("current", 0, false),
+            ("failed-none", u64::MAX, false),
+            ("fast", 34, true),
+        ]);
+        assert_eq!(
+            best_excluding_current(&entries, Some("current")),
+            Some("fast".to_string())
+        );
+        assert_eq!(
+            decide_reconnect(Some("current"), &entries, &settings(60), now, None),
+            ReconnectDecision::Switch {
+                profile_id: "fast".to_string()
+            }
+        );
+    }
 }

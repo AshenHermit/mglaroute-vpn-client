@@ -1027,6 +1027,20 @@ mod tests {
     }
 
     #[test]
+    fn failed_median_stored_as_none_or_zero_is_not_candidate() {
+        let conn = conn_with_profiles();
+        profile_repo::set_result(&conn, "current", None, false, Utc::now())
+            .expect("seed failed current");
+        profile_repo::set_result(&conn, "fast", Some(0), false, Utc::now())
+            .expect("seed zero-median failure");
+
+        let entries = candidates(&conn).expect("candidate rows");
+        assert!(entries.iter().all(|(_, _, passes)| !*passes));
+        assert!(entries.iter().all(|(_, latency, _)| *latency == u64::MAX));
+        assert_eq!(best_excluding_current(&entries, Some("current")), None);
+    }
+
+    #[test]
     fn profile_payload_includes_enabled_service_results() {
         let conn = conn_with_profiles();
         conn.execute(
@@ -1355,13 +1369,13 @@ mod tests {
         let _probe_cancel = state.start_probe();
         {
             let conn = state.inner.conn.lock().await;
-            profile_repo::set_result(&conn, "fast", Some(1), true, Utc::now())
+            profile_repo::set_result(&conn, "fast", Some(817), true, Utc::now())
                 .expect("seed stale persisted fast");
         }
         let fresh_fast = ProbeServerEvent {
             profile_id: "fast".to_string(),
             status: ProbeServerStatus::Done,
-            latency_ms: Some(5),
+            latency_ms: Some(34),
             service_results: vec![],
             ..Default::default()
         };
@@ -1369,6 +1383,11 @@ mod tests {
             .await
             .expect("fresh sample plan");
         assert!(plan.is_none(), "current is still present");
+        assert_eq!(
+            state.fresh_reconnect_candidates(),
+            vec![("fast".to_string(), 34, true)],
+            "instant failover must record the event median, not the cached delay"
+        );
 
         reconnect_on_failed_test(&state, &settings, &failed_event("current"))
             .await
@@ -1388,7 +1407,7 @@ mod tests {
         let _mass_cancel = state.start_probe();
         // A passing sample for a non-connected server with `record_fresh=false`
         // (current-server path) must not append to the candidate set.
-        let _ = probe_switch_plan(&state, &settings, &done_event("fast", Some(5)), false, false)
+        let _ = probe_switch_plan(&state, &settings, &done_event("fast", Some(34)), false, false)
             .await
             .expect("read-only plan");
         assert!(
@@ -1396,13 +1415,13 @@ mod tests {
             "current probe must not write mass candidates: {:?}",
             state.fresh_reconnect_candidates()
         );
-        // The mass cycle (record_fresh=true) still records the same sample.
-        let _ = probe_switch_plan(&state, &settings, &done_event("fast", Some(5)), false, true)
+        // The mass cycle (record_fresh=true) still records its median sample.
+        let _ = probe_switch_plan(&state, &settings, &done_event("fast", Some(817)), false, true)
             .await
             .expect("mass plan");
         assert_eq!(
             state.fresh_reconnect_candidates(),
-            vec![("fast".to_string(), 5, true)],
+            vec![("fast".to_string(), 817, true)],
             "mass cycle records the passing sample"
         );
     }

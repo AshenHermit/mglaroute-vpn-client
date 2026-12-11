@@ -811,12 +811,12 @@ describe("app store backend events", () => {
         payload: {
           profileId: "p-1",
           status: "done",
-          latencyMs: 50,
+          latencyMs: 34,
           serviceResults: [{ serviceProfileId: "default-google", reachable: true }],
         },
       } as never);
     });
-    expect(useAppStore.getState().profiles[0]?.latencyMs).toBe(50);
+    expect(useAppStore.getState().profiles[0]?.latencyMs).toBe(34);
     expect(useAppStore.getState().profiles[0]?.reachable).toBe(true);
     expect(useAppStore.getState().probeTestingIds).toEqual([]);
 

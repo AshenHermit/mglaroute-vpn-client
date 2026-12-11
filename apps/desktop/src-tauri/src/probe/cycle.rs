@@ -988,7 +988,8 @@ mod tests {
 
     fn fake_transport() -> FakeTransport {
         FakeTransport {
-            delays: Mutex::new(VecDeque::from([None, Some(20), Some(10)])),
+            // Values stand in for final mixed medians, not raw ping samples.
+            delays: Mutex::new(VecDeque::from([None, Some(817), Some(34)])),
         }
     }
 
@@ -1362,7 +1363,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_cycle_sorts_failed_last() {
+    async fn probe_cycle_sorts_failed_last_and_median_before_legacy_min() {
         let mut conn = seeded_conn();
         let outcome =
             run_probe_cycle_with(&mut conn, &Settings::default(), &fake_transport(), &SilentProgress)
@@ -1380,7 +1381,7 @@ mod tests {
         assert_eq!(sort_indices, vec![10, 20, 30]);
         let latencies: Vec<Option<i64>> =
             profiles.iter().map(|profile| profile.latency_ms).collect();
-        assert_eq!(latencies, vec![Some(10), Some(20), None]);
+        assert_eq!(latencies, vec![Some(34), Some(817), None]);
     }
 
     #[tokio::test]
