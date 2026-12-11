@@ -88,6 +88,13 @@ describe("SettingsForm", () => {
       name: /reconnect instantly on failed test/i,
     });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+    // Label unchanged; description identifies flag as main recovery gate.
+    expect(screen.getByText("Reconnect instantly on failed test")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Main gate for repeated automatic recovery and failed-server switching. Disabled leaves a failed current server in place.",
+      ),
+    ).toBeTruthy();
 
     fireEvent.click(toggle);
 

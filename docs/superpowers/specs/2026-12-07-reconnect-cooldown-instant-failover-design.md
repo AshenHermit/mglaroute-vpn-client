@@ -1,6 +1,18 @@
 # Reconnect cooldown loop + instant failover on failed test
 
-Status: proposed
+Status: accepted
+
+> Recovery addendum (2026-12-11 reconnect-recovery/yellow-state pass):
+> `reconnect_instant_on_failed_test` (default `false`, no schema/default
+> change) is the main gate for repeated automatic recovery and failed-server
+> switching. `true` enables bounded recovery (retry delay doubling from 1 s,
+> capped at 60 s, 1 s recovery loop, no probe cores spawned) with the yellow
+> `Reconnecting` state shown only while automatic recovery is active; manual
+> Disconnect cancels recovery immediately and clears desired-on. `false`
+> leaves a failed current server in place — no repeated recovery, no yellow
+> state. Explicit failed-current-server failover under this flag is
+> independent of `auto_reconnect_enabled` (which still gates periodic
+> best-server switching).
 
 ## Problem
 
@@ -57,9 +69,14 @@ Status: proposed
 - New field in `Settings` (Rust), `Settings` contract (TS), `SettingsPayload`,
   `settings_update` patch, SQLite schema (default `0`), and `user_version`
   migration v2 → v3 (`ALTER TABLE settings ADD COLUMN ... DEFAULT 0`).
-- UI: new `Switch` in SettingsForm labelled
-  `Reconnect instantly on failed test`, same group as `Auto reconnect enabled`.
-- Default off: existing behaviour unchanged.
+- UI: `Switch` in SettingsForm labelled `Reconnect instantly on failed test`,
+  same group as `Auto reconnect enabled`. Description: “Main gate for
+  repeated automatic recovery and failed-server switching. Disabled leaves a
+  failed current server in place.”
+- Default off (`false`, unchanged in contract/defaults/parsing): no repeated
+  automatic recovery and no yellow `Reconnecting` state; `true` enables
+  bounded recovery/yellow and instant failed-server switching. Manual
+  Disconnect cancels recovery. The recovery loop starts no probe cores.
 
 ### 3. Failed-test instant switch
 

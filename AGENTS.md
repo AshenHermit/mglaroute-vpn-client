@@ -521,16 +521,22 @@ docs/superpowers/specs/   design docs
 - Service probe detail codes are safe and fixed: `empty_urls`, `proxy_config`, `client_config`, `request_failed`, `http_status`, `body_too_short`, `timeout`, `core_error` (temporary probe core failure) and `not_tested` (no saved result). No URL, body, native error text or config enters events, SQLite detail columns or the dialog. `Profile.serviceResults` is optional; the dialog renders only stored/present data.
 - Reconnect decision loop runs every 1 s and reads persisted probe results only;
   it starts no new probe cores. Cooldown = 1 s means one decision per second.
-  `reconnect_instant_on_failed_test` (default off, UI switch `Reconnect instantly
-  on failed test`, patch key `reconnectInstantOnFailedTest`) switches immediately
-  on a failed result for the connected server to the best passing candidate from
-  this cycle's already-received `probe-server` samples, ignoring cooldown. It
-  never reads SQLite for the mass-cycle instant target: cycle samples are
-  persisted only after the run, so stored results may be stale. Exception: a
-  single current-server cycle has no other fresh sample, so its instant failover
-  uses cached passing results for the other servers. Both `Failed` and failed
-  `Done` events are eligible. It never disconnects; with no passing candidate
-  the current connection stays up.
+  `reconnect_instant_on_failed_test` (default `false` in contract/defaults/parsing,
+  UI switch `Reconnect instantly on failed test`, patch key
+  `reconnectInstantOnFailedTest`) is the main gate for repeated automatic
+  recovery and failed-server switching: `true` enables bounded recovery/yellow
+  (`Reconnecting`; retry delay doubling from 1 s, capped at 60 s; recovery
+  loop starts no probe cores) and switches immediately on a failed result for
+  the connected server to the best passing candidate from this cycle's
+  already-received `probe-server` samples, ignoring cooldown. Manual
+  Disconnect cancels recovery immediately and clears desired-on. `false`
+  means no repeated recovery or yellow state; a failed current server stays
+  in place. It never reads SQLite for the mass-cycle instant target: cycle
+  samples are persisted only after the run, so stored results may be stale.
+  Exception: a single current-server cycle has no other fresh sample, so its
+  instant failover uses cached passing results for the other servers. Both
+  `Failed` and failed `Done` events are eligible. It never disconnects; with
+  no passing candidate the current connection stays up.
 
 - Auto-reconnect never disconnects on its own: `ReconnectDecision` has only
   `None` and `Switch { profile_id }`. With no passing candidate it returns

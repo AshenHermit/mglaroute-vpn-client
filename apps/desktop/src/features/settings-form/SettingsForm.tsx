@@ -386,7 +386,7 @@ export function SettingsForm() {
             </SettingRow>
             <SettingRow
               title="Reconnect instantly on failed test"
-              description="Fail over immediately when the active server fails a probe."
+              description="Main gate for repeated automatic recovery and failed-server switching. Disabled leaves a failed current server in place."
             >
               <SettingSwitch
                 checked={form.reconnectInstantOnFailedTest}

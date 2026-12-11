@@ -111,7 +111,12 @@ version. All steps are manual.
    The auto-test tick runs every 60 s.
 
 Instant failover checks (Settings → **Reconnect instantly on failed test**,
-default off):
+default off; description: “Main gate for repeated automatic recovery and
+failed-server switching. Disabled leaves a failed current server in place.” —
+flag is the main gate for repeated recovery/switch attempts; when on, bounded
+recovery shows yellow `Reconnecting` (delay doubling 1 s → 60 s cap, no probe
+cores in the recovery loop) and manual Disconnect cancels recovery; when off,
+a failed current server stays in place with no repeated recovery/yellow):
 1. Set **Reconnect cooldown (seconds)** to `1`, save, keep **Auto test enabled**
    and **Auto reconnect enabled** on, and let several test cycles run.
    Expected: switching happens at most once per second; the 1 s reconnect
