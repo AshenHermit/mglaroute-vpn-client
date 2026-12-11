@@ -148,6 +148,7 @@ pub enum ConnectionStatus {
     Disconnected,
     Connecting,
     Connected,
+    Reconnecting,
     Faulted,
 }
 
@@ -707,6 +708,14 @@ mod tests {
     };
     use crate::storage::migrate;
     use crate::storage::models::Settings;
+
+    #[test]
+    fn connection_status_reconnecting_serializes_lowercase_and_distinct() {
+        let serialized = serde_json::to_string(&ConnectionStatus::Reconnecting).unwrap();
+        assert_eq!(serialized, "\"reconnecting\"");
+        assert_ne!(ConnectionStatus::Reconnecting, ConnectionStatus::Faulted);
+        assert_ne!(ConnectionStatus::Reconnecting, ConnectionStatus::Connected);
+    }
 
     #[test]
     fn default_proxy_reports_supported_backend_per_platform() {

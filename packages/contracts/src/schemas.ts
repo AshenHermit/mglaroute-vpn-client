@@ -169,7 +169,7 @@ export const SettingsPatchSchema = SettingsSchema.partial().extend({
 export type SettingsPatch = z.infer<typeof SettingsPatchSchema>;
 
 export const ConnectionStateSchema = z.object({
-  status: z.enum(["disconnected", "connecting", "connected", "faulted"]),
+  status: z.enum(["disconnected", "connecting", "connected", "reconnecting", "faulted"]),
   profileId: z.string().nullable(),
   proxyPort: z.number().int().nullable(),
 });
