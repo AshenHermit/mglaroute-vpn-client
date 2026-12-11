@@ -16,6 +16,7 @@ coverage/
 *.log
 .DS_Store
 .opencode/index
+docs/backlog/
 ~
 logcat_full.txt
 # Gradle rust task resolves `node tauri` relative to src-tauri.
