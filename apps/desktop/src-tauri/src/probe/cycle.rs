@@ -158,6 +158,9 @@ pub trait ProbeProgress: Send + Sync {
     fn on_cancelled(&self);
     /// Called after sample writes and sorting, before `on_finished`.
     fn on_persisted(&self) {}
+    /// Called when sample writes or sorting fail, so buffered terminal events
+    /// can be released instead of stranding the UI in a testing state.
+    fn on_persist_failed(&self) {}
     fn on_finished(&self, outcome: &ProbeOutcome);
 }
 
@@ -330,65 +333,73 @@ pub fn persist_probe_samples(
     progress: &dyn ProbeProgress,
     options: PersistOptions,
 ) -> Result<ProbeOutcome> {
-    let checked_at = Utc::now();
-    for sample in samples {
-        let passes = passes_all(sample);
-        profile_repo::set_result(
-            conn,
-            &sample.profile_id,
-            sample.latency_ms,
-            passes,
-            checked_at,
-        )?;
-        for result in &sample.service_results {
-            profile_repo::upsert_service_result(
+    let result = (|| -> Result<ProbeOutcome> {
+        let checked_at = Utc::now();
+        for sample in samples {
+            let passes = passes_all(sample);
+            profile_repo::set_result(
                 conn,
                 &sample.profile_id,
-                &result.service_profile_id,
-                result.reachable,
-                result.latency_ms.map(|value| value as i64),
-                result.failure_code.as_deref(),
-                result.message.as_deref(),
+                sample.latency_ms,
+                passes,
                 checked_at,
             )?;
+            for result in &sample.service_results {
+                profile_repo::upsert_service_result(
+                    conn,
+                    &sample.profile_id,
+                    &result.service_profile_id,
+                    result.reachable,
+                    result.latency_ms.map(|value| value as i64),
+                    result.failure_code.as_deref(),
+                    result.message.as_deref(),
+                    checked_at,
+                )?;
+            }
         }
+
+        let sorted = if options.sort {
+            // Passing profiles first by ascending delay; every failed profile last.
+            let mut ranked: Vec<(String, Option<u64>, bool)> = samples
+                .iter()
+                .map(|sample| {
+                    (
+                        sample.profile_id.clone(),
+                        sample.latency_ms,
+                        passes_all(sample),
+                    )
+                })
+                .collect();
+            ranked.sort_by(|left, right| {
+                (!left.2, left.1.unwrap_or(u64::MAX), left.0.as_str()).cmp(&(
+                    !right.2,
+                    right.1.unwrap_or(u64::MAX),
+                    right.0.as_str(),
+                ))
+            });
+            let ordered_ids: Vec<String> = ranked.into_iter().map(|entry| entry.0).collect();
+            profile_repo::sort_all(conn, &ordered_ids)?;
+            ordered_ids.len()
+        } else {
+            0
+        };
+
+        Ok(ProbeOutcome {
+            tested: samples.len(),
+            sorted,
+            finished_at: checked_at,
+            cancelled: options.cancelled,
+        })
+    })();
+
+    match &result {
+        Ok(outcome) => {
+            progress.on_persisted();
+            progress.on_finished(outcome);
+        }
+        Err(_) => progress.on_persist_failed(),
     }
-
-    let sorted = if options.sort {
-        // Passing profiles first by ascending delay; every failed profile last.
-        let mut ranked: Vec<(String, Option<u64>, bool)> = samples
-            .iter()
-            .map(|sample| {
-                (
-                    sample.profile_id.clone(),
-                    sample.latency_ms,
-                    passes_all(sample),
-                )
-            })
-            .collect();
-        ranked.sort_by(|left, right| {
-            (!left.2, left.1.unwrap_or(u64::MAX), left.0.as_str()).cmp(&(
-                !right.2,
-                right.1.unwrap_or(u64::MAX),
-                right.0.as_str(),
-            ))
-        });
-        let ordered_ids: Vec<String> = ranked.into_iter().map(|entry| entry.0).collect();
-        profile_repo::sort_all(conn, &ordered_ids)?;
-        ordered_ids.len()
-    } else {
-        0
-    };
-
-    let outcome = ProbeOutcome {
-        tested: samples.len(),
-        sorted,
-        finished_at: checked_at,
-        cancelled: options.cancelled,
-    };
-    progress.on_persisted();
-    progress.on_finished(&outcome);
-    Ok(outcome)
+    result
 }
 
 pub async fn run_probe_cycle_with(
