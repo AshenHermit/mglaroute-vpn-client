@@ -303,9 +303,9 @@ export function RoutingProfileDialog({
       open={open}
       onClose={onClose}
       title={mode === "add" ? "Add routing profile" : "Edit routing profile"}
-      contentClassName="fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[calc(100vw-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 gap-3 rounded-2xl border border-border bg-card p-4 shadow-xl grid grid-rows-[auto_auto_1fr_auto]"
+      contentClassName="fixed left-1/2 top-1/2 z-50 flex max-h-[90dvh] w-[calc(100vw-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-hidden rounded-2xl border border-border bg-card p-4 shadow-xl"
     >
-      <div className="flex flex-col gap-1">
+      <div className="flex shrink-0 flex-col gap-1">
         <label htmlFor="routing-profile-name" className="text-sm font-medium">
           Name
         </label>
@@ -319,12 +319,12 @@ export function RoutingProfileDialog({
         />
       </div>
 
-      <div className="flex flex-col gap-3 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] overflow-y-auto">
-        <div className="flex flex-col gap-2 max-h-full">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:overflow-hidden">
+        <div className="flex min-h-0 shrink-0 flex-col gap-2 md:overflow-hidden">
           <ul
             role="list"
             aria-label="Rules"
-            className="hidden flex-col gap-1 overflow-y-auto md:flex"
+            className="hidden min-h-0 flex-1 flex-col gap-1 overflow-y-auto md:flex"
           >
             {drafts.map((draft, index) => (
               <li
@@ -398,7 +398,7 @@ export function RoutingProfileDialog({
         </div>
 
         {selected ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
             <label htmlFor="routing-rule-remark" className="text-sm font-medium">
               Remark
             </label>
@@ -436,6 +436,7 @@ export function RoutingProfileDialog({
               Domains
             </label>
             <Textarea
+              className="field-sizing-content"
               id="routing-rule-domains"
               aria-label="Domains"
               rows={4}
@@ -450,6 +451,7 @@ export function RoutingProfileDialog({
               IP / CIDR
             </label>
             <Textarea
+              className="field-sizing-content"
               id="routing-rule-ips"
               aria-label="IP / CIDR"
               rows={4}
@@ -462,17 +464,19 @@ export function RoutingProfileDialog({
             />
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">Add a rule to edit it.</p>
+          <p className="min-h-0 flex-1 overflow-y-auto text-sm text-muted-foreground">
+            Add a rule to edit it.
+          </p>
         )}
       </div>
 
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="shrink-0 text-sm text-destructive">
           {error}
         </p>
       )}
 
-      <div className="flex justify-end gap-2">
+      <div className="flex shrink-0 justify-end gap-2">
         <Button variant="secondary" onClick={onClose} disabled={saving}>
           Cancel
         </Button>
