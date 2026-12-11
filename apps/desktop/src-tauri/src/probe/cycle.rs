@@ -20,7 +20,8 @@ use crate::core::snapshot::ConfigSnapshot;
 use crate::core::supervisor::{spawn_with_dir, wait_for_port};
 use crate::probe::service_urls::resolve_service_urls;
 use crate::probe::temp::ProbeTempFiles;
-use crate::probe::{check_service_profile, measure_delay};
+use crate::probe::delay::{measure_delay_samples, median_latency};
+use crate::probe::check_service_profile;
 use crate::service_profiles::decode_test_urls;
 use crate::storage::models::{Profile, ServiceProfile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo};
@@ -438,6 +439,27 @@ fn passes_all(sample: &ProbeSample) -> bool {
     sample.latency_ms.is_some() && sample.service_results.iter().all(|result| result.reachable)
 }
 
+/// Median of positive ping samples and one positive aggregate latency per
+/// reachable service profile. No ping means no server delay, regardless of
+/// service outcomes. Failed service elapsed values are never included.
+fn median_probe_latency(
+    ping_samples: &[u64],
+    service_results: &[ProbeServiceResult],
+) -> Option<u64> {
+    if ping_samples.is_empty() {
+        return None;
+    }
+    let mut samples: Vec<u64> = ping_samples.iter().copied().filter(|ms| *ms > 0).collect();
+    samples.extend(
+        service_results
+            .iter()
+            .filter(|result| result.reachable)
+            .filter_map(|result| result.latency_ms)
+            .filter(|ms| *ms > 0),
+    );
+    median_latency(&samples)
+}
+
 /// Real transport: one temporary xray core and one loopback port per profile,
 /// explicit proxy for every HTTP request. The core is stopped and both
 /// sidecars removed on every exit path.
@@ -540,7 +562,7 @@ async fn probe_http_phase(
     }
     let timeout = Duration::from_millis(settings.test_timeout_ms.max(1) as u64);
     let http = async {
-        let latency_ms = measure_delay(proxy_url, &settings.ping_url, timeout).await;
+        let ping_samples = measure_delay_samples(proxy_url, &settings.ping_url, timeout).await;
         let mut service_results = Vec::with_capacity(services.len());
         for service in services {
             // Malformed stored JSON yields no URLs; the check then fails the
@@ -556,6 +578,7 @@ async fn probe_http_phase(
                 message: outcome.message.map(str::to_string),
             });
         }
+        let latency_ms = median_probe_latency(&ping_samples, &service_results);
         ProbeSample {
             profile_id: profile.id.clone(),
             latency_ms,
@@ -1493,5 +1516,72 @@ mod tests {
         assert_eq!(saved.latency_ms, Some(123));
         assert_eq!(saved.failure_code.as_deref(), Some("body_too_short"));
         assert_eq!(saved.message.as_deref(), Some("Response body was too short"));
+    }
+
+    fn reachable_service(id: &str, latency_ms: u64) -> ProbeServiceResult {
+        ProbeServiceResult {
+            service_profile_id: id.to_string(),
+            reachable: true,
+            latency_ms: Some(latency_ms),
+            failure_code: None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn median_probe_latency_mixes_ping_and_reachable_service() {
+        let services = [reachable_service("svc-1", 1600)];
+        assert_eq!(median_probe_latency(&[34], &services), Some(817));
+    }
+
+    #[test]
+    fn median_probe_latency_uses_middle_of_three_samples() {
+        let services = [reachable_service("svc-1", 1600)];
+        assert_eq!(median_probe_latency(&[34, 33], &services), Some(34));
+    }
+
+    #[test]
+    fn median_probe_latency_includes_one_sample_per_reachable_service() {
+        let services = [
+            reachable_service("svc-1", 1600),
+            reachable_service("svc-2", 1600),
+        ];
+        assert_eq!(median_probe_latency(&[34], &services), Some(1600));
+    }
+
+    #[test]
+    fn median_probe_latency_without_services_uses_ping_samples() {
+        let services: [ProbeServiceResult; 0] = [];
+        assert_eq!(median_probe_latency(&[34, 33], &services), Some(33));
+    }
+
+    #[test]
+    fn median_probe_latency_excludes_failed_service_elapsed() {
+        let services = [ProbeServiceResult {
+            service_profile_id: "svc-1".to_string(),
+            reachable: false,
+            latency_ms: Some(1600),
+            failure_code: Some("timeout".to_string()),
+            message: Some("Request timed out".to_string()),
+        }];
+        let sample = ProbeSample {
+            profile_id: "p-1".to_string(),
+            latency_ms: median_probe_latency(&[34], &services),
+            service_results: services.to_vec(),
+        };
+        assert_eq!(sample.latency_ms, Some(34));
+        assert!(!passes_all(&sample));
+    }
+
+    #[test]
+    fn median_probe_latency_requires_positive_ping() {
+        let services = [reachable_service("svc-1", 1600)];
+        let sample = ProbeSample {
+            profile_id: "p-1".to_string(),
+            latency_ms: median_probe_latency(&[], &services),
+            service_results: services.to_vec(),
+        };
+        assert_eq!(sample.latency_ms, None);
+        assert!(!passes_all(&sample));
     }
 }
