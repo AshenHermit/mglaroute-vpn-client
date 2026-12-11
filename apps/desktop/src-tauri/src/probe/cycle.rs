@@ -440,13 +440,14 @@ fn passes_all(sample: &ProbeSample) -> bool {
 }
 
 /// Median of positive ping samples and one positive aggregate latency per
-/// reachable service profile. No ping means no server delay, regardless of
-/// service outcomes. Failed service elapsed values are never included.
+/// reachable service profile. No positive ping means no server delay,
+/// regardless of service outcomes. Failed service elapsed values are never
+/// included.
 fn median_probe_latency(
     ping_samples: &[u64],
     service_results: &[ProbeServiceResult],
 ) -> Option<u64> {
-    if ping_samples.is_empty() {
+    if !ping_samples.iter().any(|ms| *ms > 0) {
         return None;
     }
     let mut samples: Vec<u64> = ping_samples.iter().copied().filter(|ms| *ms > 0).collect();
@@ -1579,6 +1580,18 @@ mod tests {
         let sample = ProbeSample {
             profile_id: "p-1".to_string(),
             latency_ms: median_probe_latency(&[], &services),
+            service_results: services.to_vec(),
+        };
+        assert_eq!(sample.latency_ms, None);
+        assert!(!passes_all(&sample));
+    }
+
+    #[test]
+    fn median_probe_latency_all_zero_pings_with_reachable_service_is_none() {
+        let services = [reachable_service("svc-1", 1600)];
+        let sample = ProbeSample {
+            profile_id: "p-1".to_string(),
+            latency_ms: median_probe_latency(&[0, 0], &services),
             service_results: services.to_vec(),
         };
         assert_eq!(sample.latency_ms, None);
