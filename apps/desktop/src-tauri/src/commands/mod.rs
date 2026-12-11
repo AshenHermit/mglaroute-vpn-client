@@ -365,6 +365,13 @@ struct AppStateInner {
     /// Invalidated by settings updates that enable current-server testing; the
     /// loop discards its prior `last_started` when this generation changes.
     current_server_schedule_generation: std::sync::atomic::AtomicU64,
+    /// Session-only desired connection intent: set on a successful manual
+    /// Connect or successful live switch, cleared on disconnect/teardown.
+    /// Automatic recovery keys off this flag plus the recovery generation.
+    desired_connected: std::sync::atomic::AtomicBool,
+    /// Bumped on every desired-intent change so recovery tasks can detect a
+    /// stale snapshot and drop their stale backoff/generation token.
+    recovery_generation: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Clone)]
@@ -453,6 +460,8 @@ impl AppState {
                 current_probe_cancel_tx: watch::Sender::new(false),
                 fresh_reconnect_candidates: std::sync::Mutex::new(None),
                 current_server_schedule_generation: std::sync::atomic::AtomicU64::new(0),
+                desired_connected: std::sync::atomic::AtomicBool::new(false),
+                recovery_generation: std::sync::atomic::AtomicU64::new(0),
             }),
         }
     }
@@ -595,6 +604,32 @@ impl AppState {
         self.inner
             .current_server_schedule_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Session-only desired-on intent. Every call bumps the recovery
+    /// generation so a recovery loop holding the previous generation can
+    /// detect that its snapshot went stale. `false` only clears the intent;
+    /// it never resets recovery backoff state (later tasks own backoff reset).
+    pub(crate) fn set_desired_connected(&self, desired: bool) -> u64 {
+        self.inner
+            .desired_connected
+            .store(desired, std::sync::atomic::Ordering::Release);
+        self.inner
+            .recovery_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    pub(crate) fn desired_connected(&self) -> bool {
+        self.inner
+            .desired_connected
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn recovery_generation(&self) -> u64 {
+        self.inner
+            .recovery_generation
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
@@ -1087,6 +1122,92 @@ mod tests {
                 stopped: Arc::new(AtomicBool::new(false)),
             }),
         )
+    }
+
+    #[test]
+    fn desired_connected_defaults_to_false_with_generation_zero() {
+        let state = state_with_fake_launcher();
+        assert!(!state.desired_connected());
+        assert_eq!(state.recovery_generation(), 0);
+    }
+
+    #[test]
+    fn desired_connected_set_true_sets_intent_and_increments_generation() {
+        let state = state_with_fake_launcher();
+        let generation = state.set_desired_connected(true);
+        assert!(state.desired_connected());
+        assert_eq!(generation, 1);
+        assert_eq!(state.recovery_generation(), 1);
+    }
+
+    #[test]
+    fn desired_connected_set_false_clears_intent_and_increments_generation() {
+        let state = state_with_fake_launcher();
+        state.set_desired_connected(true);
+        let generation = state.set_desired_connected(false);
+        assert!(!state.desired_connected());
+        assert_eq!(generation, 2);
+        assert_eq!(state.recovery_generation(), 2);
+    }
+
+    #[test]
+    fn desired_connected_repeated_set_false_invalidates_generation_once_per_call() {
+        let state = state_with_fake_launcher();
+        for _ in 0..3 {
+            state.set_desired_connected(false);
+        }
+        assert!(!state.desired_connected());
+        assert_eq!(state.recovery_generation(), 3);
+    }
+
+    #[tokio::test]
+    async fn desired_connected_set_by_manual_connect_cleared_by_disconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.local_proxy_port = i64::from(port);
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        assert!(!state.desired_connected());
+
+        // Manual Connect: permit + connect path (the connection_connect
+        // command delegates to connect_impl).
+        {
+            let _permit = state.connection_permit().expect("connection permit");
+            connect_impl(&state, Some("p-1".to_string()))
+                .await
+                .expect("manual connect");
+        }
+        assert!(
+            state.desired_connected(),
+            "successful manual Connect must set desired-on"
+        );
+
+        // Manual Disconnect clears the intent (the connection_disconnect
+        // command clears after acquiring the permit, before teardown).
+        {
+            let _permit = state.connection_permit().expect("connection permit");
+            state.set_desired_connected(false);
+            crate::commands::connection::disconnect_impl(&state)
+                .await
+                .expect("disconnect");
+        }
+        assert!(
+            !state.desired_connected(),
+            "manual Disconnect must clear desired-on"
+        );
     }
 
     async fn enable_current_server_test(state: &AppState, interval_seconds: i64) {

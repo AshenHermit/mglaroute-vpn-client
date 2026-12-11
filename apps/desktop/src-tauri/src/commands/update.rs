@@ -72,6 +72,8 @@ pub(crate) async fn update_install(
         return Err(CommandError::UpdateBusy);
     }
 
+    // Terminal cleanup revokes the desired-on intent before disconnecting.
+    state.set_desired_connected(false);
     crate::lifecycle::cleanup(&state).await;
     if update::install(&app, |progress| emit(EVENT_UPDATE_PROGRESS, progress))
         .await

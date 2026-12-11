@@ -265,6 +265,8 @@ async fn connect_impl_android(
         proxy_port: Some(port),
     };
     emit_connection(&runtime.connection);
+    // Status is `Connected`: a live connection must count as desired-on.
+    state.set_desired_connected(true);
     Ok(runtime.connection.clone())
 }
 
@@ -451,6 +453,9 @@ pub(crate) async fn connect_impl(
         proxy_port: Some(port),
     };
     emit_connection(&runtime.connection);
+    // Status is `Connected`: a live connection (manual Connect or switch)
+    // must count as desired-on.
+    state.set_desired_connected(true);
     Ok(runtime.connection.clone())
 }
 
@@ -600,7 +605,13 @@ pub async fn connection_connect(
     profile_id: Option<String>,
 ) -> Result<ConnectionStatePayload, CommandError> {
     let _permit = state.connection_permit()?;
-    connect_impl(&state, profile_id).await
+    let result = connect_impl(&state, profile_id).await;
+    // Desired-on is set only after a successful manual Connect; a failed
+    // connect must leave the intent untouched.
+    if result.is_ok() {
+        state.set_desired_connected(true);
+    }
+    result
 }
 
 #[tauri::command]
@@ -608,6 +619,9 @@ pub async fn connection_disconnect(
     state: State<'_, AppState>,
 ) -> Result<ConnectionStatePayload, CommandError> {
     let _permit = state.connection_permit()?;
+    // A deliberate disconnect revokes the desired-on intent before teardown,
+    // so the recovery loop can never resurrect a manual stop.
+    state.set_desired_connected(false);
     disconnect_impl(&state).await
 }
 

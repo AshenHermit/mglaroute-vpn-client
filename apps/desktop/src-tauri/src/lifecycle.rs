@@ -117,6 +117,8 @@ pub(crate) fn hide_on_close<R: Runtime>(window: &tauri::Window<R>, event: &Windo
 /// Stop the core, restore the captured proxy, drop the temp config.
 /// The Job Object and proxy_previous.json cover a crash or a failed restore.
 pub(crate) async fn cleanup(state: &AppState) {
+    // Terminal teardown revokes the desired-on intent before disconnecting.
+    state.set_desired_connected(false);
     if let Err(error) = crate::commands::connection::disconnect_impl(state).await {
         crate::logging::warn_code("shutdown_cleanup", crate::logging::error_code(&error));
     }
