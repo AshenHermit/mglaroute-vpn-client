@@ -1056,6 +1056,207 @@ mod tests {
         );
     }
 
+    const RECOVERY_SECRET: &str = "SECRET-NONCE-9-URL";
+
+    /// Serialized form of `error` must never contain a raw secret nonce.
+    fn assert_no_secret_in_error(error: &CommandError) {
+        let serialized = serde_json::to_value(error).expect("serialize error");
+        let text = format!("{serialized} {}", error.to_string());
+        assert!(!text.contains(RECOVERY_SECRET), "{text}");
+        assert!(!text.contains("://"), "{text}");
+        assert!(!text.contains("config"), "{text}");
+    }
+
+    #[test]
+    fn recovery_allowed_codes_are_stable_and_secret_free() {
+        let allowed: &[(CommandError, &str)] = &[
+            (CommandError::ConnectionBusy, "connection_busy"),
+            (CommandError::Storage, "storage"),
+            (CommandError::Proxy, "proxy"),
+            (CommandError::Core, "core"),
+            (CommandError::NotFound, "not_found"),
+            (CommandError::InvalidInput, "invalid_input"),
+        ];
+        for (error, expected) in allowed {
+            assert_eq!(crate::logging::error_code(error), *expected);
+            assert_eq!(error.code(), *expected);
+            assert_no_secret_in_error(error);
+        }
+    }
+
+    #[test]
+    fn recovery_reconnect_failure_uses_existing_command_error_mapping() {
+        // rusqlite / supervisor errors map to generic codes, never raw text.
+        let storage = CommandError::from(rusqlite::Error::InvalidQuery);
+        assert_eq!(storage, CommandError::Storage);
+        assert_eq!(storage.code(), "storage");
+        assert_no_secret_in_error(&storage);
+        // Display text is fixed per variant, never appended with URL/config.
+        for error in [
+            CommandError::Core,
+            CommandError::Proxy,
+            CommandError::NotFound,
+            CommandError::Storage,
+            CommandError::ConnectionBusy,
+        ] {
+            let display = error.to_string();
+            assert!(!display.contains(RECOVERY_SECRET), "{display}");
+            assert!(!display.contains("://"), "{display}");
+            assert!(!display.contains("failed to"), "{display}");
+            assert!(!display.contains("C:\\"), "{display}");
+        }
+    }
+
+    #[test]
+    fn recovery_reconnecting_payload_contains_only_safe_fields() {
+        let payload = ConnectionStatePayload {
+            status: ConnectionStatus::Reconnecting,
+            profile_id: Some("p-1".to_string()),
+            proxy_port: None,
+        };
+        let value = serde_json::to_value(&payload).expect("serialize payload");
+        let object = value.as_object().expect("payload object");
+        let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, ["profileId", "proxyPort", "status"]);
+        let text = value.to_string();
+        assert!(!text.contains(RECOVERY_SECRET), "{text}");
+        assert!(!text.contains("://"), "{text}");
+        assert!(!text.contains("config"), "{text}");
+        assert!(!text.contains("url"), "{text}");
+        assert!(!text.contains("token"), "{text}");
+        assert_eq!(text.contains("reconnecting"), true);
+    }
+
+    #[test]
+    fn recovery_log_sites_use_stable_codes_only() {
+        // Source audit: every recovery_loop/reconnect_loop warn_code site in
+        // reconnect.rs must pass a `.code()`/error_code-derived value, never
+        // a formatted string carrying target/profile/URL data.
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let reconnect_src =
+            std::fs::read_to_string(root.join("commands/reconnect.rs")).expect("reconnect.rs");
+        let mut checked = 0usize;
+        for line in reconnect_src.lines() {
+            let trimmed = line.trim_start();
+            if (line.contains("warn_code(") || line.contains("debug_code("))
+                && !trimmed.starts_with("//")
+            {
+                checked += 1;
+                assert!(
+                    !line.contains("profile_id") && !line.contains("target"),
+                    "log code must not carry target/profile data: {line}"
+                );
+                assert!(!line.contains("format!"), "{line}");
+                assert!(
+                    !line.contains("://"),
+                    "log site must not embed URL: {line}"
+                );
+            }
+        }
+        assert!(checked >= 5, "expected recovery log sites, found {checked}");
+        // Stable allowed codes present at recovery sites.
+        assert!(reconnect_src.contains("CommandError::ConnectionBusy.code()"));
+        assert!(reconnect_src.contains("CommandError::NotFound.code()"));
+        assert!(reconnect_src.contains("CommandError::Storage.code()"));
+        // No new safe code names beyond the allowed recovery set appear as
+        // log codes in recovery_tick (scoped to the function body).
+        let recovery_body = reconnect_src
+            .split("pub(crate) async fn recovery_tick")
+            .nth(1)
+            .expect("recovery_tick body")
+            .split("pub async fn reconnect_loop")
+            .next()
+            .expect("recovery_tick end");
+        for forbidden in ["FETCH_CODE", "PROXY_CODE", "CORE_CODE"] {
+            assert!(!recovery_body.contains(forbidden));
+        }
+        // No raw formatting of target id into any log call in recovery path.
+        assert!(
+            !reconnect_src.contains("target}"),
+            "recovery code must not interpolate target into logs"
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_failed_connect_never_surfaces_raw_native_text() {
+        // Target exists on disk but a failing launcher makes connect_impl
+        // return a generic Core error; recovery_tick must swallow it into a
+        // bounded failure (false) and keep status retryable, never leaking
+        // the launcher's raw message (which here embeds a URL/config nonce).
+        struct SecretFailingLauncher;
+        impl CoreLauncher for SecretFailingLauncher {
+            fn launch(
+                &self,
+                _snapshot: &ConfigSnapshot,
+            ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+                Err(format!(
+                    "native launch failed for https://x/?t={RECOVERY_SECRET} config {{}}"
+                ))
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(SecretFailingLauncher),
+        );
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        let ok = recovery_tick(&state, generation).await;
+        assert!(!ok, "failing launcher must not report recovery success");
+        let status = runtime_status(&state).await;
+        assert_ne!(status, ConnectionStatus::Reconnecting);
+        assert_eq!(state.recovery_attempts(), 1);
+        // The generic mapping: connect_impl discards launcher text as Core.
+        let core = CommandError::Core;
+        assert_eq!(crate::logging::error_code(&core), "core");
+        assert_no_secret_in_error(&core);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn recovery_target_missing_logs_stable_code_only() {
+        // No present+enabled profiles: select_connect_profile returns None,
+        // recovery_tick returns false without emitting Reconnecting, and the
+        // only stable code that could surface is not_found/storage.
+        let state = recovery_state_with(true);
+        {
+            let conn = state.inner.conn.lock().await;
+            conn.execute("UPDATE profiles SET present = 0 WHERE 1=1", [])
+                .expect("mark all absent");
+        }
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(
+            &state,
+            ConnectionStatus::Faulted,
+            Some("p-missing-secret"),
+        )
+        .await;
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+        // Status payload must not echo the missing id as a new error text.
+        let runtime = state.inner.runtime.lock().await;
+        let payload = serde_json::to_value(&runtime.connection).expect("payload");
+        assert_eq!(payload["status"], json!("faulted"));
+        let text = payload.to_string();
+        assert!(!text.contains("://"), "{text}");
+        assert!(!text.contains("config"), "{text}");
+        // not_found is the existing code connect_impl would map a missing
+        // profile to; recovery suppresses it to a skip. Pin the mapping.
+        assert_eq!(CommandError::NotFound.code(), "not_found");
+        assert_no_secret_in_error(&CommandError::NotFound);
+        assert_no_secret_in_error(&CommandError::Storage);
+    }
+
     #[test]
     fn connect_remote_uses_best_eligible() {
         let conn = seeded_conn();

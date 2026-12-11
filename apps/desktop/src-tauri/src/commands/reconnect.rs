@@ -345,6 +345,11 @@ pub(crate) async fn recovery_tick(state: &AppState, generation: u64) -> bool {
         return false;
     }
     let Some(_permit) = state.try_connection_permit() else {
+        // Stable code only: never log the candidate target or profile id.
+        crate::logging::debug_code(
+            "recovery_loop",
+            CommandError::ConnectionBusy.code(),
+        );
         return false;
     };
     // Revalidate after permit + generation: a manual Disconnect bumps the
@@ -376,15 +381,27 @@ pub(crate) async fn recovery_tick(state: &AppState, generation: u64) -> bool {
                 .map(|profile| profile.id),
             None => None,
         };
-        match preferred {
-            Some(id) => Some(id),
-            None => match select_connect_profile(&conn, None) {
+        if let Some(id) = preferred {
+            Some(id)
+        } else {
+            match select_connect_profile(&conn, None) {
                 Ok(profile) => profile.map(|profile| profile.id),
-                Err(_) => None,
-            },
+                Err(_) => {
+                    // rusqlite messages can echo inputs; stable code only.
+                    crate::logging::warn_code(
+                        "recovery_loop",
+                        CommandError::Storage.code(),
+                    );
+                    None
+                }
+            }
         }
     };
     let Some(target) = target else {
+        crate::logging::debug_code(
+            "recovery_loop",
+            CommandError::NotFound.code(),
+        );
         return false;
     };
     // Revalidate the chosen id is still present+enabled right before emit.
@@ -392,10 +409,20 @@ pub(crate) async fn recovery_tick(state: &AppState, generation: u64) -> bool {
         let conn = state.inner.conn.lock().await;
         match profile_repo::list_present_enabled(&conn) {
             Ok(profiles) => profiles.iter().any(|profile| profile.id == target),
-            Err(_) => false,
+            Err(_) => {
+                crate::logging::warn_code(
+                    "recovery_loop",
+                    CommandError::Storage.code(),
+                );
+                false
+            }
         }
     };
     if !eligible {
+        crate::logging::debug_code(
+            "recovery_loop",
+            CommandError::NotFound.code(),
+        );
         return false;
     }
     if !state.desired_connected() || state.recovery_generation() != generation {
