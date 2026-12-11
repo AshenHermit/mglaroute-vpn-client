@@ -1,13 +1,14 @@
 //! Reconnect decision loop and independent scheduler loops.
 //! Reads persisted samples only; never starts a probe or disconnects.
 
-use std::time::Duration as StdDuration;
 use chrono::{DateTime, Utc};
+use std::time::Duration as StdDuration;
 
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::commands::connection::connect_impl;
+use crate::commands::connection::{connect_impl, select_connect_profile};
 use crate::commands::probe::ReconnectProgress;
+use crate::commands::shared::emit_connection;
 use crate::probe::scheduler::{
     should_auto_test, should_test_current_server, AUTO_TEST_TICK, CURRENT_SERVER_TEST_TICK,
 };
@@ -15,9 +16,7 @@ use crate::reconnect::{decide_reconnect, ReconnectDecision};
 use crate::storage::models::Settings;
 use crate::storage::repos::{profile_repo, settings_repo};
 
-use super::{
-     probe, AppState, CommandError, ConnectionStatus,
-};
+use super::{probe, AppState, CommandError, ConnectionStatus};
 
 /// Decision cadence for the independent reconnect loop. Deliberately much
 /// shorter than the probe cadence: this loop only re-evaluates persisted
@@ -84,7 +83,10 @@ pub(crate) struct CurrentServerSchedule {
 /// `start_current_probe` / `finish_current_probe`), so it runs even while the
 /// mass cycle holds `probe_permit`. A second current tick while one is already
 /// running skips: the guard is busy, no new core is spawned.
-pub(crate) async fn current_server_test_tick(state: &AppState, schedule: &mut CurrentServerSchedule) -> bool {
+pub(crate) async fn current_server_test_tick(
+    state: &AppState,
+    schedule: &mut CurrentServerSchedule,
+) -> bool {
     let generation = state.current_server_schedule_generation();
     if schedule.generation != generation {
         schedule.last_started = None;
@@ -135,10 +137,7 @@ pub(crate) async fn current_server_test_tick(state: &AppState, schedule: &mut Cu
     .await
     {
         crate::logging::debug_error("current_server_test", &error);
-        crate::logging::warn_code(
-            "current_server_test",
-            crate::logging::error_code(&error),
-        );
+        crate::logging::warn_code("current_server_test", crate::logging::error_code(&error));
     }
     state.finish_current_probe();
     true
@@ -175,13 +174,7 @@ pub(crate) fn reconnect_target(
     if current_status != ConnectionStatus::Connected {
         return None;
     }
-    match decide_reconnect(
-        current_id,
-        reconnect_candidates,
-        settings,
-        now,
-        last_switch,
-    ) {
+    match decide_reconnect(current_id, reconnect_candidates, settings, now, last_switch) {
         ReconnectDecision::Switch { profile_id } => Some(profile_id),
         ReconnectDecision::None => None,
     }
@@ -313,6 +306,121 @@ pub(crate) async fn reconnect_tick(state: &AppState) -> bool {
     true
 }
 
+/// One recovery tick for an unexpectedly stopped connection. Returns `true`
+/// when a recovery attempt succeeded. Gated on desired-on plus
+/// `reconnect_instant_on_failed_test`, `Faulted`/`Disconnected` status, the
+/// backoff deadline, a non-blocking connection permit, and a matching
+/// generation. Emits `Reconnecting` only immediately before an attempt with
+/// a validated target, then calls `connect_impl` (never `disconnect_impl`,
+/// never a probe core). Success resets backoff; failure keeps the fault
+/// state and grows the bounded delay.
+pub(crate) async fn recovery_tick(state: &AppState, generation: u64) -> bool {
+    if !state.desired_connected() {
+        return false;
+    }
+    if state.recovery_generation() != generation {
+        return false;
+    }
+    let settings = {
+        let conn = state.inner.conn.lock().await;
+        match settings_repo::get(&conn) {
+            Ok(settings) => settings,
+            Err(_) => {
+                crate::logging::warn_code("recovery_loop", CommandError::Storage.code());
+                return false;
+            }
+        }
+    };
+    if !settings.reconnect_instant_on_failed_test {
+        return false;
+    }
+    let status = {
+        let runtime = state.inner.runtime.lock().await;
+        runtime.connection.status
+    };
+    if status != ConnectionStatus::Faulted && status != ConnectionStatus::Disconnected {
+        return false;
+    }
+    if !state.recovery_due() {
+        return false;
+    }
+    let Some(_permit) = state.try_connection_permit() else {
+        return false;
+    };
+    // Revalidate after permit + generation: a manual Disconnect bumps the
+    // generation and clears desired-on, so a stale tick must not proceed.
+    if !state.desired_connected() || state.recovery_generation() != generation {
+        return false;
+    }
+    let (profile_id, current_status) = {
+        let runtime = state.inner.runtime.lock().await;
+        (
+            runtime.connection.profile_id.clone(),
+            runtime.connection.status,
+        )
+    };
+    if current_status != ConnectionStatus::Faulted
+        && current_status != ConnectionStatus::Disconnected
+    {
+        return false;
+    }
+    // Prefer the previously connected profile when still present+enabled;
+    // otherwise fall back to normal connect selection. Revalidation happens
+    // against live present+enabled rows, so absent/disabled targets skip.
+    let target = {
+        let conn = state.inner.conn.lock().await;
+        let preferred = match profile_id.clone() {
+            Some(id) => select_connect_profile(&conn, Some(id))
+                .ok()
+                .flatten()
+                .map(|profile| profile.id),
+            None => None,
+        };
+        match preferred {
+            Some(id) => Some(id),
+            None => match select_connect_profile(&conn, None) {
+                Ok(profile) => profile.map(|profile| profile.id),
+                Err(_) => None,
+            },
+        }
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    // Revalidate the chosen id is still present+enabled right before emit.
+    let eligible = {
+        let conn = state.inner.conn.lock().await;
+        match profile_repo::list_present_enabled(&conn) {
+            Ok(profiles) => profiles.iter().any(|profile| profile.id == target),
+            Err(_) => false,
+        }
+    };
+    if !eligible {
+        return false;
+    }
+    if !state.desired_connected() || state.recovery_generation() != generation {
+        return false;
+    }
+    {
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.connection.status = ConnectionStatus::Reconnecting;
+        runtime.connection.profile_id = Some(target.clone());
+        emit_connection(&runtime.connection);
+    }
+    match connect_impl(state, Some(target)).await {
+        Ok(_) => {
+            state.reset_recovery_backoff();
+            true
+        }
+        Err(error) => {
+            state.record_recovery_failure();
+            crate::logging::debug_error("recovery_loop", &error);
+            crate::logging::warn_code("recovery_loop", crate::logging::error_code(&error));
+            false
+        }
+    }
+}
+
 /// Independent one-second reconnect decision loop. Re-evaluates persisted
 /// candidates against the current connection and cooldown; it never probes,
 /// never disconnects, and only switches while auto-reconnect is enabled and a
@@ -325,6 +433,6 @@ pub async fn reconnect_loop(state: AppState) {
     loop {
         ticker.tick().await;
         let _ = reconnect_tick(&state).await;
+        let _ = recovery_tick(&state, state.recovery_generation()).await;
     }
 }
-

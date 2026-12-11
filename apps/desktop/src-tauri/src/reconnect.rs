@@ -36,17 +36,15 @@ pub fn decide_reconnect(
         return ReconnectDecision::None;
     }
 
-    let passing: Vec<&(String, u64, bool)> = candidates
-        .iter()
-        .filter(|(_, _, passes)| *passes)
-        .collect();
+    let passing: Vec<&(String, u64, bool)> =
+        candidates.iter().filter(|(_, _, passes)| *passes).collect();
     let best = passing
         .iter()
         .copied()
         .min_by(|left, right| (left.1, left.0.as_str()).cmp(&(right.1, right.0.as_str())));
 
-    let current_passes = current_id
-        .is_some_and(|id| passing.iter().any(|(profile_id, _, _)| profile_id == id));
+    let current_passes =
+        current_id.is_some_and(|id| passing.iter().any(|(profile_id, _, _)| profile_id == id));
     if !current_passes {
         return match best {
             Some((profile_id, _, _)) => ReconnectDecision::Switch {
@@ -119,6 +117,31 @@ pub fn best_excluding_current(
         })
         .min_by(|left, right| (left.1, left.0.as_str()).cmp(&(right.1, right.0.as_str())))
         .map(|(id, _, _)| id.clone())
+}
+
+/// First recovery retry delay, in seconds.
+pub(crate) const RECOVERY_INITIAL_SECONDS: u64 = 1;
+/// Upper bound on recovery retry delay, in seconds.
+pub(crate) const RECOVERY_MAX_SECONDS: u64 = 60;
+
+/// Next recovery delay after `current_seconds`: double, saturating, capped
+/// at [`RECOVERY_MAX_SECONDS`]. `0` (no prior failure) yields the initial
+/// delay, so `u64::MAX` also yields the cap.
+pub(crate) fn next_recovery_delay(current_seconds: u64) -> u64 {
+    if current_seconds == 0 {
+        return RECOVERY_INITIAL_SECONDS;
+    }
+    current_seconds.saturating_mul(2).min(RECOVERY_MAX_SECONDS)
+}
+
+/// Recovery delay after `attempt` (0-based) consecutive failures:
+/// 1, 2, 4, 8, 16, 32, 60, 60, ...
+pub(crate) fn recovery_delay_after_attempt(attempt: u32) -> u64 {
+    let mut delay = RECOVERY_INITIAL_SECONDS;
+    for _ in 0..attempt {
+        delay = next_recovery_delay(delay);
+    }
+    delay
 }
 
 #[cfg(test)]
@@ -351,6 +374,30 @@ mod tests {
                 profile_id: "fast".to_string()
             }
         );
+    }
+
+    #[test]
+    fn recovery_delay_after_attempt_sequence() {
+        let expected = [1u64, 2, 4, 8, 16, 32, 60, 60];
+        for (attempt, want) in expected.iter().enumerate() {
+            assert_eq!(
+                recovery_delay_after_attempt(attempt as u32),
+                *want,
+                "attempt {attempt}"
+            );
+        }
+    }
+
+    #[test]
+    fn next_recovery_delay_cases() {
+        assert_eq!(next_recovery_delay(0), 1);
+        assert_eq!(next_recovery_delay(1), 2);
+        assert_eq!(next_recovery_delay(2), 4);
+        assert_eq!(next_recovery_delay(30), 60);
+        assert_eq!(next_recovery_delay(60), 60);
+        assert_eq!(next_recovery_delay(u64::MAX), 60);
+        assert_eq!(RECOVERY_INITIAL_SECONDS, 1);
+        assert_eq!(RECOVERY_MAX_SECONDS, 60);
     }
 
     #[test]

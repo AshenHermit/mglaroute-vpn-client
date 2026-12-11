@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -25,25 +24,29 @@ use crate::state::{MutationGuard, MutationPermit};
 use crate::storage::repos::{settings_repo, subscription_repo};
 
 pub mod connection;
-pub mod platform;
-pub mod shared;
-pub mod reconnect;
 pub mod feed;
+pub mod platform;
 pub mod probe;
+pub mod reconnect;
 pub mod routing;
 pub mod service_profile;
 pub mod settings;
+pub mod shared;
 pub mod subscription;
 pub mod update;
 pub mod version;
 
 pub use connection::{connection_connect, connection_disconnect, connection_status};
 pub use feed::feed_services;
+pub(crate) use platform::{
+    anti_dpi_start, anti_dpi_status, anti_dpi_stop, bootstrap, child_exit_watch, platform_info,
+};
 pub use probe::{best_eligible_profile, probe_cancel, probe_run, profile_list};
+pub use reconnect::{auto_test_loop, current_server_test_loop, reconnect_loop};
 pub use routing::{
-    routing_profile_activate, routing_profile_create, routing_profile_list,
-    routing_profile_remove, routing_profile_update, routing_rule_create, routing_rule_list,
-    routing_rule_remove, routing_rule_reorder, routing_rule_update,
+    routing_profile_activate, routing_profile_create, routing_profile_list, routing_profile_remove,
+    routing_profile_update, routing_rule_create, routing_rule_list, routing_rule_remove,
+    routing_rule_reorder, routing_rule_update,
 };
 pub use service_profile::{
     service_profile_create, service_profile_list, service_profile_remove, service_profile_update,
@@ -55,10 +58,6 @@ pub use subscription::{
 };
 pub(crate) use update::{update_check, update_install, update_open_releases};
 pub use version::app_version;
-pub(crate) use platform::{
-    anti_dpi_start, anti_dpi_status, anti_dpi_stop, bootstrap, child_exit_watch, platform_info,
-};
-pub use reconnect::{auto_test_loop, current_server_test_loop, reconnect_loop};
 
 /// Generic, secret-free command errors. Underlying library errors are never
 /// forwarded: reqwest messages can echo a subscription URL and its token.
@@ -168,7 +167,8 @@ pub trait CoreHandle: Send {
 }
 
 pub trait CoreLauncher: Send + Sync {
-    fn launch(&self, snapshot: &ConfigSnapshot) -> std::result::Result<Box<dyn CoreHandle>, String>;
+    fn launch(&self, snapshot: &ConfigSnapshot)
+        -> std::result::Result<Box<dyn CoreHandle>, String>;
 
     /// Android live-core launch. `spawn_with` consumes and closes the parent's
     /// TUN fd on every path; the caller must therefore drop its own ownership
@@ -249,7 +249,10 @@ impl XrayLauncher {
     }
 
     fn binaries_dir_snapshot(&self) -> Option<PathBuf> {
-        self.binaries_dir.lock().ok().and_then(|guard| guard.clone())
+        self.binaries_dir
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     fn resolved_binary(&self) -> PathBuf {
@@ -268,7 +271,10 @@ impl XrayLauncher {
 }
 
 impl CoreLauncher for XrayLauncher {
-    fn launch(&self, snapshot: &ConfigSnapshot) -> std::result::Result<Box<dyn CoreHandle>, String> {
+    fn launch(
+        &self,
+        snapshot: &ConfigSnapshot,
+    ) -> std::result::Result<Box<dyn CoreHandle>, String> {
         if !self.resolved_binary().exists() {
             return Err("core binary unavailable".to_string());
         }
@@ -373,6 +379,11 @@ struct AppStateInner {
     /// Bumped on every desired-intent change so recovery tasks can detect a
     /// stale snapshot and drop their stale backoff/generation token.
     recovery_generation: std::sync::atomic::AtomicU64,
+    /// Session-only recovery backoff: consecutive failed recovery attempts
+    /// and the deadline before the next attempt is allowed. Reset on success
+    /// or when the desired intent is cleared.
+    recovery_attempts: std::sync::atomic::AtomicU32,
+    recovery_next_attempt_at: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
 
 #[derive(Clone)]
@@ -388,7 +399,13 @@ impl AppState {
         proxy: Box<dyn ProxyBackend + Send + Sync>,
         launcher: Box<dyn CoreLauncher>,
     ) -> Self {
-        Self::new_with_job(conn, config_dir, proxy, launcher, Arc::new(JobHandle::noop()))
+        Self::new_with_job(
+            conn,
+            config_dir,
+            proxy,
+            launcher,
+            Arc::new(JobHandle::noop()),
+        )
     }
 
     /// Production constructor: keeps the shared job alive for as long as the
@@ -463,6 +480,8 @@ impl AppState {
                 current_server_schedule_generation: std::sync::atomic::AtomicU64::new(0),
                 desired_connected: std::sync::atomic::AtomicBool::new(false),
                 recovery_generation: std::sync::atomic::AtomicU64::new(0),
+                recovery_attempts: std::sync::atomic::AtomicU32::new(0),
+                recovery_next_attempt_at: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -633,6 +652,54 @@ impl AppState {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Current consecutive recovery failure count.
+    pub(crate) fn recovery_attempts(&self) -> u32 {
+        self.inner
+            .recovery_attempts
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether a recovery attempt is allowed now (no deadline set, or due).
+    pub(crate) fn recovery_due(&self) -> bool {
+        let guard = self
+            .inner
+            .recovery_next_attempt_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.is_none_or(|deadline| tokio::time::Instant::now() >= deadline)
+    }
+
+    /// Record a failed recovery attempt: bump the count and schedule the
+    /// next attempt after the bounded delay for that count. Returns the new
+    /// delay in seconds.
+    pub(crate) fn record_recovery_failure(&self) -> u64 {
+        let attempt = self
+            .inner
+            .recovery_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let delay = crate::reconnect::recovery_delay_after_attempt(attempt);
+        let mut guard = self
+            .inner
+            .recovery_next_attempt_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(tokio::time::Instant::now() + StdDuration::from_secs(delay));
+        delay
+    }
+
+    /// Reset recovery backoff after a successful recovery connect.
+    pub(crate) fn reset_recovery_backoff(&self) {
+        self.inner
+            .recovery_attempts
+            .store(0, std::sync::atomic::Ordering::Release);
+        let mut guard = self
+            .inner
+            .recovery_next_attempt_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+
     fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
         self.inner
             .mutation_guard
@@ -682,7 +749,10 @@ pub async fn refetch_loop(state: AppState) {
             if let Ok(_permit) = state.permit() {
                 if let Err(error) = subscription::refresh_impl(&state, &sub.id).await {
                     crate::logging::debug_error("subscription_refetch", &error);
-                    crate::logging::warn_code("subscription_refetch", crate::logging::error_code(&error));
+                    crate::logging::warn_code(
+                        "subscription_refetch",
+                        crate::logging::error_code(&error),
+                    );
                 }
             }
         }
@@ -702,10 +772,12 @@ mod tests {
     use super::*;
     use crate::anti_dpi;
     use crate::commands::platform::{default_proxy, handle_exited_child};
-    use crate::commands::shared::emit_connection;
     use crate::commands::reconnect::{
-        current_server_test_tick, reconnect_target, reconnect_tick, CurrentServerSchedule,
+        current_server_test_tick, reconnect_target, reconnect_tick, recovery_tick,
+        CurrentServerSchedule,
     };
+    use crate::commands::shared::emit_connection;
+    use crate::reconnect::{next_recovery_delay, recovery_delay_after_attempt};
     use crate::storage::migrate;
     use crate::storage::models::Settings;
 
@@ -723,16 +795,16 @@ mod tests {
         let proxy = default_proxy(dir.path().join("proxy_previous.json"));
         let current = proxy.current();
         #[cfg(any(windows, target_os = "linux"))]
-        assert!(current.is_ok(), "expected a working backend, got {current:?}");
+        assert!(
+            current.is_ok(),
+            "expected a working backend, got {current:?}"
+        );
         #[cfg(not(any(windows, target_os = "linux")))]
         assert!(matches!(
             current,
             Err(crate::platform::proxy::ProxyError::Unsupported)
         ));
     }
-    use crate::probe::cycle::{
-        ProbeOutcome, ProbeProgress, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult,
-    };
     use crate::commands::connection::{connect_impl, select_connect_profile};
     use crate::commands::probe::{
         apply_reconnect, candidates, missing_server_target, switch_if_current_missing,
@@ -740,10 +812,13 @@ mod tests {
     use crate::platform::proxy::{
         override_string, proxy_string, InMemoryProxy, PreviousProxy, ProxyBackend, ProxyError,
     };
+    use crate::probe::cycle::{
+        ProbeOutcome, ProbeProgress, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult,
+    };
     use crate::state::{set_event_sink, RecordingEventSink};
-    use crate::{invoke_handler, COMMAND_NAMES};
     use crate::storage::models::{Profile, ServiceProfile, Subscription};
     use crate::storage::repos::{profile_repo, service_profile_repo, settings_repo};
+    use crate::{invoke_handler, COMMAND_NAMES};
 
     struct FakeLauncher {
         stopped: Arc<AtomicBool>,
@@ -1066,11 +1141,9 @@ mod tests {
             .expect("select by id")
             .expect("present enabled profile selected by id");
         assert_eq!(chosen.id, "p-slow");
-        assert!(
-            select_connect_profile(&conn, Some("missing".to_string()))
-                .expect("select by id")
-                .is_none()
-        );
+        assert!(select_connect_profile(&conn, Some("missing".to_string()))
+            .expect("select by id")
+            .is_none());
     }
 
     #[tokio::test]
@@ -1167,6 +1240,142 @@ mod tests {
         }
         assert!(!state.desired_connected());
         assert_eq!(state.recovery_generation(), 3);
+    }
+
+    fn recovery_state_with(flag: bool) -> AppState {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        std::mem::forget(dir);
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = flag;
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        AppState::new(
+            conn,
+            PathBuf::new(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        )
+    }
+
+    async fn set_runtime_status(state: &AppState, status: ConnectionStatus, profile: Option<&str>) {
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.connection.status = status;
+        runtime.connection.profile_id = profile.map(str::to_string);
+    }
+
+    async fn runtime_status(state: &AppState) -> ConnectionStatus {
+        state.inner.runtime.lock().await.connection.status
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_desired_off() {
+        let state = recovery_state_with(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        assert!(!recovery_tick(&state, state.recovery_generation()).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_instant_failover_disabled() {
+        let state = recovery_state_with(false);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[tokio::test]
+    async fn recovery_attempts_on_faulted_and_resets_on_success() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            settings.local_proxy_port = i64::from(port);
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        state.record_recovery_failure();
+        assert_eq!(state.recovery_attempts(), 1);
+        // Backoff deadline is in the future: tick must skip without reset.
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 1);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+        state.reset_recovery_backoff();
+        assert!(
+            recovery_tick(&state, generation).await,
+            "recovery should connect"
+        );
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Connected);
+        assert_eq!(state.recovery_attempts(), 0);
+        assert!(state.desired_connected());
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_connected_or_connecting() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Connected, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+        set_runtime_status(&state, ConnectionStatus::Connecting, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_permit_held_without_reset() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        let _permit = state.connection_permit().expect("connection permit");
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_stale_generation_after_disconnect() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        let _ = state.set_desired_connected(false);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[test]
+    fn recovery_backoff_monotonic_and_capped_state() {
+        let state = state_with_fake_launcher();
+        let mut previous = 0u64;
+        for _ in 0..10 {
+            let delay = state.record_recovery_failure();
+            assert!(delay >= previous, "delay must be monotonic");
+            assert!(delay <= 60);
+            previous = delay;
+        }
+        assert_eq!(previous, 60);
+        assert!(!state.recovery_due());
+        state.reset_recovery_backoff();
+        assert_eq!(state.recovery_attempts(), 0);
+        assert!(state.recovery_due());
+        assert_eq!(recovery_delay_after_attempt(0), 1);
+        assert_eq!(next_recovery_delay(u64::MAX), 60);
     }
 
     #[tokio::test]
@@ -1572,11 +1781,9 @@ mod tests {
         }
 
         let _permit = state.permit().expect("permit");
-        assert!(
-            handle_exited_child(&state)
-                .await
-                .expect("child exit transition")
-        );
+        assert!(handle_exited_child(&state)
+            .await
+            .expect("child exit transition"));
 
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.status, ConnectionStatus::Faulted);
@@ -1763,7 +1970,8 @@ mod tests {
         );
         let unreachable_service = done_event("p-best", Some(10), &[("svc-active", false)]);
         assert_eq!(
-            missing_server_target(&conn, Some("p-gone"), &unreachable_service).expect("select target"),
+            missing_server_target(&conn, Some("p-gone"), &unreachable_service)
+                .expect("select target"),
             None
         );
     }
@@ -1794,8 +2002,17 @@ mod tests {
         )
         .expect("insert service profile");
         profile_repo::set_result(&conn, "p-1", Some(5), false, Utc::now()).expect("seed result");
-        profile_repo::upsert_service_result(&conn, "p-1", "svc-active", false, Some(5), None, None, Utc::now())
-            .expect("seed failed service result");
+        profile_repo::upsert_service_result(
+            &conn,
+            "p-1",
+            "svc-active",
+            false,
+            Some(5),
+            None,
+            None,
+            Utc::now(),
+        )
+        .expect("seed failed service result");
 
         let event = done_event("p-best", Some(10), &[("svc-active", true)]);
         assert_eq!(
@@ -1846,7 +2063,10 @@ mod tests {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-            assert!(runtime.last_switch.is_none(), "cooldown must not be touched");
+            assert!(
+                runtime.last_switch.is_none(),
+                "cooldown must not be touched"
+            );
         }
         assert_eq!(
             proxy.state(),
@@ -1961,8 +2181,15 @@ mod tests {
                 stopped: stopped.clone(),
             }),
         );
-        let old_config =
-            prepare_connected(&state, "p-1", original.clone(), port, stopped.clone(), false).await;
+        let old_config = prepare_connected(
+            &state,
+            "p-1",
+            original.clone(),
+            port,
+            stopped.clone(),
+            false,
+        )
+        .await;
 
         {
             let _permit = state.permit().expect("permit");
@@ -1981,10 +2208,13 @@ mod tests {
         );
         assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
         assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-        assert_eq!(runtime.proxy.current().expect("current proxy"), PreviousProxy::Manual {
-            server: proxy_string(port),
-            override_list: override_string(&[]),
-        });
+        assert_eq!(
+            runtime.proxy.current().expect("current proxy"),
+            PreviousProxy::Manual {
+                server: proxy_string(port),
+                override_list: override_string(&[]),
+            }
+        );
         assert!(runtime.child.is_some());
     }
 
@@ -2018,7 +2248,15 @@ mod tests {
                 samples: samples.clone(),
             }),
         );
-        prepare_connected(&state, "p-1", original.clone(), port, stopped.clone(), false).await;
+        prepare_connected(
+            &state,
+            "p-1",
+            original.clone(),
+            port,
+            stopped.clone(),
+            false,
+        )
+        .await;
 
         {
             let _permit = state.permit().expect("permit");
@@ -2353,7 +2591,15 @@ mod tests {
                 stopped: stopped.clone(),
             }),
         );
-        prepare_connected(&state, "p-gone", original.clone(), port, stopped.clone(), false).await;
+        prepare_connected(
+            &state,
+            "p-gone",
+            original.clone(),
+            port,
+            stopped.clone(),
+            false,
+        )
+        .await;
         {
             let mut runtime = state.inner.runtime.lock().await;
             runtime.last_switch = None;
@@ -2389,7 +2635,10 @@ mod tests {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-            assert!(runtime.last_switch.is_none(), "absent recovery must not touch cooldown");
+            assert!(
+                runtime.last_switch.is_none(),
+                "absent recovery must not touch cooldown"
+            );
         }
         assert_eq!(restores.load(Ordering::SeqCst), 0, "must not restore proxy");
         assert!(stopped.load(Ordering::SeqCst), "old core must be stopped");
@@ -2430,7 +2679,8 @@ mod tests {
             server: "proxy.example:8080".to_string(),
             override_list: "<local>;intranet".to_string(),
         };
-        let (state, restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        let (state, restores, _stopped) =
+            state_connected_to_absent(conn, dir.path(), port, &original).await;
 
         assert!(reconnect_tick(&state).await);
         {
@@ -2464,7 +2714,8 @@ mod tests {
             server: "proxy.example:8080".to_string(),
             override_list: "<local>;intranet".to_string(),
         };
-        let (state, restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        let (state, restores, _stopped) =
+            state_connected_to_absent(conn, dir.path(), port, &original).await;
 
         assert!(!reconnect_tick(&state).await);
         let runtime = state.inner.runtime.lock().await;
@@ -2492,7 +2743,8 @@ mod tests {
             server: "proxy.example:8080".to_string(),
             override_list: "<local>;intranet".to_string(),
         };
-        let (state, _restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        let (state, _restores, _stopped) =
+            state_connected_to_absent(conn, dir.path(), port, &original).await;
         let _permit = state.connection_permit().expect("hold connection permit");
 
         assert!(!reconnect_tick(&state).await);
@@ -2582,7 +2834,9 @@ mod tests {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
             assert!(
-                runtime.last_switch.is_some_and(|value| value > decision_now),
+                runtime
+                    .last_switch
+                    .is_some_and(|value| value > decision_now),
                 "switch timestamp must be newer than the decision timestamp"
             );
         }
