@@ -303,7 +303,7 @@ export function RoutingProfileDialog({
       open={open}
       onClose={onClose}
       title={mode === "add" ? "Add routing profile" : "Edit routing profile"}
-      contentClassName="fixed left-1/2 top-1/2 z-50 flex max-h-[90dvh] w-[calc(100vw-2rem)] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-2xl border border-border bg-card p-4 shadow-xl"
+      contentClassName="fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[calc(100vw-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 gap-3 rounded-2xl border border-border bg-card p-4 shadow-xl grid grid-rows-[auto_auto_1fr_auto]"
     >
       <div className="flex flex-col gap-1">
         <label htmlFor="routing-profile-name" className="text-sm font-medium">
@@ -319,12 +319,12 @@ export function RoutingProfileDialog({
         />
       </div>
 
-      <div className="flex flex-col gap-3 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-3 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] overflow-y-auto">
+        <div className="flex flex-col gap-2 max-h-full">
           <ul
             role="list"
             aria-label="Rules"
-            className="hidden max-h-72 flex-col gap-1 overflow-y-auto md:flex"
+            className="hidden flex-col gap-1 overflow-y-auto md:flex"
           >
             {drafts.map((draft, index) => (
               <li
@@ -354,9 +354,9 @@ export function RoutingProfileDialog({
               apiRef={carouselApiRef}
               opts={{ align: "start", containScroll: "trimSnaps" }}
             >
-              <CarouselContent>
+              <CarouselContent className="mx-auto w-[50%]">
                 {drafts.map((draft, index) => (
-                  <CarouselItem key={draft.key} className="basis-[70%]">
+                  <CarouselItem key={draft.key} className="">
                     <div className="flex items-center gap-2 pr-1">
                       {ruleSwitch(draft, index)}
                       {ruleName(draft, index)}

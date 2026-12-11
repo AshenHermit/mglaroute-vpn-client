@@ -73,7 +73,7 @@ export function RoutingEditor() {
       : null;
 
   return (
-    <Card>
+    <Card scrollableBody>
       <CardHeader>
         <CardTitle>Routing profiles</CardTitle>
         <Button onClick={() => setDialog({ mode: "add", profileId: null })}>
