@@ -15,7 +15,7 @@ export type CarouselApi = NonNullable<
 
 type CarouselContextValue = {
   carouselRef: EmblaViewportRefType;
-  api: CarouselApi;
+  api: CarouselApi | undefined;
   canScrollPrev: boolean;
   canScrollNext: boolean;
 };
@@ -75,12 +75,9 @@ export function Carousel({
     };
   }, [emblaApi]);
 
-  // No api yet means no slides are sized, so the arrow buttons stay unmounted.
-  const contextValue = React.useMemo<CarouselContextValue | null>(
-    () =>
-      emblaApi
-        ? { carouselRef, api: emblaApi, canScrollPrev, canScrollNext }
-        : null,
+  // Context is always present; the arrows hide themselves until Embla mounts.
+  const contextValue = React.useMemo<CarouselContextValue>(
+    () => ({ carouselRef, api: emblaApi, canScrollPrev, canScrollNext }),
     [carouselRef, emblaApi, canScrollPrev, canScrollNext],
   );
 
@@ -143,6 +140,7 @@ export function CarouselPrevious({
   ...props
 }: React.ComponentProps<"button"> & { label?: string }) {
   const { api, canScrollPrev } = useCarousel();
+  if (!api) return null;
   return (
     <button
       type="button"
@@ -168,6 +166,7 @@ export function CarouselNext({
   ...props
 }: React.ComponentProps<"button"> & { label?: string }) {
   const { api, canScrollNext } = useCarousel();
+  if (!api) return null;
   return (
     <button
       type="button"

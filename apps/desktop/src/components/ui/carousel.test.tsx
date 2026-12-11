@@ -78,6 +78,17 @@ describe("carousel primitive", () => {
     );
   });
 
+  it("renders slides before the embla api is ready", () => {
+    embla.api = undefined;
+
+    expect(() => renderCarousel(vi.fn())).not.toThrow();
+    expect(screen.getByRole("region", { name: "Rule slides" })).toBeTruthy();
+    expect(document.querySelectorAll('[data-slot="carousel-item"]')).toHaveLength(
+      3,
+    );
+    expect(screen.queryByRole("button", { name: "Next slide" })).toBeNull();
+  });
+
   it("publishes the embla api through apiRef", () => {
     const apiRef = vi.fn();
     const { unmount } = renderCarousel(apiRef);
