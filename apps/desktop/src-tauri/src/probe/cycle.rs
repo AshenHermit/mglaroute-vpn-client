@@ -156,6 +156,8 @@ pub trait ProbeProgress: Send + Sync {
     fn on_server(&self, event: &ProbeServerEvent);
     fn on_progress(&self, tested: usize, total: usize);
     fn on_cancelled(&self);
+    /// Called after sample writes and sorting, before `on_finished`.
+    fn on_persisted(&self) {}
     fn on_finished(&self, outcome: &ProbeOutcome);
 }
 
@@ -384,6 +386,7 @@ pub fn persist_probe_samples(
         finished_at: checked_at,
         cancelled: options.cancelled,
     };
+    progress.on_persisted();
     progress.on_finished(&outcome);
     Ok(outcome)
 }
@@ -835,6 +838,8 @@ mod tests {
         servers: Mutex<Vec<ProbeServerEvent>>,
         progress: Mutex<Vec<(usize, usize)>>,
         cancelled: AtomicUsize,
+        persisted: AtomicUsize,
+        persist_order: Mutex<Vec<&'static str>>,
         finished: Mutex<Vec<ProbeOutcome>>,
         cancel_on_done: Option<watch::Sender<bool>>,
     }
@@ -845,6 +850,8 @@ mod tests {
                 servers: Mutex::new(Vec::new()),
                 progress: Mutex::new(Vec::new()),
                 cancelled: AtomicUsize::new(0),
+                persisted: AtomicUsize::new(0),
+                persist_order: Mutex::new(Vec::new()),
                 finished: Mutex::new(Vec::new()),
                 cancel_on_done: None,
             }
@@ -882,7 +889,19 @@ mod tests {
             self.cancelled.fetch_add(1, Ordering::SeqCst);
         }
 
+        fn on_persisted(&self) {
+            self.persisted.fetch_add(1, Ordering::SeqCst);
+            self.persist_order
+                .lock()
+                .expect("lock persist order")
+                .push("persisted");
+        }
+
         fn on_finished(&self, outcome: &ProbeOutcome) {
+            self.persist_order
+                .lock()
+                .expect("lock persist order")
+                .push("finished");
             self.finished
                 .lock()
                 .expect("lock finished")
@@ -1216,6 +1235,20 @@ mod tests {
             progress.cancelled.load(Ordering::SeqCst),
             0,
             "the cycle must not emit probe-cancelled; probe_cancel does"
+        );
+        assert_eq!(
+            progress.persisted.load(Ordering::SeqCst),
+            1,
+            "persistence hook runs once after all writes"
+        );
+        assert_eq!(
+            progress
+                .persist_order
+                .lock()
+                .expect("lock persist order")
+                .as_slice(),
+            &["persisted", "finished"],
+            "finished runs after all writes"
         );
 
         let events = progress.servers.lock().expect("lock servers");

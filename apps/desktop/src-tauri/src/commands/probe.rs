@@ -540,6 +540,9 @@ pub struct ReconnectProgress {
     /// progress/finished events, so testing the live server cannot mark other
     /// rows `not tested yet`.
     scope: ProbeScope,
+    /// Current terminal events wait here until the sample and service details
+    /// are in SQLite, so a `profile_list` refresh sees authoritative details.
+    pending_current_events: std::sync::Mutex<Vec<ProbeServerEvent>>,
 }
 
 impl ReconnectProgress {
@@ -550,6 +553,7 @@ impl ReconnectProgress {
             settings,
             record_fresh_candidates: true,
             scope: ProbeScope::Mass,
+            pending_current_events: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -560,57 +564,53 @@ impl ReconnectProgress {
             settings,
             record_fresh_candidates: false,
             scope: ProbeScope::Current,
+            pending_current_events: std::sync::Mutex::new(Vec::new()),
         }
     }
-}
 
-impl ProbeProgress for ReconnectProgress {
-    fn on_server(&self, event: &ProbeServerEvent) {
-        match self.scope {
-            ProbeScope::Mass => ProbeProgress::on_server(&TauriProgress, event),
-            ProbeScope::Current => {
-                let mut scoped = event.clone();
-                scoped.scope = ProbeScope::Current;
-                crate::state::emit("probe-server", scoped);
-            }
-        }
+    fn emit_current(&self, event: &ProbeServerEvent) {
+        let mut scoped = event.clone();
+        scoped.scope = ProbeScope::Current;
+        crate::state::emit("probe-server", scoped);
+    }
+
+    fn dispatch_terminal(
+        state: AppState,
+        settings: Settings,
+        record_fresh: bool,
+        event: ProbeServerEvent,
+    ) {
         if event.status != ProbeServerStatus::Done && event.status != ProbeServerStatus::Failed {
             return;
         }
-        let state = self.state.clone();
-        let settings = self.settings.clone();
-        let record_fresh = self.record_fresh_candidates;
-        let event = event.clone();
         // One task owns both decisions: both target sets are computed before
         // the permit is touched, so a no-op decision can never consume the
         // permit and suppress the other switch for the same event.
         tokio::spawn(async move {
-            let instant = match probe_switch_plan(&state, &settings, &event, true, record_fresh)
-                .await
-            {
-                Ok(plan) => plan,
-                Err(error) => {
-                    crate::logging::debug_error("reconnect_on_failed_test", &error);
-                    crate::logging::warn_code(
-                        "reconnect_on_failed_test",
-                        crate::logging::error_code(&error),
-                    );
-                    return;
-                }
-            };
-            let missing = match probe_switch_plan(&state, &settings, &event, false, record_fresh)
-                .await
-            {
-                Ok(plan) => plan,
-                Err(error) => {
-                    crate::logging::debug_error("switch_if_current_missing", &error);
-                    crate::logging::warn_code(
-                        "switch_if_current_missing",
-                        crate::logging::error_code(&error),
-                    );
-                    return;
-                }
-            };
+            let instant =
+                match probe_switch_plan(&state, &settings, &event, true, record_fresh).await {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        crate::logging::debug_error("reconnect_on_failed_test", &error);
+                        crate::logging::warn_code(
+                            "reconnect_on_failed_test",
+                            crate::logging::error_code(&error),
+                        );
+                        return;
+                    }
+                };
+            let missing =
+                match probe_switch_plan(&state, &settings, &event, false, record_fresh).await {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        crate::logging::debug_error("switch_if_current_missing", &error);
+                        crate::logging::warn_code(
+                            "switch_if_current_missing",
+                            crate::logging::error_code(&error),
+                        );
+                        return;
+                    }
+                };
             let Some(plan) = instant.or(missing) else {
                 return;
             };
@@ -625,6 +625,33 @@ impl ProbeProgress for ReconnectProgress {
             }
         });
     }
+}
+
+impl ProbeProgress for ReconnectProgress {
+    fn on_server(&self, event: &ProbeServerEvent) {
+        match self.scope {
+            ProbeScope::Mass => {
+                ProbeProgress::on_server(&TauriProgress, event);
+                Self::dispatch_terminal(
+                    self.state.clone(),
+                    self.settings.clone(),
+                    self.record_fresh_candidates,
+                    event.clone(),
+                );
+            }
+            ProbeScope::Current => match event.status {
+                ProbeServerStatus::Testing => self.emit_current(event),
+                ProbeServerStatus::Done
+                | ProbeServerStatus::Failed
+                | ProbeServerStatus::Cancelled => {
+                    self.pending_current_events
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(event.clone());
+                }
+            },
+        }
+    }
 
     fn on_progress(&self, tested: usize, total: usize) {
         if self.scope == ProbeScope::Mass {
@@ -634,6 +661,27 @@ impl ProbeProgress for ReconnectProgress {
 
     fn on_cancelled(&self) {
         ProbeProgress::on_cancelled(&TauriProgress);
+    }
+
+    fn on_persisted(&self) {
+        if self.scope != ProbeScope::Current {
+            return;
+        }
+        let pending: Vec<_> = std::mem::take(
+            &mut *self
+                .pending_current_events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for event in pending {
+            self.emit_current(&event);
+            Self::dispatch_terminal(
+                self.state.clone(),
+                self.settings.clone(),
+                self.record_fresh_candidates,
+                event,
+            );
+        }
     }
 
     fn on_finished(&self, outcome: &ProbeOutcome) {
@@ -1676,7 +1724,7 @@ mod tests {
             "current",
             true,
             cancel,
-            &ReconnectProgress::new(state.clone(), settings),
+            &ReconnectProgress::current(state.clone(), settings),
         )
         .await
         .expect("current server probe");
@@ -1814,6 +1862,189 @@ mod tests {
         assert_eq!(fast.sort_index, 0);
         assert_ne!(current.latency_ms, Some(99));
         assert_eq!(fast.latency_ms, Some(5));
+    }
+
+    #[tokio::test]
+    async fn run_current_impl_emits_immediate_testing_then_buffered_terminal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.test_timeout_ms = 10;
+            settings.ping_url = "http://127.0.0.1:1/generate_204".to_string();
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let _listener = listener;
+        let recorder = Arc::new(crate::state::RecordingEventSink::new());
+        crate::state::set_event_sink(recorder.clone());
+        let settings = {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::get(&conn).expect("settings")
+        };
+        let progress = ReconnectProgress::current(state.clone(), settings);
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+
+        let outcome = run_current_impl(&state, "current", false, rx, &progress)
+            .await
+            .expect("single current probe");
+        assert_eq!(outcome.tested, 1);
+
+        let events = recorder.events();
+        let server_events: Vec<_> = events
+            .iter()
+            .filter(|(name, _)| name == "probe-server")
+            .collect();
+        assert_eq!(server_events.len(), 2, "events: {events:?}");
+        assert_eq!(server_events[0].1["status"], "testing");
+        assert_eq!(server_events[0].1["scope"], "current");
+        assert_eq!(server_events[1].1["status"], "failed");
+        assert_eq!(server_events[1].1["scope"], "current");
+        assert!(!events.iter().any(|(name, _)| name == "probe-finished"));
+        assert!(!events.iter().any(|(name, _)| name == "probe-progress"));
+    }
+
+    struct DeferredPersistProgress<'a> {
+        inner: &'a dyn ProbeProgress,
+        deferred: AtomicBool,
+    }
+
+    impl DeferredPersistProgress<'_> {
+        fn flush(&self) {
+            if self.deferred.swap(false, Ordering::SeqCst) {
+                self.inner.on_persisted();
+            }
+        }
+    }
+
+    impl ProbeProgress for DeferredPersistProgress<'_> {
+        fn on_server(&self, event: &ProbeServerEvent) {
+            self.inner.on_server(event);
+        }
+        fn on_progress(&self, tested: usize, total: usize) {
+            self.inner.on_progress(tested, total);
+        }
+        fn on_cancelled(&self) {
+            self.inner.on_cancelled();
+        }
+        fn on_persisted(&self) {
+            self.deferred.store(true, Ordering::SeqCst);
+        }
+        fn on_finished(&self, outcome: &ProbeOutcome) {
+            self.inner.on_finished(outcome);
+        }
+    }
+
+    #[tokio::test]
+    async fn current_reconnect_progress_buffers_terminal_event_until_persisted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.test_timeout_ms = 10;
+            settings.ping_url = "http://127.0.0.1:1/generate_204".to_string();
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let _listener = listener;
+        let recorder = Arc::new(crate::state::RecordingEventSink::new());
+        crate::state::set_event_sink(recorder.clone());
+        let settings = {
+            let conn = state.inner.conn.lock().await;
+            settings_repo::get(&conn).expect("settings")
+        };
+        let inner = ReconnectProgress::current(state.clone(), settings);
+        let progress = DeferredPersistProgress {
+            inner: &inner,
+            deferred: AtomicBool::new(false),
+        };
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let outcome = run_current_impl(&state, "current", false, rx, &progress)
+            .await
+            .expect("single current probe");
+        assert_eq!(outcome.tested, 1);
+
+        let events = recorder.events();
+        let server_events: Vec<_> = events
+            .iter()
+            .filter(|(name, _)| name == "probe-server")
+            .collect();
+        assert_eq!(server_events.len(), 1, "events before persisted: {events:?}");
+        assert_eq!(server_events[0].1["status"], "testing");
+        assert_eq!(server_events[0].1["scope"], "current");
+
+        progress.flush();
+        let events = recorder.events();
+        let server_events: Vec<_> = events
+            .iter()
+            .filter(|(name, _)| name == "probe-server")
+            .collect();
+        assert_eq!(server_events.len(), 2, "events after persisted: {events:?}");
+        assert_eq!(server_events[1].1["status"], "failed");
+        assert_eq!(server_events[1].1["scope"], "current");
+        assert!(!events.iter().any(|(name, _)| name == "probe-finished"));
+        assert!(!events.iter().any(|(name, _)| name == "probe-progress"));
+    }
+
+    #[tokio::test]
+    async fn run_current_impl_skips_absent_profile_without_server_event() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let progress = RecordingProgress::default();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+
+        let outcome = run_current_impl(&state, "missing", false, rx, &progress)
+            .await
+            .expect("skip absent profile");
+        assert_eq!(outcome.tested, 0);
+        assert!(
+            progress
+                .servers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_empty()
+        );
+        assert_eq!(
+            progress
+                .finished
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            1,
+            "absent profile uses the existing error terminal path"
+        );
     }
 
     #[tokio::test]
