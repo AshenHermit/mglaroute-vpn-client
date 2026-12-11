@@ -123,9 +123,16 @@ guard не удерживается через `await` другой област
   4. `ChildGuard::spawn(&snapshot, &job)` — AssignProcessToJobObject сразу после spawn.
   5. `wait_for_port(port, XRAY_STARTUP_TIMEOUT_MS default 2000)` с early-exit check;
      при таймауте — только этот сервер помечается `failed`, остальные продолжают.
-  6. `measure_delay` (2 GET, min positive) + `check_service_profile` для каждого
-     активного сервис-профиля (URL внутри профиля — `join_all`), explicit proxy,
-     timeout `test_timeout_ms`.
+  6. `measure_delay_samples` (2 GET, в медиану идут только положительные сэмплы)
+     + `check_service_profile` для каждого активного сервис-профиля (URL внутри
+     профиля — `join_all`), explicit proxy, timeout `test_timeout_ms`.
+     `ProbeSample.latency_ms` = медиана ping-сэмплов и агрегированных latency
+     доступных сервис-профилей; failed/timeout сервисы в медиану не входят, но
+     делают сервер недоступным. Нет положительного ping → `None` даже при
+     прошедших сервисах; чётное число сэмплов → floor-average (`u64`, без float).
+     Контракты, метки `Delay`/`Latency` и схема `user_version = 9` не меняются;
+     старые `profiles.latency_ms` остаются финальными до следующего probe
+     (миграции и raw sample-array колонки нет).
   7. `guard.stop()` в `finally`-эквиваленте (RAII Drop + явный `stop`), удалить config
      и `.pid`.
   8. Собрать `ProbeSample`; при любом локальном сбое sample = `latency_ms: None`,

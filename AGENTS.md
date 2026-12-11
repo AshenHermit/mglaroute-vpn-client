@@ -437,7 +437,13 @@ docs/superpowers/specs/   design docs
   Bad lines skipped and counted. Dedup by exact link. `server_id` = stable hash of link.
 - Real delay matches v2rayN: temporary xray core, `mixed` inbound on free loopback port,
   2 HTTP GETs to ping URL (default `https://www.google.com/generate_204`) through explicit
-  loopback proxy, min positive ms. Service URL check = 2xx on **all** URLs of a profile,
+  loopback proxy. Final delay = median over positive ping samples plus one aggregate
+  latency per enabled reachable service profile; failed ping attempts and failed/timeout
+  service outcomes are excluded, even counts use integer floor-average (`u64`, no floats),
+  and no positive ping yields `None` regardless of passing services. Failed/timeout services
+  still make the server unreachable. UI labels stay `Delay`/`Latency`; no contract field,
+  sample-array column or migration is added — legacy `profiles.latency_ms` values remain
+  final until the next probe. Service URL check = 2xx on **all** URLs of a profile,
   through same proxy session; no OS-proxy fallback. Probe is a **parallel mixed** run:
   one temporary core per server via `buffer_unordered(test_concurrency)`, independent
   of the live connection (running a test never touches system proxy or the working core).
