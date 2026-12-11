@@ -311,6 +311,12 @@ mod tests {
     }
 
     #[test]
+    fn failed_sample_when_latency_zero_despite_reachable_service() {
+        let event = done_event(Some(0), &[("service", true)]);
+        assert!(is_failed_sample(&event, Some(&ids(&["service"]))));
+    }
+
+    #[test]
     fn best_excluding_current_skips_failed_current() {
         let entries = candidates(&[
             ("current", 5, false),

@@ -324,6 +324,19 @@ pub(crate) async fn apply_reconnect(
 /// `record_fresh` (mass cycle only) appends passing samples to
 /// `fresh_reconnect_candidates`; the current-server probe passes `false` so it
 /// never mutates the mass cycle's candidate set.
+///
+/// This is the sole target-selection entry point for both instant-failover and
+/// vanished-server switches: `switch_if_current_missing` and
+/// `reconnect_on_failed_test` are thin delegates, and `ReconnectProgress`
+/// calls this function directly. Gate table:
+///
+/// | settings flag | lifecycle `status` | event is current | event failed | → plan |
+/// | --- | --- | --- | --- | --- |
+/// | `reconnect_instant_on_failed_test=false` | `Connected` | yes | yes | `None` |
+/// | same, `auto_reconnect_enabled=false` | `Connected` | yes | yes | instant target (cached-only when `record_fresh=false`) |
+/// | `true` | `Faulted`/`Disconnected` | any | yes | `None` |
+/// | `true` | `Connected` | no | yes | `None` |
+/// | `true`, enabled service missing/unreachable, or candidate missing/disabled | `Connected` | yes | yes | `None` |
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProbeSwitchPlan {
     current_id: Option<String>,
@@ -368,14 +381,20 @@ async fn probe_switch_plan(
         // Current failed. Pick best from samples already received in this
         // cycle, bypassing SQLite (new samples are persisted only at the end).
         // A single-profile cycle has no other fresh sample, so fall back to the
-        // last passing results cached for the other servers.
-        let mut samples = state
-            .inner
-            .fresh_reconnect_candidates
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .unwrap_or_default();
+        // last passing results cached for the other servers. The current-scope
+        // probe (`record_fresh` = false) never reads the mass cycle's
+        // candidates: it uses cached SQLite results only.
+        let mut samples = if record_fresh {
+            state
+                .inner
+                .fresh_reconnect_candidates
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let conn = state.inner.conn.lock().await;
         let cached = candidates(&conn).unwrap_or_default();
         drop(conn);
@@ -498,6 +517,9 @@ async fn apply_probe_switch_plan(
 /// active feed and this probe sample can name a usable replacement. Never
 /// disconnects first and never records `last_switch` — the cooldown is for
 /// periodic reconnection, not for recovering from a vanished server.
+///
+/// Delegate of `probe_switch_plan(.., false, true)` + `apply_probe_switch_plan`;
+/// kept for test call-site compatibility only.
 pub(crate) async fn switch_if_current_missing(
     state: &AppState,
     settings: &Settings,
@@ -513,6 +535,9 @@ pub(crate) async fn switch_if_current_missing(
 /// failed, ignoring the reconnect cooldown. Never disconnects: with no passing
 /// candidate the live connection is kept. `last_switch` advances only after a
 /// successful switch.
+///
+/// Delegate of `probe_switch_plan(.., true, true)` + `apply_probe_switch_plan`;
+/// kept for test call-site compatibility only.
 pub(crate) async fn reconnect_on_failed_test(
     state: &AppState,
     settings: &Settings,
@@ -1330,6 +1355,114 @@ mod tests {
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.status, ConnectionStatus::Disconnected);
         assert!(runtime.connection.profile_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_test_switches_when_auto_reconnect_is_disabled() {
+        let (_dir, _listener, state, mut settings, stopped, _now, port) = setup(true).await;
+        settings.auto_reconnect_enabled = false;
+        prepare_connected(&state, "current", port, stopped).await;
+
+        let plan = probe_switch_plan(&state, &settings, &failed_event("current"), true, false)
+            .await
+            .expect("instant failed-test plan");
+
+        assert_eq!(
+            plan,
+            Some(ProbeSwitchPlan {
+                current_id: Some("current".to_string()),
+                target: "fast".to_string(),
+                failed_test: true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_test_requires_connected_and_matching_profile() {
+        let (_dir, _listener, state, settings, stopped, _now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+
+        let mismatched = probe_switch_plan(
+            &state,
+            &settings,
+            &failed_event("other"),
+            true,
+            false,
+        )
+        .await
+        .expect("mismatched event plan");
+        assert!(mismatched.is_none());
+
+        for status in [ConnectionStatus::Faulted, ConnectionStatus::Disconnected] {
+            state.inner.runtime.lock().await.connection.status = status;
+            let plan = probe_switch_plan(
+                &state,
+                &settings,
+                &failed_event("current"),
+                true,
+                false,
+            )
+            .await
+            .expect("non-connected plan");
+            assert!(plan.is_none(), "status {status:?} must not switch");
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_test_rejects_missing_enabled_service_and_disabled_candidate() {
+        let (_dir, _listener, state, settings, stopped, _now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            conn.execute(
+                "INSERT INTO service_profiles (id, name, test_urls, is_enabled, is_default, created_at, updated_at) \
+                 VALUES ('svc-enabled', 'Enabled service', '[]', 1, 0, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')",
+                [],
+            )
+            .expect("insert enabled service");
+            conn.execute("UPDATE subscriptions SET enabled = 0 WHERE id = 'sub-1'", [])
+                .expect("disable candidate subscription");
+        }
+
+        for service_results in [
+            vec![],
+            vec![crate::probe::cycle::ProbeServiceResult {
+                service_profile_id: "svc-enabled".to_string(),
+                reachable: false,
+                latency_ms: None,
+                failure_code: None,
+                message: None,
+            }],
+        ] {
+            let mut event = failed_event("current");
+            event.service_results = service_results;
+            let plan = probe_switch_plan(&state, &settings, &event, true, false)
+                .await
+                .expect("failed sample plan");
+            assert!(plan.is_none(), "missing/unreachable service or disabled target");
+        }
+    }
+
+    #[tokio::test]
+    async fn current_probe_uses_cached_candidates_not_mass_fresh_samples() {
+        let (_dir, _listener, state, settings, stopped, _now, port) = setup(true).await;
+        prepare_connected(&state, "current", port, stopped).await;
+        {
+            let conn = state.inner.conn.lock().await;
+            profile_repo::set_result(&conn, "fast", None, false, Utc::now())
+                .expect("seed failed cached candidate");
+        }
+        *state
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .expect("fresh candidate lock") = Some(vec![("fast".to_string(), 1, true)]);
+
+        let plan = probe_switch_plan(&state, &settings, &failed_event("current"), true, false)
+            .await
+            .expect("current-scope plan");
+
+        assert!(plan.is_none(), "current-only probe must ignore mass samples");
     }
 
     #[tokio::test]
