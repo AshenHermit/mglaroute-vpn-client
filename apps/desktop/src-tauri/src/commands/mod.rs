@@ -1131,37 +1131,15 @@ mod tests {
 
     #[test]
     fn recovery_log_sites_use_stable_codes_only() {
-        // Source audit: every recovery_loop/reconnect_loop warn_code site in
-        // reconnect.rs must pass a `.code()`/error_code-derived value, never
-        // a formatted string carrying target/profile/URL data.
+        // Source audit scoped to recovery_tick: every log call in the body
+        // must be a stable-code site (warn_code/debug_code with a
+        // CommandError .code()/error_code value, or debug_error on the typed
+        // CommandError). Whitespace is collapsed first so multi-line calls
+        // (e.g. debug_code(\n "recovery_loop",\n ...code())) cannot evade
+        // the per-line checks, and every recovery_loop site must be present.
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
         let reconnect_src =
             std::fs::read_to_string(root.join("commands/reconnect.rs")).expect("reconnect.rs");
-        let mut checked = 0usize;
-        for line in reconnect_src.lines() {
-            let trimmed = line.trim_start();
-            if (line.contains("warn_code(") || line.contains("debug_code("))
-                && !trimmed.starts_with("//")
-            {
-                checked += 1;
-                assert!(
-                    !line.contains("profile_id") && !line.contains("target"),
-                    "log code must not carry target/profile data: {line}"
-                );
-                assert!(!line.contains("format!"), "{line}");
-                assert!(
-                    !line.contains("://"),
-                    "log site must not embed URL: {line}"
-                );
-            }
-        }
-        assert!(checked >= 5, "expected recovery log sites, found {checked}");
-        // Stable allowed codes present at recovery sites.
-        assert!(reconnect_src.contains("CommandError::ConnectionBusy.code()"));
-        assert!(reconnect_src.contains("CommandError::NotFound.code()"));
-        assert!(reconnect_src.contains("CommandError::Storage.code()"));
-        // No new safe code names beyond the allowed recovery set appear as
-        // log codes in recovery_tick (scoped to the function body).
         let recovery_body = reconnect_src
             .split("pub(crate) async fn recovery_tick")
             .nth(1)
@@ -1169,12 +1147,90 @@ mod tests {
             .split("pub async fn reconnect_loop")
             .next()
             .expect("recovery_tick end");
-        for forbidden in ["FETCH_CODE", "PROXY_CODE", "CORE_CODE"] {
-            assert!(!recovery_body.contains(forbidden));
+        let flat: String = recovery_body.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        // Required stable-code sites on contention / missing / storage.
+        for required in [
+            "debug_code( \"recovery_loop\", CommandError::ConnectionBusy.code(), )",
+            "debug_code( \"recovery_loop\", CommandError::NotFound.code(), )",
+            "warn_code(\"recovery_loop\", CommandError::Storage.code());",
+            "warn_code( \"recovery_loop\", CommandError::Storage.code(), );",
+        ] {
+            assert!(
+                flat.contains(required),
+                "missing stable recovery log site: {required}"
+            );
         }
-        // No raw formatting of target id into any log call in recovery path.
+        assert_eq!(
+            flat.matches("CommandError::NotFound.code()").count(),
+            2,
+            "missing-target and ineligible-target sites both use not_found"
+        );
+        assert_eq!(
+            flat.matches("CommandError::Storage.code()").count(),
+            3,
+            "settings, target-selection and eligibility storage sites"
+        );
+        // Exactly the permit-contention debug site uses connection_busy.
+        assert_eq!(
+            flat.matches("CommandError::ConnectionBusy.code()").count(),
+            1
+        );
+
+        // Every log call in the body is one of the three safe forms, and no
+        // call interpolates target/profile/URL/config data. Scan each call
+        // from its opening paren to the matching close (nesting-aware).
+        let mut sites = 0usize;
+        let bytes = flat.as_bytes();
+        let mut idx = 0usize;
+        while idx < flat.len() {
+            let hit = ["warn_code(", "debug_code(", "debug_error("]
+                .iter()
+                .filter_map(|needle| flat[idx..].find(needle).map(|pos| (pos, *needle)))
+                .min_by_key(|(pos, _)| *pos);
+            let Some((pos, needle)) = hit else { break };
+            let start = idx + pos;
+            let open = start + needle.len() - 1;
+            let mut depth = 0i32;
+            let mut end = open;
+            while end < bytes.len() {
+                match bytes[end] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                end += 1;
+            }
+            assert!(end < bytes.len(), "unbalanced log call at {start}");
+            let call = &flat[start..=end];
+            sites += 1;
+            assert!(
+                call.contains(".code()")
+                    || call.contains("error_code(")
+                    || call.starts_with("debug_error("),
+                "log call must carry a stable code or typed error only: {call}"
+            );
+            for forbidden in ["target", "profile_id", "format!", "://", "config"] {
+                assert!(
+                    !call.contains(forbidden),
+                    "log call must not carry {forbidden}: {call}"
+                );
+            }
+            assert!(
+                call.contains("\"recovery_loop\""),
+                "log call must use the recovery_loop operation label: {call}"
+            );
+            idx = end + 1;
+        }
+        assert_eq!(sites, 8, "expected 8 recovery_tick log sites, found {sites}");
+        // No raw interpolation of the chosen target anywhere in the body.
         assert!(
-            !reconnect_src.contains("target}"),
+            !flat.contains("target}"),
             "recovery code must not interpolate target into logs"
         );
     }
