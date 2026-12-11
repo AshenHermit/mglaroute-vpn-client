@@ -220,6 +220,52 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_cleanup_clears_desired_on_before_terminal_disconnect() {
+        let body = after("pub(crate) async fn cleanup");
+        let clear = body
+            .find("set_desired_connected(false)")
+            .expect("cleanup must clear desired-on");
+        let disconnect = body
+            .find("disconnect_impl")
+            .expect("cleanup must disconnect");
+        assert!(
+            clear < disconnect,
+            "desired-on must clear before teardown so a scheduled recovery tick skips"
+        );
+    }
+
+    #[test]
+    fn updater_cleanup_clears_desired_on_via_lifecycle_before_retry_reconnect() {
+        let update_source = include_str!("commands/update.rs");
+        assert!(
+            update_source.contains("crate::lifecycle::cleanup(&state)"),
+            "updater install must reuse lifecycle cleanup"
+        );
+        let body = update_source
+            .split("pub(crate) async fn update_install")
+            .nth(1)
+            .expect("update_install body")
+            .split("#[tauri::command]")
+            .next()
+            .expect("update_install body end");
+        let clear = body
+            .find("set_desired_connected(false)")
+            .expect("update_install must clear desired-on");
+        let cleanup = body
+            .find("crate::lifecycle::cleanup(&state)")
+            .expect("update_install cleanup");
+        let reconnect = body
+            .find("connect_impl(&state, Some(id))")
+            .expect("failed-download reconnect");
+        assert!(clear < cleanup, "clear must precede cleanup");
+        assert!(
+            cleanup < reconnect,
+            "cleanup (desired-on false) must precede failed-download reconnect, \
+             which must not become a new desired-on leak before success"
+        );
+    }
+
+    #[test]
     fn hide_on_close_source_prevents_close() {
         let body = after("fn hide_on_close");
         assert!(body.contains("api.prevent_close()"));

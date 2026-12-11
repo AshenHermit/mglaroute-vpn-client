@@ -1360,6 +1360,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_disconnect_clears_desired_and_bumps_generation_before_teardown() {
+        let state = recovery_state_with(true);
+        let scheduled_generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        // Mirror the `connection_disconnect` command: permit first, revoke
+        // intent, then teardown. The already-scheduled recovery generation
+        // must be stale before teardown runs.
+        let payload = {
+            let _permit = state.connection_permit().expect("manual disconnect permit");
+            let cleared_generation = state.set_desired_connected(false);
+            assert!(
+                cleared_generation > scheduled_generation,
+                "manual Disconnect must bump the recovery generation"
+            );
+            assert!(
+                !state.desired_connected(),
+                "manual Disconnect must clear desired-on before teardown"
+            );
+            crate::commands::connection::disconnect_impl(&state)
+                .await
+                .expect("disconnect teardown")
+        };
+        assert_ne!(
+            payload.status,
+            ConnectionStatus::Reconnecting,
+            "manual Disconnect must never yield Reconnecting"
+        );
+        assert_eq!(payload.status, ConnectionStatus::Disconnected);
+        assert!(
+            !recovery_tick(&state, scheduled_generation).await,
+            "scheduled recovery tick must skip the stale generation"
+        );
+        assert_eq!(
+            runtime_status(&state).await,
+            ConnectionStatus::Disconnected,
+            "stale tick must not revive the connection or emit Reconnecting"
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnect_permit_precedence_recovery_try_permit_skips_when_manual_held() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        let manual_permit = state.connection_permit().expect("manual permit");
+        assert!(
+            state.try_connection_permit().is_none(),
+            "recovery try_connection_permit must lose to a held manual permit"
+        );
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+        drop(manual_permit);
+
+        assert!(
+            state.try_connection_permit().is_some(),
+            "recovery permit must be free again after the manual permit drops"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_cleanup_clears_desired_on_and_bumps_generation() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        crate::lifecycle::cleanup(&state).await;
+
+        assert!(
+            !state.desired_connected(),
+            "tray/updater shared cleanup must clear desired-on"
+        );
+        assert!(
+            state.recovery_generation() > generation,
+            "cleanup must invalidate a scheduled recovery generation"
+        );
+        assert!(
+            !recovery_tick(&state, generation).await,
+            "stale recovery tick must skip after shutdown cleanup"
+        );
+        assert_ne!(runtime_status(&state).await, ConnectionStatus::Reconnecting);
+    }
+
+    #[tokio::test]
     async fn recovery_early_connect_error_restores_retryable_status_and_retries() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = conn_with_profiles();
