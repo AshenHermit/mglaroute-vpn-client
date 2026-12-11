@@ -43,7 +43,9 @@ Status: accepted
 - New loop `reconnect_loop(state)` spawned in `lib.rs` next to `auto_test_loop`,
   ticking once per second (`RECONNECT_TICK = 1s`, `MissedTickBehavior::Skip`).
 - Each tick:
-  1. Read settings; skip unless `auto_reconnect_enabled`.
+  1. Read settings; skip unless `auto_reconnect_enabled` (this loop is the
+     periodic best-server switching path only; the §3 instant failover is
+     gated by `reconnect_instant_on_failed_test` alone).
   2. Skip unless `Connected`.
   3. Load `state.fresh_reconnect_candidates()` — passing samples from the
      current probe cycle only. Outside a cycle the pool is empty, so no stale
@@ -85,8 +87,11 @@ Status: accepted
   not all enabled services reachable), it spawns an instant switch when
   `settings.reconnect_instant_on_failed_test` is true.
 - Decision helper `failed_test_target(state, event)`:
-  - require `auto_reconnect_enabled` and `reconnect_instant_on_failed_test`,
-    `Connected`, and the event's `profile_id == current_id`;
+  - require `reconnect_instant_on_failed_test`, `Connected`, and the
+    event's `profile_id == current_id`; this gate is independent of
+    `auto_reconnect_enabled` (`auto_reconnect_enabled=false` only disables
+    periodic best-server switching, not this failed-current-server
+    instant failover);
   - require the event to be failed by the same rule `candidates` uses:
     `latency_ms` absent/zero OR any enabled service result missing/unreachable;
   - take the connection permit; choose the best passing target from probe
