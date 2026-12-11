@@ -261,6 +261,7 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith("routing_profile_activate", {
         id: "rp-2",
+        activate: true,
       }),
     );
     const profileCalls = mockedInvoke.mock.calls.filter(([command]) =>
@@ -269,6 +270,22 @@ describe("RoutingEditor", () => {
     expect(profileCalls.map(([command]) => command)).toEqual([
       "routing_profile_activate",
     ]);
+  });
+
+  it("deactivates the active profile through routing_profile_activate", async () => {
+    render(<RoutingEditor />);
+    expect(await screen.findByText("Bypass local")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Enable Bypass local" }));
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("routing_profile_activate", {
+        id: "rp-1",
+        activate: false,
+      }),
+    );
+    expect(countCalls("routing_profile_list")).toBe(2);
+    expect(commands()).not.toContain("routing_profile_deactivate");
   });
 
   it("shows a safe notice when activation fails", async () => {

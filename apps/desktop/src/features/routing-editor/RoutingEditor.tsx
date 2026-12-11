@@ -42,11 +42,11 @@ export function RoutingEditor() {
     };
   }, [setNotice]);
 
-  /** Activation is the only profile selection; there is no deactivate call. */
-  const activate = async (id: string) => {
+  /** One command selects or clears the active profile; no second command. */
+  const setActive = async (id: string, activate: boolean) => {
     setBusyId(id);
     try {
-      await invoke("routing_profile_activate", { id });
+      await invoke("routing_profile_activate", { id, activate });
       await load();
     } catch {
       setNotice("Could not activate routing profile", "error");
@@ -96,7 +96,7 @@ export function RoutingEditor() {
                     aria-label={`Enable ${profile.name}`}
                     checked={profile.isActive}
                     disabled={busyId === profile.id}
-                    onCheckedChange={() => void activate(profile.id)}
+                    onCheckedChange={(checked) => void setActive(profile.id, checked)}
                   />
                   <Button
                     variant="secondary"

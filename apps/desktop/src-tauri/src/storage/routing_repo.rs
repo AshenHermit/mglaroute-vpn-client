@@ -128,6 +128,28 @@ pub fn activate_profile(conn: &Connection, id: &str) -> Result<bool> {
     Ok(changed > 0)
 }
 
+/// Clears every active profile in one transaction. Returns false for an unknown id.
+pub fn deactivate_profile(conn: &Connection, id: &str) -> Result<bool> {
+    let exists: Option<bool> = conn
+        .query_row(
+            "SELECT 1 FROM routing_profiles WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if !exists.unwrap_or(false) {
+        return Ok(false);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let now = ts_string(&Utc::now());
+    tx.execute(
+        "UPDATE routing_profiles SET is_active = 0, updated_at = ?1 WHERE is_active = 1",
+        params![now],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
 pub fn remove_profile(conn: &Connection, id: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM routing_rules WHERE profile_id = ?1", params![id])?;
@@ -370,6 +392,13 @@ mod tests {
             .is_active);
         assert!(!routing_repo::activate_profile(&conn, "missing").expect("activate missing"));
 
+        assert!(routing_repo::deactivate_profile(&conn, "p2").expect("deactivate p2"));
+        assert!(routing_repo::get_active_profile(&conn)
+            .expect("active profile")
+            .is_none());
+        assert!(!routing_repo::deactivate_profile(&conn, "missing").expect("deactivate missing"));
+
+        routing_repo::activate_profile(&conn, "p2").expect("activate p2 again");
         routing_repo::remove_profile(&conn, "p2").expect("remove active p2");
         assert!(routing_repo::get_active_profile(&conn)
             .expect("active profile")

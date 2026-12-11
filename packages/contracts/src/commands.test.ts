@@ -56,4 +56,13 @@ describe("COMMANDS", () => {
       name: "Renamed",
     });
   });
+
+  it("accepts routing_profile_activate with an optional deactivate flag", () => {
+    expect(COMMANDS.routing_profile_activate.args.parse({ id: "rp-1" })).toEqual({
+      id: "rp-1",
+    });
+    expect(
+      COMMANDS.routing_profile_activate.args.parse({ id: "rp-1", activate: false }),
+    ).toEqual({ id: "rp-1", activate: false });
+  });
 });

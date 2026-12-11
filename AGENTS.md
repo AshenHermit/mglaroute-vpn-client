@@ -122,8 +122,10 @@ probe are unchanged; no per-URL result rows or safe-code changes. Design
 `docs/superpowers/specs/2026-12-10-pretty-service-profiles-design.md`.
 
 Routing refactor pass implemented: profile `enabled` removed from TS/Rust/SQLite;
-only `isActive` selects the active profile, and `routing_profile_activate`
-clears all others in one transaction. v8→v9 migration rebuilds
+only `isActive` selects the active profile. `routing_profile_activate({id,
+activate})` selects that profile when `activate` is absent or `true`, or clears
+every active profile in one transaction when `activate: false`; no extra command.
+v8→v9 migration rebuilds
 `routing_profiles` without `enabled` and `routing_rules` schema-identically
 (the identical rebuild is required because dropping the parent table would
 cascade-delete rules with `foreign_keys = ON`); both indexes are recreated.

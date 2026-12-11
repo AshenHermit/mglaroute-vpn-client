@@ -178,6 +178,7 @@ pub(crate) async fn profile_update_impl(
 pub(crate) async fn profile_activate_impl(
     state: &AppState,
     id: String,
+    activate: Option<bool>,
 ) -> Result<RoutingProfilePayload, CommandError> {
     let _permit = state.permit()?;
 
@@ -185,7 +186,12 @@ pub(crate) async fn profile_activate_impl(
     if routing_repo::get_profile(&conn, &id)?.is_none() {
         return Err(CommandError::NotFound);
     }
-    if !routing_repo::activate_profile(&conn, &id)? {
+    let changed = if activate == Some(false) {
+        routing_repo::deactivate_profile(&conn, &id)?
+    } else {
+        routing_repo::activate_profile(&conn, &id)?
+    };
+    if !changed {
         return Err(CommandError::InvalidInput);
     }
     Ok(routing_repo::get_profile(&conn, &id)?
@@ -338,8 +344,9 @@ pub async fn routing_profile_update(
 pub async fn routing_profile_activate(
     state: State<'_, AppState>,
     id: String,
+    activate: Option<bool>,
 ) -> Result<RoutingProfilePayload, CommandError> {
-    profile_activate_impl(state.inner(), id).await
+    profile_activate_impl(state.inner(), id, activate).await
 }
 
 #[tauri::command]
@@ -510,7 +517,7 @@ mod tests {
             .expect("update profile");
         assert_eq!(updated.name, "beta");
 
-        let activated = profile_activate_impl(&state, created.id.clone())
+        let activated = profile_activate_impl(&state, created.id.clone(), None)
             .await
             .expect("activate profile");
         assert!(activated.is_active);
@@ -522,6 +529,20 @@ mod tests {
             .filter(|profile| profile.is_active)
             .count();
         assert_eq!(active_count, 1);
+
+        let deactivated = profile_activate_impl(&state, created.id.clone(), Some(false))
+            .await
+            .expect("deactivate profile");
+        assert!(!deactivated.is_active);
+        assert_eq!(
+            profile_list_impl(&state)
+                .await
+                .expect("list profiles")
+                .iter()
+                .filter(|profile| profile.is_active)
+                .count(),
+            0,
+        );
 
         profile_remove_impl(&state, created.id.clone())
             .await
@@ -558,7 +579,7 @@ mod tests {
             CommandError::InvalidInput
         );
         assert_eq!(
-            profile_activate_impl(&state, "missing".to_string())
+            profile_activate_impl(&state, "missing".to_string(), None)
                 .await
                 .expect_err("missing id rejected"),
             CommandError::NotFound
