@@ -116,16 +116,41 @@ pub(crate) fn hide_on_close<R: Runtime>(window: &tauri::Window<R>, event: &Windo
 /// Shared teardown for terminal actions (tray exit, updater install).
 /// Stop the core, restore the captured proxy, drop the temp config.
 /// The Job Object and proxy_previous.json cover a crash or a failed restore.
-pub(crate) async fn cleanup(state: &AppState) {
+///
+/// Terminal cleanup must win-or-skip on the connection slot: it clears
+/// desired-on first (so no recovery tick can resurrect the connection), then
+/// takes the connection permit non-blockingly. When `held` is `Some` the
+/// caller already owns the slot (updater install holds every domain guard);
+/// when `None` (tray Exit) the permit is acquired here and a busy slot skips
+/// teardown instead of stealing it — the process is exiting via `app.exit`
+/// and the Job Object covers the still-owned core. Never blocks, never
+/// restarts a recovery attempt.
+pub(crate) async fn cleanup(
+    state: &AppState,
+    held: Option<crate::state::MutationPermit>,
+) {
     // Terminal teardown revokes the desired-on intent before disconnecting.
     state.set_desired_connected(false);
+    let _permit = match held {
+        Some(permit) => permit,
+        None => match state.guards().0.try_acquire() {
+            Ok(permit) => permit,
+            Err(_) => {
+                crate::logging::debug_code(
+                    "shutdown_cleanup",
+                    crate::commands::CommandError::ConnectionBusy.code(),
+                );
+                return;
+            }
+        },
+    };
     if let Err(error) = crate::commands::connection::disconnect_impl(state).await {
         crate::logging::warn_code("shutdown_cleanup", crate::logging::error_code(&error));
     }
 }
 
 pub(crate) async fn shutdown<R: Runtime>(app: AppHandle<R>, state: AppState) {
-    cleanup(&state).await;
+    cleanup(&state, None).await;
     app.exit(0);
 }
 
@@ -193,7 +218,7 @@ mod tests {
     fn shutdown_source_cleans_up_before_exit() {
         let body = after("async fn shutdown");
         let cleanup = body
-            .find("cleanup(&state)")
+            .find("cleanup(&state, None)")
             .expect("shutdown must call shared cleanup before exiting");
         let exit = body.find("app.exit(0)").expect("shutdown must exit");
         assert!(cleanup < exit, "cleanup must finish before process exit");
@@ -202,7 +227,7 @@ mod tests {
     #[test]
     fn update_cleanup_helper_disconnects_before_terminal_action() {
         let body = after("pub(crate) async fn cleanup")
-            .split('}')
+            .split("pub(crate) async fn shutdown")
             .next()
             .expect("cleanup body must be delimited");
         assert!(
@@ -238,8 +263,8 @@ mod tests {
     fn updater_cleanup_clears_desired_on_via_lifecycle_before_retry_reconnect() {
         let update_source = include_str!("commands/update.rs");
         assert!(
-            update_source.contains("crate::lifecycle::cleanup(&state)"),
-            "updater install must reuse lifecycle cleanup"
+            update_source.contains("crate::lifecycle::cleanup(&state, Some(connection_permit))"),
+            "updater install must reuse lifecycle cleanup with its held connection permit"
         );
         let body = update_source
             .split("pub(crate) async fn update_install")
@@ -252,7 +277,7 @@ mod tests {
             .find("set_desired_connected(false)")
             .expect("update_install must clear desired-on");
         let cleanup = body
-            .find("crate::lifecycle::cleanup(&state)")
+            .find("crate::lifecycle::cleanup(&state, Some(connection_permit))")
             .expect("update_install cleanup");
         let reconnect = body
             .find("connect_impl(&state, Some(id))")

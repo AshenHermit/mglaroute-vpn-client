@@ -55,7 +55,7 @@ pub(crate) async fn update_install(
     // deadline caps the total wait; permits stay held through retry/reconnect.
     let deadline = Instant::now() + Duration::from_secs(2);
     let (connection_guard, probe_guard, current_probe_guard, mutation_guard) = state.guards();
-    let _connection = wait_for_permit(deadline, || connection_guard.try_acquire())
+    let connection_permit = wait_for_permit(deadline, || connection_guard.try_acquire())
         .await
         .map_err(|_| CommandError::UpdateBusy)?;
     let _probe = wait_for_permit(deadline, || probe_guard.try_acquire())
@@ -73,8 +73,10 @@ pub(crate) async fn update_install(
     }
 
     // Terminal cleanup revokes the desired-on intent before disconnecting.
+    // The connection permit acquired above is handed to cleanup so teardown
+    // never self-deadlocks on a slot this task already owns.
     state.set_desired_connected(false);
-    crate::lifecycle::cleanup(&state).await;
+    crate::lifecycle::cleanup(&state, Some(connection_permit)).await;
     if update::install(&app, |progress| emit(EVENT_UPDATE_PROGRESS, progress))
         .await
         .is_err()

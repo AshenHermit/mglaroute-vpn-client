@@ -122,15 +122,39 @@ a failed current server stays in place with no repeated recovery/yellow):
    Expected: switching happens at most once per second; the 1 s reconnect
    decision loop reads persisted probe results only and starts no new probe
    cores. Tests still run only on the normal auto-test cadence.
-2. Turn **Reconnect instantly on failed test** on and save. With at least two
-   passing servers, make the currently connected server fail a test (all
-   enabled service URLs fail). Expected: the app switches immediately to the
-   best passing candidate, without waiting for cooldown; system proxy stays
-   up and no disconnection occurs.
+2. Turn **Reconnect instantly on failed test** on and save (with **Auto
+   reconnect enabled** either on or off). With at least two passing servers,
+   make the currently connected server fail a test (all enabled service URLs
+   fail). Expected: the app switches immediately to the best passing
+   candidate even when **Auto reconnect enabled** is off, without waiting for
+   cooldown; system proxy stays up and no disconnection occurs.
 3. Keep the flag on (or turn it off) with the current server failing and no
    passing candidate. Expected: the current connection stays up; no
    disconnect, no switch. With the flag off a failed sample only contributes
    to the normal post-cycle reconnect decision under cooldown.
+4. **Recovery yellow state + manual Disconnect authority.** (binary, Windows,
+   network) Default: **Reconnect instantly on failed test** off. Connect, then
+   kill the spawned xray process externally. Expected: the card reads
+   `Faulted` within ~500 ms, the captured proxy is restored, **no** yellow
+   `Reconnecting` ever appears, and no restart is attempted (see step 5 for
+   the `Faulted` baseline). Now turn the flag **on**, reconnect, and kill xray
+   again with no reachable server (e.g. block outbound). Expected: the card
+   turns yellow `Reconnecting`; retries back off 1 s → 2 s → 4 s … capped at
+   60 s (watch a few cycles — attempts never tighten into a loop and no probe
+   cores start). Click the power button / **Disconnect** during yellow.
+   Expected: status becomes `Disconnected` (or the existing `Faulted`
+   semantics for a failed teardown), yellow clears immediately, and no later
+   yellow or reconnect happens — the proxy stays restored and no `xray.exe`
+   restarts. While yellow, also verify a manual **Connect** is not stolen:
+   it returns the busy notice or completes only after the attempt ends.
+5. **Tray Exit / updater terminal cleanup clears desired-on.** (binary,
+   Windows) Connect with the flag on so recovery is armed, then right-click
+   the tray icon → **Exit**. Expected: proxy restored, temp config removed,
+   no `xray.exe` left running, process ends; relaunching the app starts
+   `Disconnected` with no yellow — desired-on never survives exit. The
+   updater install path runs the same shared cleanup before download, so a
+   failed install that reconnects the captured server restores desired-on
+   only through that explicit reconnect.
 
 Periodic current-server testing checks (Settings → **Test current server** and
 **Current server probe interval (seconds)**, default off / `30`):

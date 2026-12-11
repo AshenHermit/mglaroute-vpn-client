@@ -1680,12 +1680,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_permit_held_blocks_manual_permit_with_busy_no_deadlock() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        // Acquire the same slot recovery uses (try_connection_permit) and pin
+        // that the manual connect/disconnect API returns ConnectionBusy
+        // instead of blocking (no deadlock) while recovery holds the slot.
+        let _recovery_permit = state
+            .try_connection_permit()
+            .expect("recovery permit must be acquirable");
+        assert_eq!(
+            state.connection_permit().err(),
+            Some(CommandError::ConnectionBusy),
+            "manual permit must surface busy, never block, while recovery holds the slot"
+        );
+        // Recovery tick itself must also skip while its own slot is held.
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+        drop(_recovery_permit);
+
+        // After release the manual permit is available again (no deadlock).
+        assert!(
+            state.connection_permit().is_ok(),
+            "manual permit must reacquire after the recovery slot frees"
+        );
+    }
+
+    #[tokio::test]
     async fn shutdown_cleanup_clears_desired_on_and_bumps_generation() {
         let state = recovery_state_with(true);
         let generation = state.set_desired_connected(true);
         set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
 
-        crate::lifecycle::cleanup(&state).await;
+        crate::lifecycle::cleanup(&state, None).await;
 
         assert!(
             !state.desired_connected(),
@@ -1700,6 +1729,40 @@ mod tests {
             "stale recovery tick must skip after shutdown cleanup"
         );
         assert_ne!(runtime_status(&state).await, ConnectionStatus::Reconnecting);
+    }
+
+    #[tokio::test]
+    async fn tray_exit_cleanup_skips_teardown_when_manual_permit_held() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Connected, Some("p-1")).await;
+
+        // Manual connect holds the connection slot; tray Exit cleanup must
+        // still clear desired-on (so no recovery restarts) but skip teardown
+        // instead of stealing the slot or deadlocking. The still-owned core
+        // is covered by the Job Object as the process exits.
+        let _manual = state.connection_permit().expect("manual permit");
+        crate::lifecycle::cleanup(&state, None).await;
+        assert!(!state.desired_connected());
+        assert!(state.recovery_generation() > generation);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Connected);
+        assert!(!recovery_tick(&state, generation).await);
+    }
+
+    #[tokio::test]
+    async fn updater_cleanup_with_held_permit_runs_teardown() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Connected, Some("p-1")).await;
+
+        // Updater install already owns every domain guard; handing its held
+        // connection permit to cleanup runs teardown without self-deadlock.
+        let permit = state.connection_permit().expect("updater-held permit");
+        crate::lifecycle::cleanup(&state, Some(permit)).await;
+        assert!(!state.desired_connected());
+        assert!(state.recovery_generation() > generation);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Disconnected);
+        assert!(!recovery_tick(&state, generation).await);
     }
 
     #[tokio::test]
@@ -2241,6 +2304,160 @@ mod tests {
             .filter(|(event, _)| event == "connection-state")
             .map(|(_, payload)| payload["status"].as_str().unwrap_or_default().to_string())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn child_exit_teardown_hold_races_disconnect_serializes_once() {
+        let (_dir, state, recorder, config_path, original) =
+            child_exit_fixture(true, true).await;
+        let generation = state.recovery_generation();
+        assert!(state.desired_connected(), "fixture must be desired-on");
+
+        // Side A: child-exit handler wins the connection slot and owns the rule-22
+        // teardown (proxy restore, config removal, Faulted emission).
+        let child_permit = state.connection_permit().expect("child-exit permit");
+        assert!(handle_exited_child(&state).await.expect("child exit"));
+        drop(child_permit);
+
+        // Side B (same test, sequenced): the manual disconnect permit is
+        // acquirable immediately after the child-exit permit drops; its
+        // teardown is idempotent — child already gone, proxy already restored,
+        // config already removed — and it wins the terminal status with no
+        // later yellow/reconnect.
+        let manual_permit = state.connection_permit().expect("manual permit after child-exit");
+        let _ = state.set_desired_connected(false);
+        let payload = crate::commands::connection::disconnect_impl(&state)
+            .await
+            .expect("disconnect teardown after child-exit");
+        drop(manual_permit);
+
+        assert_eq!(payload.status, ConnectionStatus::Disconnected);
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Disconnected);
+            assert!(runtime.child.is_none());
+            assert!(runtime.previous.is_none());
+            assert!(runtime.config_path.is_none());
+            assert_eq!(runtime.proxy.current().expect("restored proxy"), original);
+        }
+        assert!(!config_path.exists(), "config removed exactly once");
+
+        let statuses = connection_statuses(&recorder);
+        assert_eq!(
+            statuses,
+            vec!["faulted".to_string(), "disconnected".to_string()],
+            "child-exit owns rule-22 teardown, manual disconnect owns final state"
+        );
+        assert!(!statuses.iter().any(|status| status == "reconnecting"));
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+    }
+
+    /// Counting launcher: every launched handle shares a single `exited` flag,
+    /// so stopping an old core marks it exited while the replacement stays live.
+    struct CountingHandle {
+        live: Arc<AtomicUsize>,
+        exited: bool,
+    }
+
+    impl CoreHandle for CountingHandle {
+        fn stop(&mut self) -> std::result::Result<(), String> {
+            self.exited = true;
+            self.live.fetch_sub(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn try_wait(&mut self) -> std::result::Result<bool, String> {
+            Ok(self.exited)
+        }
+    }
+
+    struct CountingLauncher {
+        live: Arc<AtomicUsize>,
+        spawned: Arc<AtomicUsize>,
+    }
+
+    impl CoreLauncher for CountingLauncher {
+        fn launch(
+            &self,
+            _snapshot: &ConfigSnapshot,
+        ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+            self.live.fetch_add(1, Ordering::SeqCst);
+            self.spawned.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(CountingHandle {
+                live: self.live.clone(),
+                exited: false,
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_switch_single_live_child_no_orphan() {
+        let live = Arc::new(AtomicUsize::new(0));
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(CountingLauncher {
+                live: live.clone(),
+                spawned: spawned.clone(),
+            }),
+        );
+        // Live connection to p-1 whose fake core has already exited: child-exit
+        // teardown runs first (rule 22), leaving zero live cores.
+        let _ = prepare_connected(
+            &state,
+            "p-1",
+            PreviousProxy::Direct,
+            10808,
+            Arc::new(AtomicBool::new(false)),
+            true,
+        )
+        .await;
+        {
+            let _permit = state.connection_permit().expect("child-exit permit");
+            assert!(handle_exited_child(&state).await.expect("child exit"));
+        }
+        assert_eq!(live.load(Ordering::SeqCst), 0, "teardown leaves no live core");
+
+        // Recovery reconnects within its own permit; connect_impl stops the
+        // (absent) old child and spawns exactly one replacement.
+        let generation = state.set_desired_connected(true);
+        assert!(recovery_tick(&state, generation).await);
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "exactly one live core after recovery"
+        );
+        assert_eq!(
+            spawned.load(Ordering::SeqCst),
+            1,
+            "recovery spawns one replacement core"
+        );
+
+        // Second recovery tick while Connected must not spawn another core.
+        assert!(!recovery_tick(&state, state.recovery_generation()).await);
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "no second live core after repeated tick"
+        );
+        assert_eq!(
+            spawned.load(Ordering::SeqCst),
+            1,
+            "stop_child before spawn prevents orphan cores"
+        );
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+        assert!(runtime.child.is_some());
     }
 
     #[tokio::test]
