@@ -1845,6 +1845,158 @@ mod tests {
         assert!(!config_path.exists());
     }
 
+    /// Connected child_exit fixture: exited fake child, proxy applied,
+    /// temp config on disk. Caller sets desired-on/scenario before exit.
+    async fn child_exit_fixture(
+        flag: bool,
+        desired_on: bool,
+    ) -> (tempfile::TempDir, AppState, Arc<RecordingEventSink>, PathBuf, PreviousProxy) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = flag;
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let recorder = Arc::new(RecordingEventSink::new());
+        set_event_sink(recorder.clone());
+        if desired_on {
+            state.set_desired_connected(true);
+        }
+        let config_path = prepare_connected_child(
+            &state,
+            "p-1",
+            original.clone(),
+            10808,
+            Box::new(FakeHandle {
+                exited: true,
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        )
+        .await;
+        recorder.events();
+        (dir, state, recorder, config_path, original)
+    }
+
+    fn connection_statuses(recorder: &RecordingEventSink) -> Vec<String> {
+        recorder
+            .events()
+            .into_iter()
+            .filter(|(event, _)| event == "connection-state")
+            .map(|(_, payload)| payload["status"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn child_exit_desired_off_emits_faulted_without_reconnecting() {
+        let (_dir, state, recorder, config_path, original) =
+            child_exit_fixture(false, false).await;
+        let _permit = state.permit().expect("permit");
+        assert!(handle_exited_child(&state).await.expect("child exit"));
+        drop(_permit);
+        assert_eq!(connection_statuses(&recorder), vec!["faulted".to_string()]);
+        assert!(
+            !recovery_tick(&state, state.recovery_generation()).await,
+            "desired-off must not recover"
+        );
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Faulted);
+        assert!(runtime.child.is_none() && runtime.previous.is_none());
+        assert!(runtime.config_path.is_none());
+        assert_eq!(runtime.proxy.current().expect("restored proxy"), original);
+        assert!(!config_path.exists());
+        drop(runtime);
+        assert_eq!(connection_statuses(&recorder), vec!["faulted".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn child_exit_desired_on_flag_true_recovers_after_faulted() {
+        let (_dir, state, recorder, config_path, original) =
+            child_exit_fixture(true, true).await;
+        let generation = state.recovery_generation();
+        {
+            let _permit = state.permit().expect("permit");
+            assert!(handle_exited_child(&state).await.expect("child exit"));
+        }
+        assert_eq!(
+            connection_statuses(&recorder),
+            vec!["faulted".to_string()],
+            "child-exit handler must never emit yellow itself"
+        );
+        // Recovery observes Faulted only after teardown restored proxy/config.
+        assert!(!config_path.exists());
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.proxy.current().expect("restored proxy"), original);
+        drop(runtime);
+        assert!(
+            recovery_tick(&state, generation).await,
+            "recovery should reconnect after teardown"
+        );
+        let statuses = connection_statuses(&recorder);
+        assert_eq!(statuses.first().map(String::as_str), Some("faulted"));
+        assert!(
+            statuses
+                .iter()
+                .any(|status| status == "reconnecting"),
+            "recovery must emit reconnecting before its attempt: {statuses:?}"
+        );
+        assert_eq!(statuses.last().map(String::as_str), Some("connected"));
+        assert!(state.desired_connected());
+    }
+
+    #[tokio::test]
+    async fn child_exit_desired_on_flag_false_stays_faulted() {
+        let (_dir, state, recorder, _config_path, _original) =
+            child_exit_fixture(false, true).await;
+        let generation = state.recovery_generation();
+        {
+            let _permit = state.permit().expect("permit");
+            assert!(handle_exited_child(&state).await.expect("child exit"));
+        }
+        assert!(
+            !recovery_tick(&state, generation).await,
+            "flag off must not recover repeatedly"
+        );
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Faulted);
+        drop(runtime);
+        assert_eq!(connection_statuses(&recorder), vec!["faulted".to_string()]);
+        assert!(state.desired_connected(), "fault must not clear desired-on");
+    }
+
+    #[tokio::test]
+    async fn child_exit_manual_disconnect_takes_precedence_over_recovery() {
+        let (_dir, state, recorder, _config_path, _original) =
+            child_exit_fixture(true, true).await;
+        let stale_generation = state.recovery_generation();
+        // Manual Disconnect clears desired-on before teardown can schedule
+        // recovery; a tick holding the old generation must skip.
+        state.set_desired_connected(false);
+        assert!(
+            !recovery_tick(&state, stale_generation).await,
+            "stale generation after manual disconnect must skip"
+        );
+        assert!(!state.desired_connected());
+        assert!(
+            !connection_statuses(&recorder)
+                .iter()
+                .any(|status| status == "reconnecting")
+        );
+    }
+
     fn conn_with_profiles() -> Connection {
         let conn = Connection::open_in_memory().expect("open in-memory db");
         migrate(&conn).expect("migrate");
