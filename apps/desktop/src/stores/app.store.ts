@@ -30,6 +30,8 @@ export type AppStore = {
   /** One click is enough: the stop request is sent and the button locks. */
   probeStopping: boolean;
   lastProbeFinishedAt: string | null;
+  /** Per-profile terminal probe count used to reject stale detail responses. */
+  profileProbePatchSequences: Record<string, number>;
   notice: string | null;
   noticeVariant: NoticeVariant;
   noticeSeq: number;
@@ -49,6 +51,7 @@ export type AppStore = {
   setProbeCancelled: () => void;
   setProbeStopping: (stopping: boolean) => void;
   setProbeFinished: (result: ProbeResult) => void;
+  refreshProfileDetails: (profileId?: string) => void;
   setNotice: (notice: string | null, variant?: NoticeVariant) => void;
   setSelectedProfileId: (id: string | null) => void;
   setUpdate: (update: UpdateInfo | null) => void;
@@ -79,7 +82,18 @@ function patchProbeRow(state: AppStore, event: ProbeServerEventInput): Profile[]
   );
 }
 
-export const useAppStore = create<AppStore>((set) => ({
+function withTerminalSequence(
+  sequences: Record<string, number>,
+  profileId: string,
+): Record<string, number> {
+  return { ...sequences, [profileId]: (sequences[profileId] ?? 0) + 1 };
+}
+
+function isTerminalProbe(status: ProbeServerEventInput["status"]): boolean {
+  return status === "done" || status === "failed";
+}
+
+export const useAppStore = create<AppStore>((set, get) => ({
   subscriptions: [],
   serviceProfiles: [],
   profiles: [],
@@ -92,6 +106,7 @@ export const useAppStore = create<AppStore>((set) => ({
   probeCancelled: false,
   probeStopping: false,
   lastProbeFinishedAt: null,
+  profileProbePatchSequences: {},
   notice: null,
   noticeVariant: "info",
   noticeSeq: 0,
@@ -110,14 +125,19 @@ export const useAppStore = create<AppStore>((set) => ({
   setProfiles: (profiles) => set({ profiles }),
   setSettings: (settings) => set({ settings }),
   setProbeProgress: (probeTested, probeTotal) => set({ probeTested, probeTotal }),
-  setProbeServer: (event) =>
+  setProbeServer: (event) => {
     set((state) => {
       // Current-server probes are silent run-wise: they patch only their own
       // row and never mark other rows pending or start a mass run.
       if (event.scope === "current") {
-        return event.status === "testing" || event.status === "cancelled"
-          ? {}
-          : { profiles: patchProbeRow(state, event) };
+        if (!isTerminalProbe(event.status)) return {};
+        return {
+          profiles: patchProbeRow(state, event),
+          profileProbePatchSequences: withTerminalSequence(
+            state.profileProbePatchSequences,
+            event.profileId,
+          ),
+        };
       }
       const ids = new Set(state.probeTestingIds);
       const resultIds = new Set(state.probeResultIds);
@@ -150,8 +170,16 @@ export const useAppStore = create<AppStore>((set) => ({
         ...highlight,
         probeResultIds: [...resultIds],
         profiles: patchProbeRow(state, event),
+        profileProbePatchSequences: withTerminalSequence(
+          state.profileProbePatchSequences,
+          event.profileId,
+        ),
       };
-    }),
+    });
+    if (event.scope === "current" && isTerminalProbe(event.status)) {
+      get().refreshProfileDetails(event.profileId);
+    }
+  },
   setProbeStarted: (ids) =>
     set({
       // Optimistic start: spinner and Stop button appear on click, but row
@@ -172,7 +200,7 @@ export const useAppStore = create<AppStore>((set) => ({
     set({ probeTesting: false, probeTestingIds: [], probeResultIds: [], probeStopping: false }),
   setProbeCancelled: () => set({ probeCancelled: true }),
   setProbeStopping: (probeStopping) => set({ probeStopping }),
-  setProbeFinished: (result) =>
+  setProbeFinished: (result) => {
     set({
       probeTesting: false,
       probeTestingIds: [],
@@ -180,7 +208,40 @@ export const useAppStore = create<AppStore>((set) => ({
       probeStopping: false,
       probeCancelled: result.cancelled,
       lastProbeFinishedAt: result.finishedAt,
-    }),
+    });
+    get().refreshProfileDetails();
+  },
+  refreshProfileDetails: (profileId) => {
+    const sequenceSnapshot = { ...get().profileProbePatchSequences };
+    invoke("profile_list")
+      .then((rows) => {
+        const freshById = new Map(rows.map((row) => [row.id, row]));
+        set((state) => ({
+          profiles: state.profiles.map((row) => {
+            if (profileId && row.id !== profileId) return row;
+            const fresh = freshById.get(row.id);
+            if (!fresh) return row;
+            const sequence = state.profileProbePatchSequences[row.id] ?? 0;
+            if ((sequenceSnapshot[row.id] ?? 0) !== sequence) return row;
+            const detailFields = {
+              checkedAt: fresh.checkedAt,
+              serviceResults: fresh.serviceResults ?? [],
+            };
+            return sequence > 0
+              ? { ...row, ...detailFields }
+              : {
+                  ...row,
+                  latencyMs: fresh.latencyMs,
+                  reachable: fresh.reachable,
+                  ...detailFields,
+                };
+          }),
+        }));
+      })
+      .catch(() => {
+        // Never log native error text: it can echo link data.
+      });
+  },
   setNotice: (notice, variant = "info") =>
     set((state) => ({
       notice,

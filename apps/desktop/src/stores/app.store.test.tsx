@@ -67,6 +67,14 @@ function eventHandler(event: string) {
   return mockedListen.mock.calls.find(([name]) => name === event)?.[1];
 }
 
+const eventServiceResult = {
+  serviceProfileId: "svc-1",
+  reachable: true,
+  latencyMs: 18,
+  failureCode: null,
+  message: null,
+};
+
 describe("app store backend events", () => {
   afterEach(cleanup);
 
@@ -84,6 +92,7 @@ describe("app store backend events", () => {
       probeTestingIds: [],
       probeResultIds: [],
       probeCancelled: false,
+      profileProbePatchSequences: {},
       notice: null,
       selectedProfileId: null,
       update: null,
@@ -177,6 +186,227 @@ describe("app store backend events", () => {
       ).toHaveLength(2),
     );
     expect(useAppStore.getState().profiles[0]?.remarks).toBe("node 2");
+  });
+
+  it("merges authoritative details after mass finish without replacing fast-patched row state", async () => {
+    const freshResult = {
+      ...eventServiceResult,
+      name: "Fresh",
+      checkedAt: "2026-12-11T00:00:00Z",
+    };
+    const stale: Profile = {
+      ...server,
+      serviceResults: [{ ...freshResult, name: "Stale", checkedAt: "2026-12-10T00:00:00Z" }],
+      checkedAt: "2026-12-10T00:00:00Z",
+    };
+    const fresh: Profile = {
+      ...stale,
+      latencyMs: 99,
+      reachable: false,
+      checkedAt: "2026-12-11T00:00:00Z",
+      serviceResults: [freshResult],
+    };
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "profile_list") return [fresh] as never;
+      return undefined as never;
+    });
+    act(() => {
+      useAppStore.setState({ profiles: [stale] });
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 21,
+        serviceResults: [eventServiceResult],
+      });
+      useAppStore.getState().setProbeFinished({
+        tested: 1,
+        sorted: 1,
+        finishedAt: "2026-12-11T00:00:00Z",
+        cancelled: false,
+      });
+    });
+    expect(useAppStore.getState().profileProbePatchSequences["p-1"]).toBe(1);
+    await waitFor(() =>
+      expect(
+        mockedInvoke.mock.calls.filter(([command]) => command === "profile_list"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() => expect(useAppStore.getState().profiles[0]?.serviceResults).toEqual([freshResult]));
+    const row = useAppStore.getState().profiles[0];
+    expect(row?.latencyMs).toBe(21);
+    expect(row?.reachable).toBe(true);
+    expect(row?.checkedAt).toBe("2026-12-11T00:00:00Z");
+  });
+
+  it("refreshes only the current-scope row and leaves other profiles unchanged", async () => {
+    const other: Profile = {
+      ...server,
+      id: "p-2",
+      serverId: "p-2",
+      checkedAt: "2026-12-10T00:00:00Z",
+    };
+    const p1Fresh: Profile = {
+      ...server,
+      latencyMs: 99,
+      reachable: false,
+      checkedAt: "2026-12-11T00:00:00Z",
+      serviceResults: [{
+        serviceProfileId: "svc-1",
+        name: "Fresh",
+        reachable: true,
+        latencyMs: 18,
+        failureCode: null,
+        message: null,
+        checkedAt: "2026-12-11T00:00:00Z",
+      }],
+    };
+    const p2Fresh: Profile = { ...other, checkedAt: "2026-12-11T00:00:00Z" };
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "profile_list") return [p1Fresh, p2Fresh] as never;
+      return undefined as never;
+    });
+    act(() => {
+      useAppStore.setState({ profiles: [server, other] });
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 21,
+        serviceResults: [eventServiceResult],
+        scope: "current",
+      });
+    });
+    await waitFor(() =>
+      expect(
+        mockedInvoke.mock.calls.filter(([command]) => command === "profile_list"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() => expect(useAppStore.getState().profiles[0]?.serviceResults).toEqual(p1Fresh.serviceResults));
+    expect(useAppStore.getState().profiles[1]).toEqual(other);
+  });
+
+  it("cancelled mass finish merges only persisted rows", async () => {
+    const unprobed: Profile = {
+      ...server,
+      id: "p-2",
+      serverId: "p-2",
+      checkedAt: "2026-12-10T00:00:00Z",
+    };
+    const persisted: Profile = {
+      ...server,
+      latencyMs: 99,
+      reachable: false,
+      checkedAt: "2026-12-11T00:00:00Z",
+      serviceResults: [{
+        serviceProfileId: "svc-1",
+        name: "Fresh",
+        reachable: true,
+        latencyMs: 18,
+        failureCode: null,
+        message: null,
+        checkedAt: "2026-12-11T00:00:00Z",
+      }],
+    };
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "profile_list") return [persisted] as never;
+      return undefined as never;
+    });
+    act(() => {
+      useAppStore.setState({ profiles: [server, unprobed] });
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 21,
+        serviceResults: [eventServiceResult],
+      });
+      useAppStore.getState().setProbeFinished({
+        tested: 1,
+        sorted: 0,
+        finishedAt: "2026-12-11T00:00:00Z",
+        cancelled: true,
+      });
+    });
+    await waitFor(() =>
+      expect(
+        mockedInvoke.mock.calls.filter(([command]) => command === "profile_list"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() => expect(useAppStore.getState().profiles[0]?.serviceResults).toEqual(persisted.serviceResults));
+    const state = useAppStore.getState();
+    expect(state.profiles[0]?.latencyMs).toBe(21);
+    expect(state.profiles[0]?.reachable).toBe(true);
+    expect(state.profiles[1]).toEqual(unprobed);
+  });
+
+  it("ignores a stale profile_list response after a newer probe patch", async () => {
+    const oldResult = {
+      ...eventServiceResult,
+      name: "Old",
+      latencyMs: 10,
+      checkedAt: "2026-12-10T00:00:00Z",
+    };
+    const newResult = {
+      ...eventServiceResult,
+      name: "New",
+      latencyMs: 21,
+      checkedAt: "2026-12-11T00:00:00Z",
+    };
+    const stale: Profile = {
+      ...server,
+      latencyMs: 5,
+      checkedAt: "2026-12-10T00:00:00Z",
+      serviceResults: [oldResult],
+    };
+    let resolveList!: (rows: Profile[]) => void;
+    const pendingList = new Promise<Profile[]>((resolve) => {
+      resolveList = resolve;
+    });
+    const neverResolves = new Promise<Profile[]>(() => {});
+    let listCalls = 0;
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "profile_list") {
+        listCalls += 1;
+        return (listCalls === 1 ? pendingList : neverResolves) as never;
+      }
+      return undefined as never;
+    });
+    act(() => {
+      useAppStore.setState({ profiles: [stale] });
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 11,
+        serviceResults: [eventServiceResult],
+        scope: "current",
+      });
+    });
+    expect(
+      mockedInvoke.mock.calls.filter(([command]) => command === "profile_list"),
+    ).toHaveLength(1);
+    act(() => {
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 21,
+        serviceResults: [eventServiceResult],
+        scope: "current",
+      });
+    });
+    expect(useAppStore.getState().profileProbePatchSequences["p-1"]).toBe(2);
+    await act(async () => {
+      resolveList([{
+        ...stale,
+        latencyMs: 99,
+        reachable: false,
+        checkedAt: "2026-12-11T00:00:00Z",
+        serviceResults: [newResult],
+      }]);
+      await pendingList;
+    });
+    const row = useAppStore.getState().profiles[0];
+    expect(row?.latencyMs).toBe(21);
+    expect(row?.reachable).toBe(true);
+    expect(row?.checkedAt).toBe("2026-12-10T00:00:00Z");
+    expect(row?.serviceResults).toEqual([oldResult]);
   });
 
   it("does not mark a server reachable when enabled service results are missing", () => {
