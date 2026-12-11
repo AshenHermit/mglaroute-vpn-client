@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Profile } from "@mglaroute/contracts";
 import { CommandInvocationError } from "../lib/invoke";
@@ -291,5 +291,39 @@ describe("Servers probe controls", () => {
     expect(screen.getByText("3 / 5")).toBeTruthy();
     expect(screen.getByText("Finished: 26.11.2026 13:00:00")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stop test" })).toBeTruthy();
+  });
+
+  it("updates an open server dialog from live profile state", () => {
+    render(<Servers />);
+    fireEvent.click(screen.getByRole("button", { name: "Server details: node 1" }));
+    const dialogElement = screen.getByRole("dialog");
+    expect(within(dialogElement).getByText("not tested yet")).toBeTruthy();
+
+    act(() => {
+      useAppStore.setState({
+        profiles: [{
+          ...server,
+          latencyMs: 17,
+          reachable: true,
+          checkedAt: "2026-12-11T00:00:00Z",
+          serviceResults: [{
+            serviceProfileId: "svc-1",
+            name: "Fresh service",
+            reachable: true,
+            latencyMs: 15,
+            failureCode: null,
+            message: null,
+            checkedAt: "2026-12-11T00:00:00Z",
+          }],
+        }],
+      });
+    });
+
+    expect(screen.getByRole("dialog")).toBe(dialogElement);
+    const dialog = within(dialogElement);
+    expect(dialog.getByText("17 ms")).toBeTruthy();
+    expect(dialog.getAllByText("ok")).toHaveLength(2);
+    expect(dialog.getByText("Fresh service")).toBeTruthy();
+    expect(dialog.getByText("15 ms")).toBeTruthy();
   });
 });

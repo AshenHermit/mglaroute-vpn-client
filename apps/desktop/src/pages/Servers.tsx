@@ -1,4 +1,3 @@
-import type { Profile } from "@mglaroute/contracts";
 import { useMemo, useState } from "react";
 import { Button } from "../components/ui/button";
 import {
@@ -41,7 +40,9 @@ export default function Servers() {
   const favorites = useUiStore((state) => state.favorites);
   const toggleFavorite = useUiStore((state) => state.toggleFavorite);
   const [search, setSearch] = useState("");
-  const [detailsProfile, setDetailsProfile] = useState<Profile | null>(null);
+  const [detailsProfileId, setDetailsProfileId] = useState<string | null>(null);
+  const detailsProfile =
+    profiles.find((profile) => profile.id === detailsProfileId) ?? null;
 
   const visibleProfiles = useMemo(() => {
     const filtered = filterProfiles(profiles, filter, favorites);
@@ -180,22 +181,22 @@ export default function Servers() {
           connectedId={connection.profileId}
           favorites={favorites}
           onToggleFavorite={toggleFavorite}
-          onOpenDetails={setDetailsProfile}
+          onOpenDetails={(profile) => setDetailsProfileId(profile.id)}
           onSelect={(id) => void setActive(id)}
         />
         <ServerDetailsDialog
-          profile={detailsProfile}
+          profileId={detailsProfileId}
           connected={
             connection.status === "connected" &&
             detailsProfile?.id === connection.profileId
           }
-          onClose={() => setDetailsProfile(null)}
+          onClose={() => setDetailsProfileId(null)}
           favorite={detailsProfile ? favorites.includes(detailsProfile.id) : false}
           onToggleFavorite={() => {
             if (detailsProfile) toggleFavorite(detailsProfile.id);
           }}
           onSetActive={(id) => {
-            setDetailsProfile(null);
+            setDetailsProfileId(null);
             void setActive(id);
           }}
         />
