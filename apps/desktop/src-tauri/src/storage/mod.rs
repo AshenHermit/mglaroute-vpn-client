@@ -151,6 +151,68 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         )?;
     }
     tx.execute_batch("PRAGMA user_version = 8;")?;
+    let has_routing_profiles_table: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'routing_profiles')",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_profile_enabled = if has_routing_profiles_table {
+        let mut stmt = tx.prepare("PRAGMA table_info(routing_profiles)")?;
+        let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in columns {
+            if name? == "enabled" {
+                found = true;
+                break;
+            }
+        }
+        found
+    } else {
+        false
+    };
+    if has_routing_profiles_table && has_profile_enabled {
+        // Profile-level `enabled` is gone; activation alone selects the profile.
+        // The old table is renamed away first (not dropped) so `routing_rules`'
+        // ON DELETE CASCADE never fires; rules are re-pointed and both tables are
+        // rebuilt in one transaction.
+        tx.execute_batch(
+            "PRAGMA defer_foreign_keys = ON;
+             ALTER TABLE routing_profiles RENAME TO routing_profiles_v8;
+             CREATE TABLE routing_profiles (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL UNIQUE,
+               is_active INTEGER NOT NULL DEFAULT 0,
+               sort INTEGER NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+               updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             );
+             INSERT INTO routing_profiles (id, name, is_active, sort, created_at, updated_at)
+               SELECT id, name, is_active, sort, created_at, updated_at FROM routing_profiles_v8;
+             CREATE TABLE routing_rules_v9 (
+               id TEXT PRIMARY KEY,
+               profile_id TEXT NOT NULL REFERENCES routing_profiles(id) ON DELETE CASCADE,
+               remark TEXT NOT NULL DEFAULT '',
+               enabled INTEGER NOT NULL DEFAULT 1,
+               outbound TEXT NOT NULL CHECK (outbound IN ('proxy','direct','block')),
+               domains TEXT NOT NULL DEFAULT '[]',
+               ips TEXT NOT NULL DEFAULT '[]',
+               sort INTEGER NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+               updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             );
+             INSERT INTO routing_rules_v9
+               (id, profile_id, remark, enabled, outbound, domains, ips, sort, created_at, updated_at)
+               SELECT id, profile_id, remark, enabled, outbound, domains, ips, sort, created_at, updated_at
+               FROM routing_rules;
+             DROP TABLE routing_rules;
+             ALTER TABLE routing_rules_v9 RENAME TO routing_rules;
+             DROP TABLE routing_profiles_v8;
+             DROP INDEX IF EXISTS idx_routing_profiles_active;
+             CREATE INDEX IF NOT EXISTS idx_routing_profiles_active ON routing_profiles(is_active);
+             CREATE INDEX IF NOT EXISTS idx_routing_rules_profile_sort ON routing_rules(profile_id, sort, id);",
+        )?;
+    }
+    tx.execute_batch("PRAGMA user_version = 9;")?;
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.commit()
 }
@@ -184,7 +246,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let value: i64 = conn
             .query_row(
                 "SELECT test_concurrency FROM settings WHERE id = 1",
@@ -222,7 +284,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let value: i64 = conn
             .query_row(
                 "SELECT service_probe_body_bytes FROM settings WHERE id = 1",
@@ -257,7 +319,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let value: i64 = conn
             .query_row(
                 "SELECT reconnect_instant_on_failed_test FROM settings WHERE id = 1",
@@ -295,7 +357,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let settings = super::repos::settings_repo::get(&conn).unwrap();
         assert!(!settings.test_current_server_enabled);
         assert_eq!(settings.test_current_server_interval_seconds, 30);
@@ -353,7 +415,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let result = super::repos::profile_repo::list_service_results(&conn).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].latency_ms, None);
@@ -409,7 +471,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let value: String = conn
             .query_row(
                 "SELECT service_success_status_codes FROM settings WHERE id = 1",
@@ -470,7 +532,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         assert_eq!(value, 1);
 
         migrate(&conn).unwrap();
@@ -482,5 +544,101 @@ mod tests {
             )
             .unwrap();
         assert_eq!(value, 1);
+    }
+
+    #[test]
+    fn migrates_v8_routing_profiles_drop_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join("v8-routing.db")).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 8;
+             CREATE TABLE routing_profiles (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL UNIQUE,
+               enabled INTEGER NOT NULL DEFAULT 1,
+               is_active INTEGER NOT NULL DEFAULT 0,
+               sort INTEGER NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+               updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             );
+             CREATE INDEX idx_routing_profiles_active ON routing_profiles(is_active, enabled);
+             CREATE TABLE routing_rules (
+               id TEXT PRIMARY KEY,
+               profile_id TEXT NOT NULL REFERENCES routing_profiles(id) ON DELETE CASCADE,
+               remark TEXT NOT NULL DEFAULT '',
+               enabled INTEGER NOT NULL DEFAULT 1,
+               outbound TEXT NOT NULL CHECK (outbound IN ('proxy','direct','block')),
+               domains TEXT NOT NULL DEFAULT '[]',
+               ips TEXT NOT NULL DEFAULT '[]',
+               sort INTEGER NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+               updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             );
+             INSERT INTO routing_profiles (id, name, enabled, is_active, sort, created_at, updated_at)
+             VALUES ('rtp-1', 'alpha', 0, 1, 10,
+                     '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z');
+             INSERT INTO routing_rules
+               (id, profile_id, remark, enabled, outbound, domains, ips, sort, created_at, updated_at)
+             VALUES ('rtr-1', 'rtp-1', 'keep', 1, 'proxy', '[\"example.com\"]', '[]', 10,
+                     '2026-12-03T00:00:00.000Z', '2026-12-04T00:00:00.000Z');",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 9);
+
+        let mut stmt = conn.prepare("PRAGMA table_info(routing_profiles)").unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .map(|name| name.unwrap())
+            .collect();
+        assert!(!columns.iter().any(|name| name == "enabled"));
+        assert!(columns.iter().any(|name| name == "is_active"));
+
+        let profile = super::routing_repo::get_profile(&conn, "rtp-1")
+            .unwrap()
+            .expect("profile survives migration");
+        assert_eq!(profile.name, "alpha");
+        assert!(profile.is_active);
+        assert_eq!(profile.sort, 10);
+        assert_eq!(
+            profile.created_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "2026-12-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            profile.updated_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "2026-12-02T00:00:00.000Z"
+        );
+
+        let rule = super::routing_repo::get_rule(&conn, "rtr-1")
+            .unwrap()
+            .expect("rule survives migration");
+        assert_eq!(rule.remark, "keep");
+        assert!(rule.enabled);
+        assert_eq!(rule.outbound, "proxy");
+        assert_eq!(rule.domains, "[\"example.com\"]");
+        assert_eq!(rule.sort, 10);
+
+        let violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+
+        // Migration is idempotent on an already-current database.
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 9);
+        assert!(super::routing_repo::get_profile(&conn, "rtp-1")
+            .unwrap()
+            .is_some());
     }
 }

@@ -222,7 +222,6 @@ impl Default for Settings {
 pub struct RoutingProfile {
     pub id: String,
     pub name: String,
-    pub enabled: bool,
     pub is_active: bool,
     pub sort: i64,
     pub created_at: DateTime<Utc>,
@@ -235,7 +234,6 @@ impl Default for RoutingProfile {
         Self {
             id: String::new(),
             name: String::new(),
-            enabled: true,
             is_active: false,
             sort: 0,
             created_at: now,

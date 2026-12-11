@@ -121,6 +121,24 @@ probe are unchanged; no per-URL result rows or safe-code changes. Design
 (status `accepted`):
 `docs/superpowers/specs/2026-12-10-pretty-service-profiles-design.md`.
 
+Routing refactor pass implemented: profile `enabled` removed from TS/Rust/SQLite;
+only `isActive` selects the active profile. `routing_profile_activate({id,
+activate})` selects that profile when `activate` is absent or `true`, or clears
+every active profile in one transaction when `activate: false`; no extra command.
+v8→v9 migration rebuilds
+`routing_profiles` without `enabled` and `routing_rules` schema-identically
+(the identical rebuild is required because dropping the parent table would
+cascade-delete rules with `foreign_keys = ON`); both indexes are recreated.
+A v8 profile with `enabled = 0 AND is_active = 1` becomes active after upgrade
+(accepted semantics). Settings → Routing now renders vertical profile cards
+(name, active switch, Edit, Delete); Add/Edit uses one modal with a desktop
+two-panel rule list + editor and a narrow-screen Animate UI Carousel of
+rule-name buttons with compact enabled switches. Rule `enabled` stays. Saved-rule
+toggles persist immediately; Save diffs changed rules and reorders by one-step
+swaps. Schema `PRAGMA user_version = 9`. Source:
+`docs/backlog/2026-12-10-routing-refactor-ready-spec.md`; plan:
+`docs/superpowers/plans/2026-12-10-routing-refactor.md`.
+
 High-risk refactor pass implemented: `SAFE_CODES` centralized in
 `packages/contracts/src/errors.ts` with a TS/Rust drift test, WebView shell
 capability reduced to `core:event:default` + `updater:default` + `log:default`
@@ -184,15 +202,18 @@ docs/superpowers/specs/   design docs
    with cooldown. Only servers passing all active service profiles are eligible.
 6. connect/disconnect using system proxy on Windows (WinInet + registry, no admin).
    Restore previous proxy state on disconnect. TUN is a later feature.
-7. Routing profiles in Settings → Routing: named profiles with enable/active flags,
-   ordered rules with remark, enabled, outbound (`proxy`/`direct`/`block`), domain
-   and IP/CIDR lists (plain values plus `geosite:`/`geoip:` tags). Rules are read
-   from SQLite and applied only when generating a fresh connect/reconnect config;
-   a running core is never mutated. Builds bundle `geoip.dat` and `geosite.dat`
-   from `xray-core` release assets next to xray; `XRAY_LOCATION_ASSET` points at
-   `resource_dir/binaries`. Missing geo assets are a build error — no silent
-   fallback. UI keeps routing state local (no Zustand persist); no drag-and-drop,
-   import/export, port/protocol/network/inboundTag/process fields, or DNS rules.
+7. Routing profiles in Settings → Routing: named profiles with a single `isActive`
+   flag (no profile `enabled`), rendered as cards with one activation switch;
+   Add/Edit uses one modal with ordered rules (remark, enabled, outbound
+   (`proxy`/`direct`/`block`), domain and IP/CIDR lists with plain values plus
+   `geosite:`/`geoip:` tags), a two-panel desktop editor and a Carousel rule list
+   on narrow screens. Rules are read from SQLite and applied only when generating
+   a fresh connect/reconnect config; a running core is never mutated. Builds
+   bundle `geoip.dat` and `geosite.dat` from `xray-core` release assets next to
+   xray; `XRAY_LOCATION_ASSET` points at `resource_dir/binaries`. Missing geo
+   assets are a build error — no silent fallback. UI keeps routing state local
+   (no Zustand persist); no drag-and-drop, import/export,
+   port/protocol/network/inboundTag/process fields, or DNS rules.
 
 ## Not in MVP (current limitations)
 

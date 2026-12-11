@@ -21,6 +21,9 @@ export const EmptyArgsSchema = z.object({});
 export type EmptyArgs = z.infer<typeof EmptyArgsSchema>;
 
 const IdArgsSchema = z.object({ id: z.string() });
+const RoutingProfileActivateArgsSchema = IdArgsSchema.extend({
+  activate: z.boolean().optional(),
+});
 
 const SubscriptionAddArgsSchema = z.object({
   url: z.string(),
@@ -57,7 +60,6 @@ const RoutingProfileCreateArgsSchema = z.object({ name: z.string() });
 const RoutingProfileUpdateArgsSchema = z.object({
   id: z.string(),
   name: z.string(),
-  enabled: z.boolean(),
 });
 
 const RoutingRuleListArgsSchema = z.object({ profileId: z.string() });
@@ -108,7 +110,7 @@ export const COMMANDS = {
   routing_profile_list: { args: EmptyArgsSchema, response: z.array(RoutingProfileSchema) },
   routing_profile_create: { args: RoutingProfileCreateArgsSchema, response: RoutingProfileSchema },
   routing_profile_update: { args: RoutingProfileUpdateArgsSchema, response: RoutingProfileSchema },
-  routing_profile_activate: { args: IdArgsSchema, response: RoutingProfileSchema },
+  routing_profile_activate: { args: RoutingProfileActivateArgsSchema, response: RoutingProfileSchema },
   routing_profile_remove: { args: IdArgsSchema, response: OkSchema },
   routing_rule_list: { args: RoutingRuleListArgsSchema, response: z.array(RoutingRuleSchema) },
   routing_rule_create: { args: RoutingRuleCreateArgsSchema, response: RoutingRuleSchema },

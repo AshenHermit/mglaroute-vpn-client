@@ -1,6 +1,6 @@
 {
   "name": "@mglaroute/desktop",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,6 +19,8 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
+    "embla-carousel": "^8.6.0",
+    "embla-carousel-react": "^8.6.0",
     "lucide-react": "^1.80.0",
     "motion": "^14.14.0",
     "radix-ui": "^1.8.1",

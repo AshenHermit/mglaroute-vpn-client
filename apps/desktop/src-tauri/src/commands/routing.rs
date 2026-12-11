@@ -20,7 +20,6 @@ use crate::storage::routing_repo;
 pub struct RoutingProfilePayload {
     pub id: String,
     pub name: String,
-    pub enabled: bool,
     pub is_active: bool,
     pub sort: i64,
     pub created_at: DateTime<Utc>,
@@ -32,7 +31,6 @@ impl From<RoutingProfile> for RoutingProfilePayload {
         Self {
             id: value.id,
             name: value.name,
-            enabled: value.enabled,
             is_active: value.is_active,
             sort: value.sort,
             created_at: value.created_at,
@@ -160,7 +158,6 @@ pub(crate) async fn profile_update_impl(
     state: &AppState,
     id: String,
     name: String,
-    enabled: bool,
 ) -> Result<RoutingProfilePayload, CommandError> {
     let _permit = state.permit()?;
     let name = validated_name(&name)?;
@@ -172,7 +169,7 @@ pub(crate) async fn profile_update_impl(
     if routing_repo::exists_profile_by_name(&conn, &name, Some(&id))? {
         return Err(CommandError::InvalidInput);
     }
-    routing_repo::update_profile(&conn, &id, &name, enabled)?;
+    routing_repo::update_profile(&conn, &id, &name)?;
     Ok(routing_repo::get_profile(&conn, &id)?
         .ok_or(CommandError::NotFound)?
         .into())
@@ -181,6 +178,7 @@ pub(crate) async fn profile_update_impl(
 pub(crate) async fn profile_activate_impl(
     state: &AppState,
     id: String,
+    activate: Option<bool>,
 ) -> Result<RoutingProfilePayload, CommandError> {
     let _permit = state.permit()?;
 
@@ -188,7 +186,12 @@ pub(crate) async fn profile_activate_impl(
     if routing_repo::get_profile(&conn, &id)?.is_none() {
         return Err(CommandError::NotFound);
     }
-    if !routing_repo::activate_profile(&conn, &id)? {
+    let changed = if activate == Some(false) {
+        routing_repo::deactivate_profile(&conn, &id)?
+    } else {
+        routing_repo::activate_profile(&conn, &id)?
+    };
+    if !changed {
         return Err(CommandError::InvalidInput);
     }
     Ok(routing_repo::get_profile(&conn, &id)?
@@ -333,17 +336,17 @@ pub async fn routing_profile_update(
     state: State<'_, AppState>,
     id: String,
     name: String,
-    enabled: bool,
 ) -> Result<RoutingProfilePayload, CommandError> {
-    profile_update_impl(state.inner(), id, name, enabled).await
+    profile_update_impl(state.inner(), id, name).await
 }
 
 #[tauri::command]
 pub async fn routing_profile_activate(
     state: State<'_, AppState>,
     id: String,
+    activate: Option<bool>,
 ) -> Result<RoutingProfilePayload, CommandError> {
-    profile_activate_impl(state.inner(), id).await
+    profile_activate_impl(state.inner(), id, activate).await
 }
 
 #[tauri::command]
@@ -457,7 +460,6 @@ mod tests {
         let profile = RoutingProfilePayload {
             id: "rtp-1".to_string(),
             name: "alpha".to_string(),
-            enabled: true,
             is_active: false,
             sort: 10,
             created_at: now,
@@ -468,7 +470,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["createdAt", "enabled", "id", "isActive", "name", "sort", "updatedAt"]
+            vec!["createdAt", "id", "isActive", "name", "sort", "updatedAt"]
         );
 
         let rule = RoutingRulePayload {
@@ -504,19 +506,18 @@ mod tests {
             .expect("create profile");
         assert!(created.id.starts_with("rtp-"));
         assert_eq!(created.name, "alpha");
-        assert!(created.enabled);
         assert!(!created.is_active);
 
         let listed = profile_list_impl(&state).await.expect("list profiles");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, created.id);
 
-        let updated = profile_update_impl(&state, created.id.clone(), "beta".to_string(), true)
+        let updated = profile_update_impl(&state, created.id.clone(), "beta".to_string())
             .await
             .expect("update profile");
         assert_eq!(updated.name, "beta");
 
-        let activated = profile_activate_impl(&state, created.id.clone())
+        let activated = profile_activate_impl(&state, created.id.clone(), None)
             .await
             .expect("activate profile");
         assert!(activated.is_active);
@@ -528,6 +529,20 @@ mod tests {
             .filter(|profile| profile.is_active)
             .count();
         assert_eq!(active_count, 1);
+
+        let deactivated = profile_activate_impl(&state, created.id.clone(), Some(false))
+            .await
+            .expect("deactivate profile");
+        assert!(!deactivated.is_active);
+        assert_eq!(
+            profile_list_impl(&state)
+                .await
+                .expect("list profiles")
+                .iter()
+                .filter(|profile| profile.is_active)
+                .count(),
+            0,
+        );
 
         profile_remove_impl(&state, created.id.clone())
             .await
@@ -564,20 +579,10 @@ mod tests {
             CommandError::InvalidInput
         );
         assert_eq!(
-            profile_activate_impl(&state, "missing".to_string())
+            profile_activate_impl(&state, "missing".to_string(), None)
                 .await
                 .expect_err("missing id rejected"),
             CommandError::NotFound
-        );
-
-        profile_update_impl(&state, created.id.clone(), "alpha".to_string(), false)
-            .await
-            .expect("disable profile");
-        assert_eq!(
-            profile_activate_impl(&state, created.id.clone())
-                .await
-                .expect_err("disabled profile rejected"),
-            CommandError::InvalidInput
         );
     }
 
