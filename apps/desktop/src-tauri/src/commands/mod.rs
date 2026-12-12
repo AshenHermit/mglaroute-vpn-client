@@ -2405,11 +2405,14 @@ mod tests {
         let live = Arc::new(AtomicUsize::new(0));
         let spawned = Arc::new(AtomicUsize::new(0));
         let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
         let conn = conn_with_profiles();
         {
             let mut settings = settings_repo::get(&conn).expect("settings");
             settings.reconnect_instant_on_failed_test = true;
             settings.system_proxy_enabled = false;
+            settings.local_proxy_port = i64::from(port);
             settings_repo::update(&conn, &settings).expect("update settings");
         }
         let state = AppState::new(
@@ -2423,8 +2426,6 @@ mod tests {
         );
         // Live connection to p-1 whose fake core has already exited: child-exit
         // teardown runs first (rule 22), leaving zero live cores.
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
-        let port = listener.local_addr().expect("local addr").port();
         let _ = prepare_connected(
             &state,
             "p-1",
