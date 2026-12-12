@@ -1,10 +1,11 @@
-import type { Profile } from "@mglaroute/contracts";
 import { Star } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
+import { useAppStore } from "../../stores/app.store";
 
 export type ServerDetailsDialogProps = {
-  profile: Profile | null;
+  /** Only the id is retained; profile facts resolve from the live app store. */
+  profileId: string | null;
   connected: boolean;
   /** UI-only favorite state from the UI store; never sent to the backend. */
   favorite: boolean;
@@ -23,26 +24,37 @@ function Fact({ label, value }: { label: string; value: string }) {
 }
 
 /**
- * Read-only server facts from the profile already held in memory. Never render
- * the link, credentials or raw config, and never fabricate traffic or flags.
+ * Read-only server facts resolved from the live profile in the app store. Never
+ * render the link, credentials or raw config, and never fabricate traffic or flags.
  */
 export function ServerDetailsDialog({
-  profile,
+  profileId,
   connected,
   favorite,
   onClose,
   onSetActive,
   onToggleFavorite,
 }: ServerDetailsDialogProps) {
+  const profiles = useAppStore((store) => store.profiles);
+  const serviceProfiles = useAppStore((store) => store.serviceProfiles);
+  const profile = profiles.find((candidate) => candidate.id === profileId) ?? null;
+  const enabledServiceCount = serviceProfiles.filter(
+    (candidate) => candidate.isEnabled,
+  ).length;
+
   if (!profile) return null;
 
   const serviceResults = profile.serviceResults ?? [];
   const overallState =
-    serviceResults.length === 0
-      ? "not tested yet"
-      : profile.reachable
+    serviceResults.length > 0
+      ? serviceResults.every((result) => result.reachable)
         ? "ok"
-        : "failed";
+        : "failed"
+      : profile.checkedAt
+        ? profile.reachable
+          ? "ok"
+          : "failed"
+        : "not tested yet";
   const checkedAt = profile.checkedAt
     ? new Date(profile.checkedAt).toLocaleString()
     : "—";
@@ -67,6 +79,11 @@ export function ServerDetailsDialog({
           />
           <Fact label="Last checked" value={checkedAt} />
         </dl>
+        {enabledServiceCount === 0 && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            No enabled service profiles
+          </p>
+        )}
         <div className="mt-3 grid gap-2 text-sm">
           {serviceResults.map((result) => {
             const state = result.failureCode === "not_tested" ? "not tested yet" : result.reachable ? "ok" : "failed";
@@ -81,6 +98,11 @@ export function ServerDetailsDialog({
                   </span>
                   <span>{state}</span>
                 </div>
+                {result.failureCode === "not_tested" && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    No saved result for this service
+                  </p>
+                )}
                 {!result.reachable && result.failureCode && result.failureCode !== "not_tested" && (
                   <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
                     <span>{result.failureCode}</span>

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Profile } from "@mglaroute/contracts";
 import { CommandInvocationError } from "../lib/invoke";
@@ -291,5 +291,244 @@ describe("Servers probe controls", () => {
     expect(screen.getByText("3 / 5")).toBeTruthy();
     expect(screen.getByText("Finished: 26.11.2026 13:00:00")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stop test" })).toBeTruthy();
+  });
+
+  it("updates an open server dialog from live profile state", () => {
+    render(<Servers />);
+    fireEvent.click(screen.getByRole("button", { name: "Server details: node 1" }));
+    const dialogElement = screen.getByRole("dialog");
+    expect(within(dialogElement).getByText("not tested yet")).toBeTruthy();
+
+    act(() => {
+      useAppStore.setState({
+        profiles: [{
+          ...server,
+          latencyMs: 17,
+          reachable: true,
+          checkedAt: "2026-12-11T00:00:00Z",
+          serviceResults: [{
+            serviceProfileId: "svc-1",
+            name: "Fresh service",
+            reachable: true,
+            latencyMs: 15,
+            failureCode: null,
+            message: null,
+            checkedAt: "2026-12-11T00:00:00Z",
+          }],
+        }],
+      });
+    });
+
+    expect(screen.getByRole("dialog")).toBe(dialogElement);
+    const dialog = within(dialogElement);
+    expect(dialog.getByText("17 ms")).toBeTruthy();
+    expect(dialog.getAllByText("ok")).toHaveLength(2);
+    expect(dialog.getByText("Fresh service")).toBeTruthy();
+    expect(dialog.getByText("15 ms")).toBeTruthy();
+  });
+
+  it("shows fresh mass-probe details in an open dialog after the run finishes", async () => {
+    render(<Servers />);
+    fireEvent.click(screen.getByRole("button", { name: "Server details: node 1" }));
+    const dialogElement = screen.getByRole("dialog");
+    expect(within(dialogElement).getByText("not tested yet")).toBeTruthy();
+
+    const freshResult = {
+      serviceProfileId: "svc-1",
+      name: "Fresh service",
+      reachable: true,
+      latencyMs: 15,
+      failureCode: null,
+      message: null,
+      checkedAt: "2026-12-11T00:00:00Z",
+    };
+    // Stale-looking backend row: the newer terminal event must win for
+    // latency/reachable, while checkedAt and per-service details come from
+    // the persisted response.
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "profile_list") {
+        return [{
+          ...server,
+          latencyMs: 99,
+          reachable: false,
+          checkedAt: "2026-12-11T00:00:00Z",
+          serviceResults: [freshResult],
+        }] as never;
+      }
+      return undefined as never;
+    });
+
+    await act(async () => {
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "testing",
+        latencyMs: null,
+        serviceResults: [],
+      });
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 21,
+        serviceResults: [freshResult],
+      });
+      useAppStore.getState().setProbeFinished({
+        tested: 1,
+        sorted: 0,
+        finishedAt: "2026-12-11T00:00:00Z",
+        cancelled: false,
+      });
+    });
+
+    const dialog = within(dialogElement);
+    await waitFor(() => expect(dialog.getByText("Fresh service")).toBeTruthy());
+    expect(dialog.getByText("21 ms")).toBeTruthy();
+    expect(dialog.queryByText("99 ms")).toBeNull();
+    expect(dialog.getAllByText("ok")).toHaveLength(2);
+    expect(dialog.getByText("15 ms")).toBeTruthy();
+    expect(
+      dialog.getByText(new Date("2026-12-11T00:00:00Z").toLocaleString()),
+    ).toBeTruthy();
+  });
+
+  it("updates only the current row in an open dialog and leaves mass run state untouched", async () => {
+    useAppStore.setState({
+      probeTesting: true,
+      probeTestingIds: ["p-2"],
+      probeResultIds: ["p-2"],
+      probeTested: 1,
+      probeTotal: 2,
+    });
+    render(<Servers />);
+    fireEvent.click(screen.getByRole("button", { name: "Server details: node 1" }));
+    const dialogElement = screen.getByRole("dialog");
+
+    const freshResult = {
+      serviceProfileId: "svc-1",
+      name: "Fresh service",
+      reachable: true,
+      latencyMs: 15,
+      failureCode: null,
+      message: null,
+      checkedAt: "2026-12-11T00:00:00Z",
+    };
+    const p2Fresh: Profile = {
+      ...otherServer,
+      latencyMs: 77,
+      reachable: true,
+      checkedAt: "2026-12-11T00:00:00Z",
+    };
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "profile_list") {
+        return [{
+          ...server,
+          latencyMs: 99,
+          reachable: false,
+          checkedAt: "2026-12-11T00:00:00Z",
+          serviceResults: [freshResult],
+        }, p2Fresh] as never;
+      }
+      return undefined as never;
+    });
+
+    await act(async () => {
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        scope: "current",
+        status: "done",
+        latencyMs: 21,
+        serviceResults: [freshResult],
+      });
+    });
+
+    const dialog = within(dialogElement);
+    await waitFor(() => expect(dialog.getByText("Fresh service")).toBeTruthy());
+    expect(dialog.getByText("21 ms")).toBeTruthy();
+    expect(dialog.getAllByText("ok")).toHaveLength(2);
+
+    const state = useAppStore.getState();
+    expect(state.probeTesting).toBe(true);
+    expect(state.probeTestingIds).toEqual(["p-2"]);
+    expect(state.probeResultIds).toEqual(["p-2"]);
+    expect(state.probeTested).toBe(1);
+    expect(state.probeTotal).toBe(2);
+    expect(state.lastProbeFinishedAt).toBeNull();
+    expect(state.profiles.find((row) => row.id === "p-2")).toEqual(otherServer);
+  });
+
+  it("keeps an unprobed row's details unchanged after a cancelled mass finish", async () => {
+    const staleResult = {
+      serviceProfileId: "svc-1",
+      name: "Old other",
+      reachable: false,
+      latencyMs: 33,
+      failureCode: "request_failed",
+      message: null,
+      checkedAt: "2026-12-09T00:00:00Z",
+    };
+    const probedBefore: Profile = {
+      ...server,
+      checkedAt: "2026-12-10T00:00:00Z",
+    };
+    const unprobed: Profile = {
+      ...otherServer,
+      checkedAt: "2026-12-09T00:00:00Z",
+      serviceResults: [staleResult],
+    };
+    useAppStore.setState({ profiles: [probedBefore, unprobed] });
+    render(<Servers />);
+    fireEvent.click(screen.getByRole("button", { name: "Server details: node 2" }));
+    const dialogElement = screen.getByRole("dialog");
+    const dialog = within(dialogElement);
+    expect(dialog.getByText("Old other")).toBeTruthy();
+
+    const freshResult = {
+      serviceProfileId: "svc-1",
+      name: "Fresh service",
+      reachable: true,
+      latencyMs: 15,
+      failureCode: null,
+      message: null,
+      checkedAt: "2026-12-11T00:00:00Z",
+    };
+    // Cancellation persists only completed samples: p-2 is absent from the
+    // detail response and must keep its previous persisted snapshot.
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "profile_list") {
+        return [{
+          ...probedBefore,
+          latencyMs: 21,
+          reachable: true,
+          checkedAt: "2026-12-11T00:00:00Z",
+          serviceResults: [freshResult],
+        }] as never;
+      }
+      return undefined as never;
+    });
+
+    await act(async () => {
+      useAppStore.getState().setProbeServer({
+        profileId: "p-1",
+        status: "done",
+        latencyMs: 21,
+        serviceResults: [freshResult],
+      });
+      useAppStore.getState().setProbeFinished({
+        tested: 1,
+        sorted: 0,
+        finishedAt: "2026-12-11T00:00:00Z",
+        cancelled: true,
+      });
+    });
+
+    await waitFor(() =>
+      expect(useAppStore.getState().profiles[0]?.serviceResults).toEqual([freshResult]),
+    );
+    expect(screen.getByRole("dialog")).toBe(dialogElement);
+    expect(dialog.getByText("Old other")).toBeTruthy();
+    expect(dialog.getByText("33 ms")).toBeTruthy();
+    expect(
+      dialog.getByText(new Date("2026-12-09T00:00:00Z").toLocaleString()),
+    ).toBeTruthy();
+    expect(useAppStore.getState().profiles.find((row) => row.id === "p-2")).toEqual(unprobed);
   });
 });

@@ -1,22 +1,46 @@
 use std::time::{Duration, Instant};
 
-/// Measure real delay by issuing two GETs through `proxy_url`, 100 ms apart.
-/// Returns the smallest positive elapsed millisecond count, or `None` if every
-/// attempt times out or errors. No URLs are logged.
-pub async fn measure_delay(proxy_url: &str, ping_url: &str, timeout: Duration) -> Option<u64> {
+/// Return the median of `samples`, or `None` when empty.
+/// Zero values are ordinary samples; callers decide which values to include.
+pub fn median_latency(samples: &[u64]) -> Option<u64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let len = sorted.len();
+    if len % 2 == 1 {
+        return Some(sorted[len / 2]);
+    }
+    let left = sorted[len / 2 - 1];
+    let right = sorted[len / 2];
+    Some((left / 2) + (right / 2) + ((left % 2 + right % 2) / 2))
+}
+
+/// Collect positive elapsed millisecond counts from two GETs through
+/// `proxy_url`, 100 ms apart. Timeout/error attempts are excluded. No URLs are
+/// logged.
+pub async fn measure_delay_samples(
+    proxy_url: &str,
+    ping_url: &str,
+    timeout: Duration,
+) -> Vec<u64> {
     // Ignore process environment proxy variables. `.no_proxy()` disables
     // reqwest's automatic environment/system proxy detection; the only proxy
     // allowed here is the one supplied by the active probe core.
     let proxy = match reqwest::Proxy::all(proxy_url) {
         Ok(proxy) => proxy.no_proxy(None),
-        Err(_) => return None,
+        Err(_) => return Vec::new(),
     };
-    let client = reqwest::Client::builder()
+    let client = match reqwest::Client::builder()
         .no_proxy()
         .proxy(proxy)
         .timeout(timeout)
         .build()
-        .ok()?;
+    {
+        Ok(client) => client,
+        Err(_) => return Vec::new(),
+    };
 
     let mut samples: Vec<u64> = Vec::new();
     for attempt in 0..2 {
@@ -44,16 +68,82 @@ pub async fn measure_delay(proxy_url: &str, ping_url: &str, timeout: Duration) -
         }
     }
 
-    samples.into_iter().min()
+    samples
+}
+
+/// Measure real delay by issuing two GETs through `proxy_url`, 100 ms apart.
+/// Returns the median positive elapsed millisecond count, or `None` if every
+/// attempt times out or errors. No URLs are logged.
+pub async fn measure_delay(proxy_url: &str, ping_url: &str, timeout: Duration) -> Option<u64> {
+    median_latency(&measure_delay_samples(proxy_url, ping_url, timeout).await)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::probe::test_support::spawn_mock_proxy;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn spawn_first_success_then_reset_proxy() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for (attempt, stream) in listener.incoming().take(2).enumerate() {
+                let mut stream = stream.unwrap();
+                if attempt == 0 {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
+                    thread::sleep(Duration::from_millis(5));
+                    let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+                }
+                // Second connection drops without a response: reqwest reports an error.
+            }
+        });
+        format!("http://{}", addr)
+    }
+
+    #[test]
+    fn median_latency_edge_cases() {
+        assert_eq!(median_latency(&[]), None);
+        assert_eq!(median_latency(&[34]), Some(34));
+        assert_eq!(median_latency(&[1600, 34, 33]), Some(34));
+        assert_eq!(median_latency(&[34, 1600]), Some(817));
+        assert_eq!(median_latency(&[50, 50, 50]), Some(50));
+        assert_eq!(median_latency(&[0, 34]), Some(17));
+        assert_eq!(median_latency(&[u64::MAX - 1, u64::MAX]), Some(u64::MAX - 1));
+    }
 
     #[tokio::test]
-    async fn delay_uses_min_positive_ms() {
+    async fn measure_delay_samples_collects_two_positive_samples() {
+        let proxy = spawn_mock_proxy(&[], false);
+        let samples = measure_delay_samples(
+            &proxy,
+            "http://probe.example/generate_204",
+            Duration::from_millis(2000),
+        )
+        .await;
+        assert_eq!(samples.len(), 2);
+        assert!(samples.iter().all(|sample| *sample > 0));
+    }
+
+    #[tokio::test]
+    async fn measure_delay_samples_keeps_single_positive_sample() {
+        let proxy = spawn_first_success_then_reset_proxy();
+        let samples = measure_delay_samples(
+            &proxy,
+            "http://probe.example/generate_204",
+            Duration::from_millis(2000),
+        )
+        .await;
+        assert_eq!(samples.len(), 1);
+        assert!(samples[0] > 0);
+    }
+
+    #[tokio::test]
+    async fn delay_uses_median_positive_ms() {
         let proxy = spawn_mock_proxy(&[], false);
         let result = measure_delay(
             &proxy,

@@ -1,4 +1,3 @@
-import type { Profile } from "@mglaroute/contracts";
 import { useMemo, useState } from "react";
 import { Button } from "../components/ui/button";
 import {
@@ -19,7 +18,6 @@ import { useUiStore } from "../stores/ui.store";
 
 export default function Servers() {
   const profiles = useAppStore((store) => store.profiles);
-  const setProfiles = useAppStore((store) => store.setProfiles);
   const setNotice = useAppStore((store) => store.setNotice);
   const tested = useAppStore((store) => store.probeTested);
   const total = useAppStore((store) => store.probeTotal);
@@ -41,7 +39,9 @@ export default function Servers() {
   const favorites = useUiStore((state) => state.favorites);
   const toggleFavorite = useUiStore((state) => state.toggleFavorite);
   const [search, setSearch] = useState("");
-  const [detailsProfile, setDetailsProfile] = useState<Profile | null>(null);
+  const [detailsProfileId, setDetailsProfileId] = useState<string | null>(null);
+  const detailsProfile =
+    profiles.find((profile) => profile.id === detailsProfileId) ?? null;
 
   const visibleProfiles = useMemo(() => {
     const filtered = filterProfiles(profiles, filter, favorites);
@@ -80,8 +80,6 @@ export default function Servers() {
     setProbeStarted(profiles.map((profile) => profile.id));
     try {
       const result = await invoke("probe_run");
-      const rows = await invoke("profile_list");
-      setProfiles(rows);
       setNotice(
         result.cancelled ? "Test cancelled" : `Tested ${result.tested} servers`,
       );
@@ -180,22 +178,22 @@ export default function Servers() {
           connectedId={connection.profileId}
           favorites={favorites}
           onToggleFavorite={toggleFavorite}
-          onOpenDetails={setDetailsProfile}
+          onOpenDetails={(profile) => setDetailsProfileId(profile.id)}
           onSelect={(id) => void setActive(id)}
         />
         <ServerDetailsDialog
-          profile={detailsProfile}
+          profileId={detailsProfile ? detailsProfileId : null}
           connected={
             connection.status === "connected" &&
             detailsProfile?.id === connection.profileId
           }
-          onClose={() => setDetailsProfile(null)}
+          onClose={() => setDetailsProfileId(null)}
           favorite={detailsProfile ? favorites.includes(detailsProfile.id) : false}
           onToggleFavorite={() => {
             if (detailsProfile) toggleFavorite(detailsProfile.id);
           }}
           onSetActive={(id) => {
-            setDetailsProfile(null);
+            setDetailsProfileId(null);
             void setActive(id);
           }}
         />

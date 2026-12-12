@@ -20,7 +20,8 @@ use crate::core::snapshot::ConfigSnapshot;
 use crate::core::supervisor::{spawn_with_dir, wait_for_port};
 use crate::probe::service_urls::resolve_service_urls;
 use crate::probe::temp::ProbeTempFiles;
-use crate::probe::{check_service_profile, measure_delay};
+use crate::probe::delay::{measure_delay_samples, median_latency};
+use crate::probe::check_service_profile;
 use crate::service_profiles::decode_test_urls;
 use crate::storage::models::{Profile, ServiceProfile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo};
@@ -156,6 +157,11 @@ pub trait ProbeProgress: Send + Sync {
     fn on_server(&self, event: &ProbeServerEvent);
     fn on_progress(&self, tested: usize, total: usize);
     fn on_cancelled(&self);
+    /// Called after sample writes and sorting, before `on_finished`.
+    fn on_persisted(&self) {}
+    /// Called when sample writes or sorting fail, so buffered terminal events
+    /// can be released instead of stranding the UI in a testing state.
+    fn on_persist_failed(&self) {}
     fn on_finished(&self, outcome: &ProbeOutcome);
 }
 
@@ -328,64 +334,73 @@ pub fn persist_probe_samples(
     progress: &dyn ProbeProgress,
     options: PersistOptions,
 ) -> Result<ProbeOutcome> {
-    let checked_at = Utc::now();
-    for sample in samples {
-        let passes = passes_all(sample);
-        profile_repo::set_result(
-            conn,
-            &sample.profile_id,
-            sample.latency_ms,
-            passes,
-            checked_at,
-        )?;
-        for result in &sample.service_results {
-            profile_repo::upsert_service_result(
+    let result = (|| -> Result<ProbeOutcome> {
+        let checked_at = Utc::now();
+        for sample in samples {
+            let passes = passes_all(sample);
+            profile_repo::set_result(
                 conn,
                 &sample.profile_id,
-                &result.service_profile_id,
-                result.reachable,
-                result.latency_ms.map(|value| value as i64),
-                result.failure_code.as_deref(),
-                result.message.as_deref(),
+                sample.latency_ms,
+                passes,
                 checked_at,
             )?;
+            for result in &sample.service_results {
+                profile_repo::upsert_service_result(
+                    conn,
+                    &sample.profile_id,
+                    &result.service_profile_id,
+                    result.reachable,
+                    result.latency_ms.map(|value| value as i64),
+                    result.failure_code.as_deref(),
+                    result.message.as_deref(),
+                    checked_at,
+                )?;
+            }
         }
+
+        let sorted = if options.sort {
+            // Passing profiles first by ascending delay; every failed profile last.
+            let mut ranked: Vec<(String, Option<u64>, bool)> = samples
+                .iter()
+                .map(|sample| {
+                    (
+                        sample.profile_id.clone(),
+                        sample.latency_ms,
+                        passes_all(sample),
+                    )
+                })
+                .collect();
+            ranked.sort_by(|left, right| {
+                (!left.2, left.1.unwrap_or(u64::MAX), left.0.as_str()).cmp(&(
+                    !right.2,
+                    right.1.unwrap_or(u64::MAX),
+                    right.0.as_str(),
+                ))
+            });
+            let ordered_ids: Vec<String> = ranked.into_iter().map(|entry| entry.0).collect();
+            profile_repo::sort_all(conn, &ordered_ids)?;
+            ordered_ids.len()
+        } else {
+            0
+        };
+
+        Ok(ProbeOutcome {
+            tested: samples.len(),
+            sorted,
+            finished_at: checked_at,
+            cancelled: options.cancelled,
+        })
+    })();
+
+    match &result {
+        Ok(outcome) => {
+            progress.on_persisted();
+            progress.on_finished(outcome);
+        }
+        Err(_) => progress.on_persist_failed(),
     }
-
-    let sorted = if options.sort {
-        // Passing profiles first by ascending delay; every failed profile last.
-        let mut ranked: Vec<(String, Option<u64>, bool)> = samples
-            .iter()
-            .map(|sample| {
-                (
-                    sample.profile_id.clone(),
-                    sample.latency_ms,
-                    passes_all(sample),
-                )
-            })
-            .collect();
-        ranked.sort_by(|left, right| {
-            (!left.2, left.1.unwrap_or(u64::MAX), left.0.as_str()).cmp(&(
-                !right.2,
-                right.1.unwrap_or(u64::MAX),
-                right.0.as_str(),
-            ))
-        });
-        let ordered_ids: Vec<String> = ranked.into_iter().map(|entry| entry.0).collect();
-        profile_repo::sort_all(conn, &ordered_ids)?;
-        ordered_ids.len()
-    } else {
-        0
-    };
-
-    let outcome = ProbeOutcome {
-        tested: samples.len(),
-        sorted,
-        finished_at: checked_at,
-        cancelled: options.cancelled,
-    };
-    progress.on_finished(&outcome);
-    Ok(outcome)
+    result
 }
 
 pub async fn run_probe_cycle_with(
@@ -422,6 +437,28 @@ pub async fn run_probe_cycle_with(
 
 fn passes_all(sample: &ProbeSample) -> bool {
     sample.latency_ms.is_some() && sample.service_results.iter().all(|result| result.reachable)
+}
+
+/// Median of positive ping samples and one positive aggregate latency per
+/// reachable service profile. No positive ping means no server delay,
+/// regardless of service outcomes. Failed service elapsed values are never
+/// included.
+fn median_probe_latency(
+    ping_samples: &[u64],
+    service_results: &[ProbeServiceResult],
+) -> Option<u64> {
+    if !ping_samples.iter().any(|ms| *ms > 0) {
+        return None;
+    }
+    let mut samples: Vec<u64> = ping_samples.iter().copied().filter(|ms| *ms > 0).collect();
+    samples.extend(
+        service_results
+            .iter()
+            .filter(|result| result.reachable)
+            .filter_map(|result| result.latency_ms)
+            .filter(|ms| *ms > 0),
+    );
+    median_latency(&samples)
 }
 
 /// Real transport: one temporary xray core and one loopback port per profile,
@@ -526,7 +563,7 @@ async fn probe_http_phase(
     }
     let timeout = Duration::from_millis(settings.test_timeout_ms.max(1) as u64);
     let http = async {
-        let latency_ms = measure_delay(proxy_url, &settings.ping_url, timeout).await;
+        let ping_samples = measure_delay_samples(proxy_url, &settings.ping_url, timeout).await;
         let mut service_results = Vec::with_capacity(services.len());
         for service in services {
             // Malformed stored JSON yields no URLs; the check then fails the
@@ -542,6 +579,7 @@ async fn probe_http_phase(
                 message: outcome.message.map(str::to_string),
             });
         }
+        let latency_ms = median_probe_latency(&ping_samples, &service_results);
         ProbeSample {
             profile_id: profile.id.clone(),
             latency_ms,
@@ -835,6 +873,8 @@ mod tests {
         servers: Mutex<Vec<ProbeServerEvent>>,
         progress: Mutex<Vec<(usize, usize)>>,
         cancelled: AtomicUsize,
+        persisted: AtomicUsize,
+        persist_order: Mutex<Vec<&'static str>>,
         finished: Mutex<Vec<ProbeOutcome>>,
         cancel_on_done: Option<watch::Sender<bool>>,
     }
@@ -845,6 +885,8 @@ mod tests {
                 servers: Mutex::new(Vec::new()),
                 progress: Mutex::new(Vec::new()),
                 cancelled: AtomicUsize::new(0),
+                persisted: AtomicUsize::new(0),
+                persist_order: Mutex::new(Vec::new()),
                 finished: Mutex::new(Vec::new()),
                 cancel_on_done: None,
             }
@@ -882,7 +924,19 @@ mod tests {
             self.cancelled.fetch_add(1, Ordering::SeqCst);
         }
 
+        fn on_persisted(&self) {
+            self.persisted.fetch_add(1, Ordering::SeqCst);
+            self.persist_order
+                .lock()
+                .expect("lock persist order")
+                .push("persisted");
+        }
+
         fn on_finished(&self, outcome: &ProbeOutcome) {
+            self.persist_order
+                .lock()
+                .expect("lock persist order")
+                .push("finished");
             self.finished
                 .lock()
                 .expect("lock finished")
@@ -934,7 +988,8 @@ mod tests {
 
     fn fake_transport() -> FakeTransport {
         FakeTransport {
-            delays: Mutex::new(VecDeque::from([None, Some(20), Some(10)])),
+            // Values stand in for final mixed medians, not raw ping samples.
+            delays: Mutex::new(VecDeque::from([None, Some(817), Some(34)])),
         }
     }
 
@@ -1217,6 +1272,20 @@ mod tests {
             0,
             "the cycle must not emit probe-cancelled; probe_cancel does"
         );
+        assert_eq!(
+            progress.persisted.load(Ordering::SeqCst),
+            1,
+            "persistence hook runs once after all writes"
+        );
+        assert_eq!(
+            progress
+                .persist_order
+                .lock()
+                .expect("lock persist order")
+                .as_slice(),
+            &["persisted", "finished"],
+            "finished runs after all writes"
+        );
 
         let events = progress.servers.lock().expect("lock servers");
         let tested_id = profiles.first().expect("at least one profile").id.clone();
@@ -1294,7 +1363,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_cycle_sorts_failed_last() {
+    async fn probe_cycle_sorts_failed_last_and_median_before_legacy_min() {
         let mut conn = seeded_conn();
         let outcome =
             run_probe_cycle_with(&mut conn, &Settings::default(), &fake_transport(), &SilentProgress)
@@ -1312,7 +1381,7 @@ mod tests {
         assert_eq!(sort_indices, vec![10, 20, 30]);
         let latencies: Vec<Option<i64>> =
             profiles.iter().map(|profile| profile.latency_ms).collect();
-        assert_eq!(latencies, vec![Some(10), Some(20), None]);
+        assert_eq!(latencies, vec![Some(34), Some(817), None]);
     }
 
     #[tokio::test]
@@ -1449,5 +1518,84 @@ mod tests {
         assert_eq!(saved.latency_ms, Some(123));
         assert_eq!(saved.failure_code.as_deref(), Some("body_too_short"));
         assert_eq!(saved.message.as_deref(), Some("Response body was too short"));
+    }
+
+    fn reachable_service(id: &str, latency_ms: u64) -> ProbeServiceResult {
+        ProbeServiceResult {
+            service_profile_id: id.to_string(),
+            reachable: true,
+            latency_ms: Some(latency_ms),
+            failure_code: None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn median_probe_latency_mixes_ping_and_reachable_service() {
+        let services = [reachable_service("svc-1", 1600)];
+        assert_eq!(median_probe_latency(&[34], &services), Some(817));
+    }
+
+    #[test]
+    fn median_probe_latency_uses_middle_of_three_samples() {
+        let services = [reachable_service("svc-1", 1600)];
+        assert_eq!(median_probe_latency(&[34, 33], &services), Some(34));
+    }
+
+    #[test]
+    fn median_probe_latency_includes_one_sample_per_reachable_service() {
+        let services = [
+            reachable_service("svc-1", 1600),
+            reachable_service("svc-2", 1600),
+        ];
+        assert_eq!(median_probe_latency(&[34], &services), Some(1600));
+    }
+
+    #[test]
+    fn median_probe_latency_without_services_uses_ping_samples() {
+        let services: [ProbeServiceResult; 0] = [];
+        assert_eq!(median_probe_latency(&[34, 33], &services), Some(33));
+    }
+
+    #[test]
+    fn median_probe_latency_excludes_failed_service_elapsed() {
+        let services = [ProbeServiceResult {
+            service_profile_id: "svc-1".to_string(),
+            reachable: false,
+            latency_ms: Some(1600),
+            failure_code: Some("timeout".to_string()),
+            message: Some("Request timed out".to_string()),
+        }];
+        let sample = ProbeSample {
+            profile_id: "p-1".to_string(),
+            latency_ms: median_probe_latency(&[34], &services),
+            service_results: services.to_vec(),
+        };
+        assert_eq!(sample.latency_ms, Some(34));
+        assert!(!passes_all(&sample));
+    }
+
+    #[test]
+    fn median_probe_latency_requires_positive_ping() {
+        let services = [reachable_service("svc-1", 1600)];
+        let sample = ProbeSample {
+            profile_id: "p-1".to_string(),
+            latency_ms: median_probe_latency(&[], &services),
+            service_results: services.to_vec(),
+        };
+        assert_eq!(sample.latency_ms, None);
+        assert!(!passes_all(&sample));
+    }
+
+    #[test]
+    fn median_probe_latency_all_zero_pings_with_reachable_service_is_none() {
+        let services = [reachable_service("svc-1", 1600)];
+        let sample = ProbeSample {
+            profile_id: "p-1".to_string(),
+            latency_ms: median_probe_latency(&[0, 0], &services),
+            service_results: services.to_vec(),
+        };
+        assert_eq!(sample.latency_ms, None);
+        assert!(!passes_all(&sample));
     }
 }

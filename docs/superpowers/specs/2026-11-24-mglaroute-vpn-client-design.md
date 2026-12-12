@@ -56,7 +56,14 @@
   GPL-2.0-or-later; cygwin1.dll LGPL + linking exception; LuaJIT MIT; шрифты OFL 1.1.
   При bundled-распространении сохранить `THIRD_PARTY_NOTICES.md` и `licenses/`.
 - Real delay по образцу v2rayN: 2 GET, explicit loopback proxy (не ENV-прокси),
-  min positive ms, default ping URL `https://www.google.com/generate_204`.
+  default ping URL `https://www.google.com/generate_204`. Итог — медиана:
+  положительные ping-сэмплы двух GET плюс по одному агрегированному latency
+  каждого доступного активного service-профиля. Неудачные ping-попытки и
+  failed/timeout сервисы в медиану не входят (но делают сервер недоступным);
+  чётное число сэмплов → floor-average без float. Нет положительного ping →
+  `None` даже при прошедших сервисах. Метки UI `Delay`/`Latency` и схема БД не
+  меняются: старые `profiles.latency_ms` остаются финальными до следующего
+  probe, миграции и raw sample-array колонки нет.
 - Проверка сервиса: 2xx на **всех** URL профиля, через тот же локальный прокси.
   Пустой список URL = профиль никогда не проходит. Нет fallback на прямой запрос.
 
@@ -209,10 +216,15 @@ Auto-refetch: `tokio` periodic 1 мин, обновлять подписки с 
    routing rule по inbound tag → outbound tag. `domainStrategy=AsIs`.
 3. Запустить ядро, дождаться портов (socks5 handshake или TCP connect, 2 c).
 4. Для каждого профиля: 2 GET ping URL через `proxy = http://127.0.0.1:<port>`
-   (explicit, не ENV), `min positive ms`; timeout `test_timeout_ms`.
+   (explicit, не ENV); timeout `test_timeout_ms`. В медиану идут только
+   положительные сэмплы; нет положительного ping → `latency_ms = None`.
 5. Для каждого активного `service_profile`: GET всех `test_urls` через тот же
    порт; `reachable = all 2xx`. Записать в `profile_service_results`.
-6. Убить ядро, записать `latency_ms`/`reachable`/`checked_at`, sort:
+   Агрегированный latency доступного профиля даёт один сэмпл медианы;
+   failed/timeout-результаты исключаются, но оставляют сервер недоступным.
+6. `latency_ms` = медиана положительных ping-сэмплов и агрегированных latency
+   доступных активных сервис-профилей (чётное число → floor-average, `u64`,
+   без float). Убить ядро, записать `latency_ms`/`reachable`/`checked_at`, sort:
    delay ASC, failed в конец; `sort_index = (i+1)*10`.
 7. Событие `probe-progress` после каждого батча и `probe-finished` в конце.
 
@@ -253,10 +265,13 @@ Auto-refetch: `tokio` periodic 1 мин, обновлять подписки с 
 - `decode`: vmess legacy base64, vless/trojan hash params, ss SIP002+legacy,
   whole-body base64 std+url-safe, dedup, bad lines counted.
 - `upsert`: обновление существующего, `present=false` для исчезнувших, сохранение
-  latency при повторном import.
+  latency при повторном import (старое значение остаётся финальным до следующего
+  probe, без миграции).
 - `service_check`: все 2xx → true; один non-2xx → false; пустой список → false;
   explicit proxy используется, ENV-прокси игнорируется.
-- `delay`: 2 GET, min positive, timeout → null.
+- `delay`: 2 GET, медиана положительных ping-сэмплов и latency доступных
+  сервис-профилей (чётное число → floor-average), timeout/нет положительного
+  ping → null.
 - `xray_config`: snapshot → config, N inbounds/outbounds, валидный JSON.
 - `auto_reconnect`: cooldown, смена только при лучшем кандидате, принудительная
   смена если текущий не проходит фильтры.

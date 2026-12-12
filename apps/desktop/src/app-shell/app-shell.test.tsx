@@ -144,6 +144,17 @@ describe("AppShell", () => {
     const active = within(rightZone).getByTestId("active-server");
     expect(active.getAttribute("data-state")).toBe("connected");
     expect(active.textContent).toContain("node 1");
+
+    act(() => {
+      useConnectionStore.getState().setState({
+        status: "reconnecting",
+        profileId: "p-1",
+        proxyPort: 10808,
+      });
+    });
+    expect(within(rightZone).getByTestId("connection-status").textContent).toBe(
+      "Reconnecting",
+    );
   });
 
   it("sets the favorites filter from the rail", () => {

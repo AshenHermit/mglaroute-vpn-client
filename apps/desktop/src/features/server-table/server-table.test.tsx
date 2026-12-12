@@ -86,14 +86,14 @@ describe("ServerTable", () => {
     unmount();
   });
 
-  it("sorts by ascending delay and pushes failed servers last, greyed out", () => {
+  it("sorts passing median 34 before median 817 and pushes failed servers last", () => {
     render(
       <ServerTable
         profiles={[
-          profile("p-slow", 40, true, 0),
-          profile("p-failed", 5, false, 1),
-          profile("p-fast", 10, true, 2),
-          profile("p-mid", 25, true, 3),
+          profile("p-slow", 817, true, 0),
+          profile("p-failed", 0, false, 1),
+          profile("p-fast", 34, true, 2),
+          profile("p-mid", 300, true, 3),
         ]}
       />,
     );
@@ -105,8 +105,9 @@ describe("ServerTable", () => {
       "p-slow",
       "p-failed",
     ]);
-    expect(rows[0].textContent).toContain("10 ms");
-    expect(rows[1].textContent).toContain("25 ms");
+    expect(rows[0].textContent).toContain("34 ms");
+    expect(rows[1].textContent).toContain("300 ms");
+    expect(rows[2].textContent).toContain("817 ms");
     expect(rows[3].textContent).toContain("failed");
     expect(rows[3].className).toContain("opacity-60");
   });

@@ -247,6 +247,13 @@ describe("contract schemas", () => {
         ConnectionStateSchema.parse({ status, profileId: null, proxyPort: null }).status,
       ).toBe(status);
     }
+    expect(
+      ConnectionStateSchema.parse({
+        status: "reconnecting",
+        profileId: "profile-1",
+        proxyPort: null,
+      }).status,
+    ).toBe("reconnecting");
     expect(() =>
       ConnectionStateSchema.parse({ status: "unknown", profileId: null, proxyPort: null }),
     ).toThrow();

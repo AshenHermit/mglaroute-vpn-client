@@ -74,13 +74,17 @@ fresh sample updates storage and UI consistently.
 
 `ServerDetailsDialog` keeps existing facts and adds an `Availability` section:
 
-- overall state (`ok` / `failed` / `not tested yet`), delay and last checked time;
+- overall state: `ok` only when every service result is reachable, `failed`
+  otherwise, `not tested yet` when there are no service results and no
+  `checkedAt`; plus delay and last checked time;
 - one row per enabled service: name, latency (`—` if absent), state and reason
   text for failures;
 - `Service results are from the last completed test` note.
 
 Rows come from `profile.serviceResults ?? []`. Existing modal actions unchanged.
 No favorite/select behavior changes. Session-only; no new Zustand state.
+
+Current-scope terminal `probe-server` events trigger `refreshProfileDetails(profileId)`; the merge only updates `checkedAt`/`serviceResults` for rows whose patch sequence is unchanged, otherwise keeps the event-patched row. `Servers.tsx` resolves the open dialog profile live from the store by id; when the id is absent, the dialog is hidden/cleared.
 
 ## Tests
 

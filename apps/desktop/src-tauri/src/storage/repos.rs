@@ -579,6 +579,10 @@ mod tests {
         assert_eq!(count, 5);
     }
 
+    /// Compatibility lock: a legacy `profiles.latency_ms` value stays final through
+    /// re-import and listing. The median probe change adds no migration, no
+    /// `ALTER TABLE` and no raw sample-array column, so old rows remain
+    /// displayable and rankable until the next probe overwrites them.
     #[test]
     fn profile_upsert_preserves_latency() {
         let conn = test_conn();

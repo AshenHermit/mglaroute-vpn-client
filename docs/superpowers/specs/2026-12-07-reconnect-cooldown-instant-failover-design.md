@@ -1,6 +1,18 @@
 # Reconnect cooldown loop + instant failover on failed test
 
-Status: proposed
+Status: accepted
+
+> Recovery addendum (2026-12-11 reconnect-recovery/yellow-state pass):
+> `reconnect_instant_on_failed_test` (default `false`, no schema/default
+> change) is the main gate for repeated automatic recovery and failed-server
+> switching. `true` enables bounded recovery (retry delay doubling from 1 s,
+> capped at 60 s, 1 s recovery loop, no probe cores spawned) with the yellow
+> `Reconnecting` state shown only while automatic recovery is active; manual
+> Disconnect cancels recovery immediately and clears desired-on. `false`
+> leaves a failed current server in place — no repeated recovery, no yellow
+> state. Explicit failed-current-server failover under this flag is
+> independent of `auto_reconnect_enabled` (which still gates periodic
+> best-server switching).
 
 ## Problem
 
@@ -31,7 +43,9 @@ Status: proposed
 - New loop `reconnect_loop(state)` spawned in `lib.rs` next to `auto_test_loop`,
   ticking once per second (`RECONNECT_TICK = 1s`, `MissedTickBehavior::Skip`).
 - Each tick:
-  1. Read settings; skip unless `auto_reconnect_enabled`.
+  1. Read settings; skip unless `auto_reconnect_enabled` (this loop is the
+     periodic best-server switching path only; the §3 instant failover is
+     gated by `reconnect_instant_on_failed_test` alone).
   2. Skip unless `Connected`.
   3. Load `state.fresh_reconnect_candidates()` — passing samples from the
      current probe cycle only. Outside a cycle the pool is empty, so no stale
@@ -57,9 +71,14 @@ Status: proposed
 - New field in `Settings` (Rust), `Settings` contract (TS), `SettingsPayload`,
   `settings_update` patch, SQLite schema (default `0`), and `user_version`
   migration v2 → v3 (`ALTER TABLE settings ADD COLUMN ... DEFAULT 0`).
-- UI: new `Switch` in SettingsForm labelled
-  `Reconnect instantly on failed test`, same group as `Auto reconnect enabled`.
-- Default off: existing behaviour unchanged.
+- UI: `Switch` in SettingsForm labelled `Reconnect instantly on failed test`,
+  same group as `Auto reconnect enabled`. Description: “Main gate for
+  repeated automatic recovery and failed-server switching. Disabled leaves a
+  failed current server in place.”
+- Default off (`false`, unchanged in contract/defaults/parsing): no repeated
+  automatic recovery and no yellow `Reconnecting` state; `true` enables
+  bounded recovery/yellow and instant failed-server switching. Manual
+  Disconnect cancels recovery. The recovery loop starts no probe cores.
 
 ### 3. Failed-test instant switch
 
@@ -68,8 +87,11 @@ Status: proposed
   not all enabled services reachable), it spawns an instant switch when
   `settings.reconnect_instant_on_failed_test` is true.
 - Decision helper `failed_test_target(state, event)`:
-  - require `auto_reconnect_enabled` and `reconnect_instant_on_failed_test`,
-    `Connected`, and the event's `profile_id == current_id`;
+  - require `reconnect_instant_on_failed_test`, `Connected`, and the
+    event's `profile_id == current_id`; this gate is independent of
+    `auto_reconnect_enabled` (`auto_reconnect_enabled=false` only disables
+    periodic best-server switching, not this failed-current-server
+    instant failover);
   - require the event to be failed by the same rule `candidates` uses:
     `latency_ms` absent/zero OR any enabled service result missing/unreachable;
   - take the connection permit; choose the best passing target from probe

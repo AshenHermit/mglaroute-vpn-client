@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -25,25 +24,29 @@ use crate::state::{MutationGuard, MutationPermit};
 use crate::storage::repos::{settings_repo, subscription_repo};
 
 pub mod connection;
-pub mod platform;
-pub mod shared;
-pub mod reconnect;
 pub mod feed;
+pub mod platform;
 pub mod probe;
+pub mod reconnect;
 pub mod routing;
 pub mod service_profile;
 pub mod settings;
+pub mod shared;
 pub mod subscription;
 pub mod update;
 pub mod version;
 
 pub use connection::{connection_connect, connection_disconnect, connection_status};
 pub use feed::feed_services;
+pub(crate) use platform::{
+    anti_dpi_start, anti_dpi_status, anti_dpi_stop, bootstrap, child_exit_watch, platform_info,
+};
 pub use probe::{best_eligible_profile, probe_cancel, probe_run, profile_list};
+pub use reconnect::{auto_test_loop, current_server_test_loop, reconnect_loop};
 pub use routing::{
-    routing_profile_activate, routing_profile_create, routing_profile_list,
-    routing_profile_remove, routing_profile_update, routing_rule_create, routing_rule_list,
-    routing_rule_remove, routing_rule_reorder, routing_rule_update,
+    routing_profile_activate, routing_profile_create, routing_profile_list, routing_profile_remove,
+    routing_profile_update, routing_rule_create, routing_rule_list, routing_rule_remove,
+    routing_rule_reorder, routing_rule_update,
 };
 pub use service_profile::{
     service_profile_create, service_profile_list, service_profile_remove, service_profile_update,
@@ -55,10 +58,6 @@ pub use subscription::{
 };
 pub(crate) use update::{update_check, update_install, update_open_releases};
 pub use version::app_version;
-pub(crate) use platform::{
-    anti_dpi_start, anti_dpi_status, anti_dpi_stop, bootstrap, child_exit_watch, platform_info,
-};
-pub use reconnect::{auto_test_loop, current_server_test_loop, reconnect_loop};
 
 /// Generic, secret-free command errors. Underlying library errors are never
 /// forwarded: reqwest messages can echo a subscription URL and its token.
@@ -148,6 +147,7 @@ pub enum ConnectionStatus {
     Disconnected,
     Connecting,
     Connected,
+    Reconnecting,
     Faulted,
 }
 
@@ -167,7 +167,8 @@ pub trait CoreHandle: Send {
 }
 
 pub trait CoreLauncher: Send + Sync {
-    fn launch(&self, snapshot: &ConfigSnapshot) -> std::result::Result<Box<dyn CoreHandle>, String>;
+    fn launch(&self, snapshot: &ConfigSnapshot)
+        -> std::result::Result<Box<dyn CoreHandle>, String>;
 
     /// Android live-core launch. `spawn_with` consumes and closes the parent's
     /// TUN fd on every path; the caller must therefore drop its own ownership
@@ -248,7 +249,10 @@ impl XrayLauncher {
     }
 
     fn binaries_dir_snapshot(&self) -> Option<PathBuf> {
-        self.binaries_dir.lock().ok().and_then(|guard| guard.clone())
+        self.binaries_dir
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     fn resolved_binary(&self) -> PathBuf {
@@ -267,7 +271,10 @@ impl XrayLauncher {
 }
 
 impl CoreLauncher for XrayLauncher {
-    fn launch(&self, snapshot: &ConfigSnapshot) -> std::result::Result<Box<dyn CoreHandle>, String> {
+    fn launch(
+        &self,
+        snapshot: &ConfigSnapshot,
+    ) -> std::result::Result<Box<dyn CoreHandle>, String> {
         if !self.resolved_binary().exists() {
             return Err("core binary unavailable".to_string());
         }
@@ -365,6 +372,18 @@ struct AppStateInner {
     /// Invalidated by settings updates that enable current-server testing; the
     /// loop discards its prior `last_started` when this generation changes.
     current_server_schedule_generation: std::sync::atomic::AtomicU64,
+    /// Session-only desired connection intent: set on a successful manual
+    /// Connect or successful live switch, cleared on disconnect/teardown.
+    /// Automatic recovery keys off this flag plus the recovery generation.
+    desired_connected: std::sync::atomic::AtomicBool,
+    /// Bumped on every desired-intent change so recovery tasks can detect a
+    /// stale snapshot and drop their stale backoff/generation token.
+    recovery_generation: std::sync::atomic::AtomicU64,
+    /// Session-only recovery backoff: consecutive failed recovery attempts
+    /// and the deadline before the next attempt is allowed. Reset on success
+    /// or when the desired intent is cleared.
+    recovery_attempts: std::sync::atomic::AtomicU32,
+    recovery_next_attempt_at: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
 
 #[derive(Clone)]
@@ -380,7 +399,13 @@ impl AppState {
         proxy: Box<dyn ProxyBackend + Send + Sync>,
         launcher: Box<dyn CoreLauncher>,
     ) -> Self {
-        Self::new_with_job(conn, config_dir, proxy, launcher, Arc::new(JobHandle::noop()))
+        Self::new_with_job(
+            conn,
+            config_dir,
+            proxy,
+            launcher,
+            Arc::new(JobHandle::noop()),
+        )
     }
 
     /// Production constructor: keeps the shared job alive for as long as the
@@ -453,6 +478,10 @@ impl AppState {
                 current_probe_cancel_tx: watch::Sender::new(false),
                 fresh_reconnect_candidates: std::sync::Mutex::new(None),
                 current_server_schedule_generation: std::sync::atomic::AtomicU64::new(0),
+                desired_connected: std::sync::atomic::AtomicBool::new(false),
+                recovery_generation: std::sync::atomic::AtomicU64::new(0),
+                recovery_attempts: std::sync::atomic::AtomicU32::new(0),
+                recovery_next_attempt_at: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -597,6 +626,80 @@ impl AppState {
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
+    /// Session-only desired-on intent. Every call bumps the recovery
+    /// generation so a recovery loop holding the previous generation can
+    /// detect that its snapshot went stale. `false` only clears the intent;
+    /// it never resets recovery backoff state (later tasks own backoff reset).
+    pub(crate) fn set_desired_connected(&self, desired: bool) -> u64 {
+        self.inner
+            .desired_connected
+            .store(desired, std::sync::atomic::Ordering::Release);
+        self.inner
+            .recovery_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    pub(crate) fn desired_connected(&self) -> bool {
+        self.inner
+            .desired_connected
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn recovery_generation(&self) -> u64 {
+        self.inner
+            .recovery_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Current consecutive recovery failure count.
+    pub(crate) fn recovery_attempts(&self) -> u32 {
+        self.inner
+            .recovery_attempts
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether a recovery attempt is allowed now (no deadline set, or due).
+    pub(crate) fn recovery_due(&self) -> bool {
+        let guard = self
+            .inner
+            .recovery_next_attempt_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.is_none_or(|deadline| tokio::time::Instant::now() >= deadline)
+    }
+
+    /// Record a failed recovery attempt: bump the count and schedule the
+    /// next attempt after the bounded delay for that count. Returns the new
+    /// delay in seconds.
+    pub(crate) fn record_recovery_failure(&self) -> u64 {
+        let attempt = self
+            .inner
+            .recovery_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let delay = crate::reconnect::recovery_delay_after_attempt(attempt);
+        let mut guard = self
+            .inner
+            .recovery_next_attempt_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(tokio::time::Instant::now() + StdDuration::from_secs(delay));
+        delay
+    }
+
+    /// Reset recovery backoff after a successful recovery connect.
+    pub(crate) fn reset_recovery_backoff(&self) {
+        self.inner
+            .recovery_attempts
+            .store(0, std::sync::atomic::Ordering::Release);
+        let mut guard = self
+            .inner
+            .recovery_next_attempt_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+
     fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
         self.inner
             .mutation_guard
@@ -646,7 +749,10 @@ pub async fn refetch_loop(state: AppState) {
             if let Ok(_permit) = state.permit() {
                 if let Err(error) = subscription::refresh_impl(&state, &sub.id).await {
                     crate::logging::debug_error("subscription_refetch", &error);
-                    crate::logging::warn_code("subscription_refetch", crate::logging::error_code(&error));
+                    crate::logging::warn_code(
+                        "subscription_refetch",
+                        crate::logging::error_code(&error),
+                    );
                 }
             }
         }
@@ -666,12 +772,22 @@ mod tests {
     use super::*;
     use crate::anti_dpi;
     use crate::commands::platform::{default_proxy, handle_exited_child};
-    use crate::commands::shared::emit_connection;
     use crate::commands::reconnect::{
-        current_server_test_tick, reconnect_target, reconnect_tick, CurrentServerSchedule,
+        current_server_test_tick, reconnect_target, reconnect_tick, recovery_tick,
+        CurrentServerSchedule,
     };
+    use crate::commands::shared::emit_connection;
+    use crate::reconnect::{next_recovery_delay, recovery_delay_after_attempt};
     use crate::storage::migrate;
     use crate::storage::models::Settings;
+
+    #[test]
+    fn connection_status_reconnecting_serializes_lowercase_and_distinct() {
+        let serialized = serde_json::to_string(&ConnectionStatus::Reconnecting).unwrap();
+        assert_eq!(serialized, "\"reconnecting\"");
+        assert_ne!(ConnectionStatus::Reconnecting, ConnectionStatus::Faulted);
+        assert_ne!(ConnectionStatus::Reconnecting, ConnectionStatus::Connected);
+    }
 
     #[test]
     fn default_proxy_reports_supported_backend_per_platform() {
@@ -679,16 +795,16 @@ mod tests {
         let proxy = default_proxy(dir.path().join("proxy_previous.json"));
         let current = proxy.current();
         #[cfg(any(windows, target_os = "linux"))]
-        assert!(current.is_ok(), "expected a working backend, got {current:?}");
+        assert!(
+            current.is_ok(),
+            "expected a working backend, got {current:?}"
+        );
         #[cfg(not(any(windows, target_os = "linux")))]
         assert!(matches!(
             current,
             Err(crate::platform::proxy::ProxyError::Unsupported)
         ));
     }
-    use crate::probe::cycle::{
-        ProbeOutcome, ProbeProgress, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult,
-    };
     use crate::commands::connection::{connect_impl, select_connect_profile};
     use crate::commands::probe::{
         apply_reconnect, candidates, missing_server_target, switch_if_current_missing,
@@ -696,10 +812,13 @@ mod tests {
     use crate::platform::proxy::{
         override_string, proxy_string, InMemoryProxy, PreviousProxy, ProxyBackend, ProxyError,
     };
+    use crate::probe::cycle::{
+        ProbeOutcome, ProbeProgress, ProbeServerEvent, ProbeServerStatus, ProbeServiceResult,
+    };
     use crate::state::{set_event_sink, RecordingEventSink};
-    use crate::{invoke_handler, COMMAND_NAMES};
     use crate::storage::models::{Profile, ServiceProfile, Subscription};
     use crate::storage::repos::{profile_repo, service_profile_repo, settings_repo};
+    use crate::{invoke_handler, COMMAND_NAMES};
 
     struct FakeLauncher {
         stopped: Arc<AtomicBool>,
@@ -937,6 +1056,263 @@ mod tests {
         );
     }
 
+    const RECOVERY_SECRET: &str = "SECRET-NONCE-9-URL";
+
+    /// Serialized form of `error` must never contain a raw secret nonce.
+    fn assert_no_secret_in_error(error: &CommandError) {
+        let serialized = serde_json::to_value(error).expect("serialize error");
+        let text = format!("{serialized} {}", error.to_string());
+        assert!(!text.contains(RECOVERY_SECRET), "{text}");
+        assert!(!text.contains("://"), "{text}");
+        assert!(!text.contains("config"), "{text}");
+    }
+
+    #[test]
+    fn recovery_allowed_codes_are_stable_and_secret_free() {
+        let allowed: &[(CommandError, &str)] = &[
+            (CommandError::ConnectionBusy, "connection_busy"),
+            (CommandError::Storage, "storage"),
+            (CommandError::Proxy, "proxy"),
+            (CommandError::Core, "core"),
+            (CommandError::NotFound, "not_found"),
+            (CommandError::InvalidInput, "invalid_input"),
+        ];
+        for (error, expected) in allowed {
+            assert_eq!(crate::logging::error_code(error), *expected);
+            assert_eq!(error.code(), *expected);
+            assert_no_secret_in_error(error);
+        }
+    }
+
+    #[test]
+    fn recovery_reconnect_failure_uses_existing_command_error_mapping() {
+        // rusqlite / supervisor errors map to generic codes, never raw text.
+        let storage = CommandError::from(rusqlite::Error::InvalidQuery);
+        assert_eq!(storage, CommandError::Storage);
+        assert_eq!(storage.code(), "storage");
+        assert_no_secret_in_error(&storage);
+        // Display text is fixed per variant, never appended with URL/config.
+        for error in [
+            CommandError::Core,
+            CommandError::Proxy,
+            CommandError::NotFound,
+            CommandError::Storage,
+            CommandError::ConnectionBusy,
+        ] {
+            let display = error.to_string();
+            assert!(!display.contains(RECOVERY_SECRET), "{display}");
+            assert!(!display.contains("://"), "{display}");
+            assert!(!display.contains("failed to"), "{display}");
+            assert!(!display.contains("C:\\"), "{display}");
+        }
+    }
+
+    #[test]
+    fn recovery_reconnecting_payload_contains_only_safe_fields() {
+        let payload = ConnectionStatePayload {
+            status: ConnectionStatus::Reconnecting,
+            profile_id: Some("p-1".to_string()),
+            proxy_port: None,
+        };
+        let value = serde_json::to_value(&payload).expect("serialize payload");
+        let object = value.as_object().expect("payload object");
+        let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, ["profileId", "proxyPort", "status"]);
+        let text = value.to_string();
+        assert!(!text.contains(RECOVERY_SECRET), "{text}");
+        assert!(!text.contains("://"), "{text}");
+        assert!(!text.contains("config"), "{text}");
+        assert!(!text.contains("url"), "{text}");
+        assert!(!text.contains("token"), "{text}");
+        assert_eq!(text.contains("reconnecting"), true);
+    }
+
+    #[test]
+    fn recovery_log_sites_use_stable_codes_only() {
+        // Source audit scoped to recovery_tick: every log call in the body
+        // must be a stable-code site (warn_code/debug_code with a
+        // CommandError .code()/error_code value, or debug_error on the typed
+        // CommandError). Whitespace is collapsed first so multi-line calls
+        // (e.g. debug_code(\n "recovery_loop",\n ...code())) cannot evade
+        // the per-line checks, and every recovery_loop site must be present.
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let reconnect_src =
+            std::fs::read_to_string(root.join("commands/reconnect.rs")).expect("reconnect.rs");
+        let recovery_body = reconnect_src
+            .split("pub(crate) async fn recovery_tick")
+            .nth(1)
+            .expect("recovery_tick body")
+            .split("pub async fn reconnect_loop")
+            .next()
+            .expect("recovery_tick end");
+        let flat: String = recovery_body.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        // Required stable-code sites on contention / missing / storage.
+        for required in [
+            "debug_code( \"recovery_loop\", CommandError::ConnectionBusy.code(), )",
+            "debug_code( \"recovery_loop\", CommandError::NotFound.code(), )",
+            "warn_code(\"recovery_loop\", CommandError::Storage.code());",
+            "warn_code( \"recovery_loop\", CommandError::Storage.code(), );",
+        ] {
+            assert!(
+                flat.contains(required),
+                "missing stable recovery log site: {required}"
+            );
+        }
+        assert_eq!(
+            flat.matches("CommandError::NotFound.code()").count(),
+            2,
+            "missing-target and ineligible-target sites both use not_found"
+        );
+        assert_eq!(
+            flat.matches("CommandError::Storage.code()").count(),
+            3,
+            "settings, target-selection and eligibility storage sites"
+        );
+        // Exactly the permit-contention debug site uses connection_busy.
+        assert_eq!(
+            flat.matches("CommandError::ConnectionBusy.code()").count(),
+            1
+        );
+
+        // Every log call in the body is one of the three safe forms, and no
+        // call interpolates target/profile/URL/config data. Scan each call
+        // from its opening paren to the matching close (nesting-aware).
+        let mut sites = 0usize;
+        let bytes = flat.as_bytes();
+        let mut idx = 0usize;
+        while idx < flat.len() {
+            let hit = ["warn_code(", "debug_code(", "debug_error("]
+                .iter()
+                .filter_map(|needle| flat[idx..].find(needle).map(|pos| (pos, *needle)))
+                .min_by_key(|(pos, _)| *pos);
+            let Some((pos, needle)) = hit else { break };
+            let start = idx + pos;
+            let open = start + needle.len() - 1;
+            let mut depth = 0i32;
+            let mut end = open;
+            while end < bytes.len() {
+                match bytes[end] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                end += 1;
+            }
+            assert!(end < bytes.len(), "unbalanced log call at {start}");
+            let call = &flat[start..=end];
+            sites += 1;
+            assert!(
+                call.contains(".code()")
+                    || call.contains("error_code(")
+                    || call.starts_with("debug_error("),
+                "log call must carry a stable code or typed error only: {call}"
+            );
+            for forbidden in ["target", "profile_id", "format!", "://", "config"] {
+                assert!(
+                    !call.contains(forbidden),
+                    "log call must not carry {forbidden}: {call}"
+                );
+            }
+            assert!(
+                call.contains("\"recovery_loop\""),
+                "log call must use the recovery_loop operation label: {call}"
+            );
+            idx = end + 1;
+        }
+        assert_eq!(sites, 8, "expected 8 recovery_tick log sites, found {sites}");
+        // No raw interpolation of the chosen target anywhere in the body.
+        assert!(
+            !flat.contains("target}"),
+            "recovery code must not interpolate target into logs"
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_failed_connect_never_surfaces_raw_native_text() {
+        // Target exists on disk but a failing launcher makes connect_impl
+        // return a generic Core error; recovery_tick must swallow it into a
+        // bounded failure (false) and keep status retryable, never leaking
+        // the launcher's raw message (which here embeds a URL/config nonce).
+        struct SecretFailingLauncher;
+        impl CoreLauncher for SecretFailingLauncher {
+            fn launch(
+                &self,
+                _snapshot: &ConfigSnapshot,
+            ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+                Err(format!(
+                    "native launch failed for https://x/?t={RECOVERY_SECRET} config {{}}"
+                ))
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(SecretFailingLauncher),
+        );
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        let ok = recovery_tick(&state, generation).await;
+        assert!(!ok, "failing launcher must not report recovery success");
+        let status = runtime_status(&state).await;
+        assert_ne!(status, ConnectionStatus::Reconnecting);
+        assert_eq!(state.recovery_attempts(), 1);
+        // The generic mapping: connect_impl discards launcher text as Core.
+        let core = CommandError::Core;
+        assert_eq!(crate::logging::error_code(&core), "core");
+        assert_no_secret_in_error(&core);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn recovery_target_missing_logs_stable_code_only() {
+        // No present+enabled profiles: select_connect_profile returns None,
+        // recovery_tick returns false without emitting Reconnecting, and the
+        // only stable code that could surface is not_found/storage.
+        let state = recovery_state_with(true);
+        {
+            let conn = state.inner.conn.lock().await;
+            conn.execute("UPDATE profiles SET present = 0 WHERE 1=1", [])
+                .expect("mark all absent");
+        }
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(
+            &state,
+            ConnectionStatus::Faulted,
+            Some("p-missing-secret"),
+        )
+        .await;
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+        // Status payload must not echo the missing id as a new error text.
+        let runtime = state.inner.runtime.lock().await;
+        let payload = serde_json::to_value(&runtime.connection).expect("payload");
+        assert_eq!(payload["status"], json!("faulted"));
+        let text = payload.to_string();
+        assert!(!text.contains("://"), "{text}");
+        assert!(!text.contains("config"), "{text}");
+        // not_found is the existing code connect_impl would map a missing
+        // profile to; recovery suppresses it to a skip. Pin the mapping.
+        assert_eq!(CommandError::NotFound.code(), "not_found");
+        assert_no_secret_in_error(&CommandError::NotFound);
+        assert_no_secret_in_error(&CommandError::Storage);
+    }
+
     #[test]
     fn connect_remote_uses_best_eligible() {
         let conn = seeded_conn();
@@ -1022,11 +1398,9 @@ mod tests {
             .expect("select by id")
             .expect("present enabled profile selected by id");
         assert_eq!(chosen.id, "p-slow");
-        assert!(
-            select_connect_profile(&conn, Some("missing".to_string()))
-                .expect("select by id")
-                .is_none()
-        );
+        assert!(select_connect_profile(&conn, Some("missing".to_string()))
+            .expect("select by id")
+            .is_none());
     }
 
     #[tokio::test]
@@ -1087,6 +1461,428 @@ mod tests {
                 stopped: Arc::new(AtomicBool::new(false)),
             }),
         )
+    }
+
+    #[test]
+    fn desired_connected_defaults_to_false_with_generation_zero() {
+        let state = state_with_fake_launcher();
+        assert!(!state.desired_connected());
+        assert_eq!(state.recovery_generation(), 0);
+    }
+
+    #[test]
+    fn desired_connected_set_true_sets_intent_and_increments_generation() {
+        let state = state_with_fake_launcher();
+        let generation = state.set_desired_connected(true);
+        assert!(state.desired_connected());
+        assert_eq!(generation, 1);
+        assert_eq!(state.recovery_generation(), 1);
+    }
+
+    #[test]
+    fn desired_connected_set_false_clears_intent_and_increments_generation() {
+        let state = state_with_fake_launcher();
+        state.set_desired_connected(true);
+        let generation = state.set_desired_connected(false);
+        assert!(!state.desired_connected());
+        assert_eq!(generation, 2);
+        assert_eq!(state.recovery_generation(), 2);
+    }
+
+    #[test]
+    fn desired_connected_repeated_set_false_invalidates_generation_once_per_call() {
+        let state = state_with_fake_launcher();
+        for _ in 0..3 {
+            state.set_desired_connected(false);
+        }
+        assert!(!state.desired_connected());
+        assert_eq!(state.recovery_generation(), 3);
+    }
+
+    fn recovery_state_with(flag: bool) -> AppState {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        std::mem::forget(dir);
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = flag;
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        AppState::new(
+            conn,
+            PathBuf::new(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        )
+    }
+
+    async fn set_runtime_status(state: &AppState, status: ConnectionStatus, profile: Option<&str>) {
+        let mut runtime = state.inner.runtime.lock().await;
+        runtime.connection.status = status;
+        runtime.connection.profile_id = profile.map(str::to_string);
+    }
+
+    async fn runtime_status(state: &AppState) -> ConnectionStatus {
+        state.inner.runtime.lock().await.connection.status
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_desired_off() {
+        let state = recovery_state_with(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        assert!(!recovery_tick(&state, state.recovery_generation()).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_instant_failover_disabled() {
+        let state = recovery_state_with(false);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[tokio::test]
+    async fn recovery_attempts_on_faulted_and_resets_on_success() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            settings.local_proxy_port = i64::from(port);
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        state.record_recovery_failure();
+        assert_eq!(state.recovery_attempts(), 1);
+        // Backoff deadline is in the future: tick must skip without reset.
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 1);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+        state.reset_recovery_backoff();
+        assert!(
+            recovery_tick(&state, generation).await,
+            "recovery should connect"
+        );
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Connected);
+        assert_eq!(state.recovery_attempts(), 0);
+        assert!(state.desired_connected());
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_connected_or_connecting() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Connected, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+        set_runtime_status(&state, ConnectionStatus::Connecting, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_when_permit_held_without_reset() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        let _permit = state.connection_permit().expect("connection permit");
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_stale_generation_after_disconnect() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        let _ = state.set_desired_connected(false);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+    }
+
+    #[tokio::test]
+    async fn manual_disconnect_clears_desired_and_bumps_generation_before_teardown() {
+        let state = recovery_state_with(true);
+        let scheduled_generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        // Mirror the `connection_disconnect` command: permit first, revoke
+        // intent, then teardown. The already-scheduled recovery generation
+        // must be stale before teardown runs.
+        let payload = {
+            let _permit = state.connection_permit().expect("manual disconnect permit");
+            let cleared_generation = state.set_desired_connected(false);
+            assert!(
+                cleared_generation > scheduled_generation,
+                "manual Disconnect must bump the recovery generation"
+            );
+            assert!(
+                !state.desired_connected(),
+                "manual Disconnect must clear desired-on before teardown"
+            );
+            crate::commands::connection::disconnect_impl(&state)
+                .await
+                .expect("disconnect teardown")
+        };
+        assert_ne!(
+            payload.status,
+            ConnectionStatus::Reconnecting,
+            "manual Disconnect must never yield Reconnecting"
+        );
+        assert_eq!(payload.status, ConnectionStatus::Disconnected);
+        assert!(
+            !recovery_tick(&state, scheduled_generation).await,
+            "scheduled recovery tick must skip the stale generation"
+        );
+        assert_eq!(
+            runtime_status(&state).await,
+            ConnectionStatus::Disconnected,
+            "stale tick must not revive the connection or emit Reconnecting"
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnect_permit_precedence_recovery_try_permit_skips_when_manual_held() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        let manual_permit = state.connection_permit().expect("manual permit");
+        assert!(
+            state.try_connection_permit().is_none(),
+            "recovery try_connection_permit must lose to a held manual permit"
+        );
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Faulted);
+        drop(manual_permit);
+
+        assert!(
+            state.try_connection_permit().is_some(),
+            "recovery permit must be free again after the manual permit drops"
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_permit_held_blocks_manual_permit_with_busy_no_deadlock() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        // Acquire the same slot recovery uses (try_connection_permit) and pin
+        // that the manual connect/disconnect API returns ConnectionBusy
+        // instead of blocking (no deadlock) while recovery holds the slot.
+        let _recovery_permit = state
+            .try_connection_permit()
+            .expect("recovery permit must be acquirable");
+        assert_eq!(
+            state.connection_permit().err(),
+            Some(CommandError::ConnectionBusy),
+            "manual permit must surface busy, never block, while recovery holds the slot"
+        );
+        // Recovery tick itself must also skip while its own slot is held.
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+        drop(_recovery_permit);
+
+        // After release the manual permit is available again (no deadlock).
+        assert!(
+            state.connection_permit().is_ok(),
+            "manual permit must reacquire after the recovery slot frees"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_cleanup_clears_desired_on_and_bumps_generation() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        crate::lifecycle::cleanup(&state, None).await;
+
+        assert!(
+            !state.desired_connected(),
+            "tray/updater shared cleanup must clear desired-on"
+        );
+        assert!(
+            state.recovery_generation() > generation,
+            "cleanup must invalidate a scheduled recovery generation"
+        );
+        assert!(
+            !recovery_tick(&state, generation).await,
+            "stale recovery tick must skip after shutdown cleanup"
+        );
+        assert_ne!(runtime_status(&state).await, ConnectionStatus::Reconnecting);
+    }
+
+    #[tokio::test]
+    async fn tray_exit_cleanup_skips_teardown_when_manual_permit_held() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Connected, Some("p-1")).await;
+
+        // Manual connect holds the connection slot; tray Exit cleanup must
+        // still clear desired-on (so no recovery restarts) but skip teardown
+        // instead of stealing the slot or deadlocking. The still-owned core
+        // is covered by the Job Object as the process exits.
+        let _manual = state.connection_permit().expect("manual permit");
+        crate::lifecycle::cleanup(&state, None).await;
+        assert!(!state.desired_connected());
+        assert!(state.recovery_generation() > generation);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Connected);
+        assert!(!recovery_tick(&state, generation).await);
+    }
+
+    #[tokio::test]
+    async fn updater_cleanup_with_held_permit_runs_teardown() {
+        let state = recovery_state_with(true);
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Connected, Some("p-1")).await;
+
+        // Updater install already owns every domain guard; handing its held
+        // connection permit to cleanup runs teardown without self-deadlock.
+        let permit = state.connection_permit().expect("updater-held permit");
+        crate::lifecycle::cleanup(&state, Some(permit)).await;
+        assert!(!state.desired_connected());
+        assert!(state.recovery_generation() > generation);
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Disconnected);
+        assert!(!recovery_tick(&state, generation).await);
+    }
+
+    #[tokio::test]
+    async fn recovery_early_connect_error_restores_retryable_status_and_retries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            // Port 0 makes connect_impl fail early (InvalidInput) after
+            // recovery_tick has already emitted Reconnecting.
+            settings.local_proxy_port = 0;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let generation = state.set_desired_connected(true);
+        set_runtime_status(&state, ConnectionStatus::Faulted, Some("p-1")).await;
+
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(
+            runtime_status(&state).await,
+            ConnectionStatus::Faulted,
+            "early connect error must leave retryable Faulted, not Reconnecting"
+        );
+        assert_eq!(state.recovery_attempts(), 1);
+        assert!(!state.recovery_due(), "backoff deadline must be recorded");
+
+        // Make the next tick due with a valid port and prove it re-attempts.
+        {
+            let conn = state.inner.conn.lock().await;
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.local_proxy_port = i64::from(port);
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        state.reset_recovery_backoff();
+        assert!(
+            recovery_tick(&state, generation).await,
+            "later tick must re-attempt and connect"
+        );
+        assert_eq!(runtime_status(&state).await, ConnectionStatus::Connected);
+        assert_eq!(state.recovery_attempts(), 0);
+    }
+
+    #[test]
+    fn recovery_backoff_monotonic_and_capped_state() {
+        let state = state_with_fake_launcher();
+        let mut previous = 0u64;
+        for _ in 0..10 {
+            let delay = state.record_recovery_failure();
+            assert!(delay >= previous, "delay must be monotonic");
+            assert!(delay <= 60);
+            previous = delay;
+        }
+        assert_eq!(previous, 60);
+        assert!(!state.recovery_due());
+        state.reset_recovery_backoff();
+        assert_eq!(state.recovery_attempts(), 0);
+        assert!(state.recovery_due());
+        assert_eq!(recovery_delay_after_attempt(0), 1);
+        assert_eq!(next_recovery_delay(u64::MAX), 60);
+    }
+
+    #[tokio::test]
+    async fn desired_connected_set_by_manual_connect_cleared_by_disconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.local_proxy_port = i64::from(port);
+            settings.system_proxy_enabled = false;
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        assert!(!state.desired_connected());
+
+        // Manual Connect: permit + connect path (the connection_connect
+        // command delegates to connect_impl).
+        {
+            let _permit = state.connection_permit().expect("connection permit");
+            connect_impl(&state, Some("p-1".to_string()))
+                .await
+                .expect("manual connect");
+        }
+        assert!(
+            state.desired_connected(),
+            "successful manual Connect must set desired-on"
+        );
+
+        // Manual Disconnect clears the intent (the connection_disconnect
+        // command clears after acquiring the permit, before teardown).
+        {
+            let _permit = state.connection_permit().expect("connection permit");
+            state.set_desired_connected(false);
+            crate::commands::connection::disconnect_impl(&state)
+                .await
+                .expect("disconnect");
+        }
+        assert!(
+            !state.desired_connected(),
+            "manual Disconnect must clear desired-on"
+        );
     }
 
     async fn enable_current_server_test(state: &AppState, interval_seconds: i64) {
@@ -1442,11 +2238,9 @@ mod tests {
         }
 
         let _permit = state.permit().expect("permit");
-        assert!(
-            handle_exited_child(&state)
-                .await
-                .expect("child exit transition")
-        );
+        assert!(handle_exited_child(&state)
+            .await
+            .expect("child exit transition"));
 
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.status, ConnectionStatus::Faulted);
@@ -1455,6 +2249,325 @@ mod tests {
         assert!(runtime.config_path.is_none());
         assert_eq!(runtime.proxy.current().expect("restored proxy"), original);
         assert!(!config_path.exists());
+    }
+
+    /// Connected child_exit fixture: exited fake child, proxy applied,
+    /// temp config on disk. Caller sets desired-on/scenario before exit.
+    async fn child_exit_fixture(
+        flag: bool,
+        desired_on: bool,
+    ) -> (
+        tempfile::TempDir,
+        AppState,
+        Arc<RecordingEventSink>,
+        PathBuf,
+        PreviousProxy,
+        TcpListener,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = flag;
+            settings.system_proxy_enabled = false;
+            settings.local_proxy_port = i64::from(port);
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let recorder = Arc::new(RecordingEventSink::new());
+        set_event_sink(recorder.clone());
+        if desired_on {
+            state.set_desired_connected(true);
+        }
+        let config_path = prepare_connected_child(
+            &state,
+            "p-1",
+            original.clone(),
+            port,
+            Box::new(FakeHandle {
+                exited: true,
+                stopped: Arc::new(AtomicBool::new(false)),
+            }),
+        )
+        .await;
+        recorder.events();
+        (dir, state, recorder, config_path, original, listener)
+    }
+
+    fn connection_statuses(recorder: &RecordingEventSink) -> Vec<String> {
+        recorder
+            .events()
+            .into_iter()
+            .filter(|(event, _)| event == "connection-state")
+            .map(|(_, payload)| payload["status"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn child_exit_teardown_hold_races_disconnect_serializes_once() {
+        let (_dir, state, recorder, config_path, original, _listener) =
+            child_exit_fixture(true, true).await;
+        let generation = state.recovery_generation();
+        assert!(state.desired_connected(), "fixture must be desired-on");
+
+        // Side A: child-exit handler wins the connection slot and owns the rule-22
+        // teardown (proxy restore, config removal, Faulted emission).
+        let child_permit = state.connection_permit().expect("child-exit permit");
+        assert!(handle_exited_child(&state).await.expect("child exit"));
+        drop(child_permit);
+
+        // Side B (same test, sequenced): the manual disconnect permit is
+        // acquirable immediately after the child-exit permit drops; its
+        // teardown is idempotent — child already gone, proxy already restored,
+        // config already removed — and it wins the terminal status with no
+        // later yellow/reconnect.
+        let manual_permit = state.connection_permit().expect("manual permit after child-exit");
+        let _ = state.set_desired_connected(false);
+        let payload = crate::commands::connection::disconnect_impl(&state)
+            .await
+            .expect("disconnect teardown after child-exit");
+        drop(manual_permit);
+
+        assert_eq!(payload.status, ConnectionStatus::Disconnected);
+        {
+            let runtime = state.inner.runtime.lock().await;
+            assert_eq!(runtime.connection.status, ConnectionStatus::Disconnected);
+            assert!(runtime.child.is_none());
+            assert!(runtime.previous.is_none());
+            assert!(runtime.config_path.is_none());
+            assert_eq!(runtime.proxy.current().expect("restored proxy"), original);
+        }
+        assert!(!config_path.exists(), "config removed exactly once");
+
+        let statuses = connection_statuses(&recorder);
+        assert_eq!(
+            statuses,
+            vec!["faulted".to_string(), "disconnected".to_string()],
+            "child-exit owns rule-22 teardown, manual disconnect owns final state"
+        );
+        assert!(!statuses.iter().any(|status| status == "reconnecting"));
+        assert!(!recovery_tick(&state, generation).await);
+        assert_eq!(state.recovery_attempts(), 0);
+    }
+
+    /// Counting launcher: every launched handle shares a single `exited` flag,
+    /// so stopping an old core marks it exited while the replacement stays live.
+    struct CountingHandle {
+        live: Arc<AtomicUsize>,
+        exited: bool,
+    }
+
+    impl CoreHandle for CountingHandle {
+        fn stop(&mut self) -> std::result::Result<(), String> {
+            self.exited = true;
+            self.live.fetch_sub(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn try_wait(&mut self) -> std::result::Result<bool, String> {
+            Ok(self.exited)
+        }
+    }
+
+    struct CountingLauncher {
+        live: Arc<AtomicUsize>,
+        spawned: Arc<AtomicUsize>,
+    }
+
+    impl CoreLauncher for CountingLauncher {
+        fn launch(
+            &self,
+            _snapshot: &ConfigSnapshot,
+        ) -> std::result::Result<Box<dyn CoreHandle>, String> {
+            self.live.fetch_add(1, Ordering::SeqCst);
+            self.spawned.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(CountingHandle {
+                live: self.live.clone(),
+                exited: false,
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_switch_single_live_child_no_orphan() {
+        let live = Arc::new(AtomicUsize::new(0));
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let conn = conn_with_profiles();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.reconnect_instant_on_failed_test = true;
+            settings.system_proxy_enabled = false;
+            settings.local_proxy_port = i64::from(port);
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(PreviousProxy::Direct)),
+            Box::new(CountingLauncher {
+                live: live.clone(),
+                spawned: spawned.clone(),
+            }),
+        );
+        // Live connection to p-1 whose fake core has already exited: child-exit
+        // teardown runs first (rule 22), leaving zero live cores.
+        let _ = prepare_connected(
+            &state,
+            "p-1",
+            PreviousProxy::Direct,
+            port,
+            Arc::new(AtomicBool::new(false)),
+            true,
+        )
+        .await;
+        {
+            let _permit = state.connection_permit().expect("child-exit permit");
+            assert!(handle_exited_child(&state).await.expect("child exit"));
+        }
+        assert_eq!(live.load(Ordering::SeqCst), 0, "teardown leaves no live core");
+
+        // Recovery reconnects within its own permit; connect_impl stops the
+        // (absent) old child and spawns exactly one replacement.
+        let generation = state.set_desired_connected(true);
+        assert!(recovery_tick(&state, generation).await);
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "exactly one live core after recovery"
+        );
+        assert_eq!(
+            spawned.load(Ordering::SeqCst),
+            1,
+            "recovery spawns one replacement core"
+        );
+
+        // Second recovery tick while Connected must not spawn another core.
+        assert!(!recovery_tick(&state, state.recovery_generation()).await);
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "no second live core after repeated tick"
+        );
+        assert_eq!(
+            spawned.load(Ordering::SeqCst),
+            1,
+            "stop_child before spawn prevents orphan cores"
+        );
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
+        assert!(runtime.child.is_some());
+    }
+
+    #[tokio::test]
+    async fn child_exit_desired_off_emits_faulted_without_reconnecting() {
+        let (_dir, state, recorder, config_path, original, _listener) =
+            child_exit_fixture(false, false).await;
+        let _permit = state.permit().expect("permit");
+        assert!(handle_exited_child(&state).await.expect("child exit"));
+        drop(_permit);
+        assert_eq!(connection_statuses(&recorder), vec!["faulted".to_string()]);
+        assert!(
+            !recovery_tick(&state, state.recovery_generation()).await,
+            "desired-off must not recover"
+        );
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Faulted);
+        assert!(runtime.child.is_none() && runtime.previous.is_none());
+        assert!(runtime.config_path.is_none());
+        assert_eq!(runtime.proxy.current().expect("restored proxy"), original);
+        assert!(!config_path.exists());
+        drop(runtime);
+        assert_eq!(connection_statuses(&recorder), vec!["faulted".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn child_exit_desired_on_flag_true_recovers_after_faulted() {
+        let (_dir, state, recorder, config_path, original, _listener) =
+            child_exit_fixture(true, true).await;
+        let generation = state.recovery_generation();
+        {
+            let _permit = state.permit().expect("permit");
+            assert!(handle_exited_child(&state).await.expect("child exit"));
+        }
+        assert_eq!(
+            connection_statuses(&recorder),
+            vec!["faulted".to_string()],
+            "child-exit handler must never emit yellow itself"
+        );
+        // Recovery observes Faulted only after teardown restored proxy/config.
+        assert!(!config_path.exists());
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.proxy.current().expect("restored proxy"), original);
+        drop(runtime);
+        assert!(
+            recovery_tick(&state, generation).await,
+            "recovery should reconnect after teardown"
+        );
+        let statuses = connection_statuses(&recorder);
+        assert_eq!(statuses.first().map(String::as_str), Some("faulted"));
+        assert!(
+            statuses
+                .iter()
+                .any(|status| status == "reconnecting"),
+            "recovery must emit reconnecting before its attempt: {statuses:?}"
+        );
+        assert_eq!(statuses.last().map(String::as_str), Some("connected"));
+        assert!(state.desired_connected());
+    }
+
+    #[tokio::test]
+    async fn child_exit_desired_on_flag_false_stays_faulted() {
+        let (_dir, state, recorder, _config_path, _original, _listener) =
+            child_exit_fixture(false, true).await;
+        let generation = state.recovery_generation();
+        {
+            let _permit = state.permit().expect("permit");
+            assert!(handle_exited_child(&state).await.expect("child exit"));
+        }
+        assert!(
+            !recovery_tick(&state, generation).await,
+            "flag off must not recover repeatedly"
+        );
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.status, ConnectionStatus::Faulted);
+        drop(runtime);
+        assert_eq!(connection_statuses(&recorder), vec!["faulted".to_string()]);
+        assert!(state.desired_connected(), "fault must not clear desired-on");
+    }
+
+    #[tokio::test]
+    async fn child_exit_manual_disconnect_takes_precedence_over_recovery() {
+        let (_dir, state, recorder, _config_path, _original, _listener) =
+            child_exit_fixture(true, true).await;
+        let stale_generation = state.recovery_generation();
+        // Manual Disconnect clears desired-on before teardown can schedule
+        // recovery; a tick holding the old generation must skip.
+        state.set_desired_connected(false);
+        assert!(
+            !recovery_tick(&state, stale_generation).await,
+            "stale generation after manual disconnect must skip"
+        );
+        assert!(!state.desired_connected());
+        assert!(
+            !connection_statuses(&recorder)
+                .iter()
+                .any(|status| status == "reconnecting")
+        );
     }
 
     fn conn_with_profiles() -> Connection {
@@ -1633,7 +2746,8 @@ mod tests {
         );
         let unreachable_service = done_event("p-best", Some(10), &[("svc-active", false)]);
         assert_eq!(
-            missing_server_target(&conn, Some("p-gone"), &unreachable_service).expect("select target"),
+            missing_server_target(&conn, Some("p-gone"), &unreachable_service)
+                .expect("select target"),
             None
         );
     }
@@ -1664,8 +2778,17 @@ mod tests {
         )
         .expect("insert service profile");
         profile_repo::set_result(&conn, "p-1", Some(5), false, Utc::now()).expect("seed result");
-        profile_repo::upsert_service_result(&conn, "p-1", "svc-active", false, Some(5), None, None, Utc::now())
-            .expect("seed failed service result");
+        profile_repo::upsert_service_result(
+            &conn,
+            "p-1",
+            "svc-active",
+            false,
+            Some(5),
+            None,
+            None,
+            Utc::now(),
+        )
+        .expect("seed failed service result");
 
         let event = done_event("p-best", Some(10), &[("svc-active", true)]);
         assert_eq!(
@@ -1716,7 +2839,10 @@ mod tests {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-            assert!(runtime.last_switch.is_none(), "cooldown must not be touched");
+            assert!(
+                runtime.last_switch.is_none(),
+                "cooldown must not be touched"
+            );
         }
         assert_eq!(
             proxy.state(),
@@ -1831,8 +2957,15 @@ mod tests {
                 stopped: stopped.clone(),
             }),
         );
-        let old_config =
-            prepare_connected(&state, "p-1", original.clone(), port, stopped.clone(), false).await;
+        let old_config = prepare_connected(
+            &state,
+            "p-1",
+            original.clone(),
+            port,
+            stopped.clone(),
+            false,
+        )
+        .await;
 
         {
             let _permit = state.permit().expect("permit");
@@ -1851,10 +2984,13 @@ mod tests {
         );
         assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
         assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-        assert_eq!(runtime.proxy.current().expect("current proxy"), PreviousProxy::Manual {
-            server: proxy_string(port),
-            override_list: override_string(&[]),
-        });
+        assert_eq!(
+            runtime.proxy.current().expect("current proxy"),
+            PreviousProxy::Manual {
+                server: proxy_string(port),
+                override_list: override_string(&[]),
+            }
+        );
         assert!(runtime.child.is_some());
     }
 
@@ -1888,7 +3024,15 @@ mod tests {
                 samples: samples.clone(),
             }),
         );
-        prepare_connected(&state, "p-1", original.clone(), port, stopped.clone(), false).await;
+        prepare_connected(
+            &state,
+            "p-1",
+            original.clone(),
+            port,
+            stopped.clone(),
+            false,
+        )
+        .await;
 
         {
             let _permit = state.permit().expect("permit");
@@ -2223,7 +3367,15 @@ mod tests {
                 stopped: stopped.clone(),
             }),
         );
-        prepare_connected(&state, "p-gone", original.clone(), port, stopped.clone(), false).await;
+        prepare_connected(
+            &state,
+            "p-gone",
+            original.clone(),
+            port,
+            stopped.clone(),
+            false,
+        )
+        .await;
         {
             let mut runtime = state.inner.runtime.lock().await;
             runtime.last_switch = None;
@@ -2259,7 +3411,10 @@ mod tests {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.status, ConnectionStatus::Connected);
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
-            assert!(runtime.last_switch.is_none(), "absent recovery must not touch cooldown");
+            assert!(
+                runtime.last_switch.is_none(),
+                "absent recovery must not touch cooldown"
+            );
         }
         assert_eq!(restores.load(Ordering::SeqCst), 0, "must not restore proxy");
         assert!(stopped.load(Ordering::SeqCst), "old core must be stopped");
@@ -2300,7 +3455,8 @@ mod tests {
             server: "proxy.example:8080".to_string(),
             override_list: "<local>;intranet".to_string(),
         };
-        let (state, restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        let (state, restores, _stopped) =
+            state_connected_to_absent(conn, dir.path(), port, &original).await;
 
         assert!(reconnect_tick(&state).await);
         {
@@ -2334,7 +3490,8 @@ mod tests {
             server: "proxy.example:8080".to_string(),
             override_list: "<local>;intranet".to_string(),
         };
-        let (state, restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        let (state, restores, _stopped) =
+            state_connected_to_absent(conn, dir.path(), port, &original).await;
 
         assert!(!reconnect_tick(&state).await);
         let runtime = state.inner.runtime.lock().await;
@@ -2362,7 +3519,8 @@ mod tests {
             server: "proxy.example:8080".to_string(),
             override_list: "<local>;intranet".to_string(),
         };
-        let (state, _restores, _stopped) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        let (state, _restores, _stopped) =
+            state_connected_to_absent(conn, dir.path(), port, &original).await;
         let _permit = state.connection_permit().expect("hold connection permit");
 
         assert!(!reconnect_tick(&state).await);
@@ -2452,7 +3610,9 @@ mod tests {
             let runtime = state.inner.runtime.lock().await;
             assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
             assert!(
-                runtime.last_switch.is_some_and(|value| value > decision_now),
+                runtime
+                    .last_switch
+                    .is_some_and(|value| value > decision_now),
                 "switch timestamp must be newer than the decision timestamp"
             );
         }

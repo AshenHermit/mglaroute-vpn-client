@@ -93,8 +93,10 @@ Server probe details pass implemented: each service result stores a safe failure
 code, fixed reason, and per-service latency; fresh samples persist in SQLite
 through `PRAGMA user_version = 6` (v5→v6 additive columns), while legacy rows
 remain renderable without invented values. The server details dialog shows an
-`Availability` section with overall state, delay, last check time, and one row
-per enabled service (name, latency, `ok`/`failed`, reason). No in-dialog retest.
+`Availability` section: overall state is `ok` only when every service result
+is reachable, `failed` otherwise, `not tested yet` when there are no service
+results and no `checkedAt`; plus delay, last check time, and one row per
+enabled service (name, latency, `ok`/`failed`, reason). No in-dialog retest.
 Design (status `accepted`):
 `docs/superpowers/specs/2026-12-09-server-probe-details-design.md`. Plan:
 `docs/superpowers/plans/2026-12-09-server-probe-details.md`.
@@ -435,9 +437,15 @@ docs/superpowers/specs/   design docs
   whole-body base64 (standard + URL-safe) → plain lines. MVP URI schemes:
   `vmess://` (legacy base64 JSON), `vless://`, `ss://` (SIP002 + legacy), `trojan://`.
   Bad lines skipped and counted. Dedup by exact link. `server_id` = stable hash of link.
-- Real delay matches v2rayN: temporary xray core, `mixed` inbound on free loopback port,
+- Real delay follows v2rayN probe shape, then aggregates: temporary xray core, `mixed` inbound on free loopback port,
   2 HTTP GETs to ping URL (default `https://www.google.com/generate_204`) through explicit
-  loopback proxy, min positive ms. Service URL check = 2xx on **all** URLs of a profile,
+  loopback proxy. Final delay = median over positive ping samples plus one aggregate
+  latency per enabled reachable service profile; failed ping attempts and failed/timeout
+  service outcomes are excluded, even counts use integer floor-average (`u64`, no floats),
+  and no positive ping yields `None` regardless of passing services. Failed/timeout services
+  still make the server unreachable. UI labels stay `Delay`/`Latency`; no contract field,
+  sample-array column or migration is added — legacy `profiles.latency_ms` values remain
+  final until the next probe. Service URL check = 2xx on **all** URLs of a profile,
   through same proxy session; no OS-proxy fallback. Probe is a **parallel mixed** run:
   one temporary core per server via `buffer_unordered(test_concurrency)`, independent
   of the live connection (running a test never touches system proxy or the working core).
@@ -515,16 +523,22 @@ docs/superpowers/specs/   design docs
 - Service probe detail codes are safe and fixed: `empty_urls`, `proxy_config`, `client_config`, `request_failed`, `http_status`, `body_too_short`, `timeout`, `core_error` (temporary probe core failure) and `not_tested` (no saved result). No URL, body, native error text or config enters events, SQLite detail columns or the dialog. `Profile.serviceResults` is optional; the dialog renders only stored/present data.
 - Reconnect decision loop runs every 1 s and reads persisted probe results only;
   it starts no new probe cores. Cooldown = 1 s means one decision per second.
-  `reconnect_instant_on_failed_test` (default off, UI switch `Reconnect instantly
-  on failed test`, patch key `reconnectInstantOnFailedTest`) switches immediately
-  on a failed result for the connected server to the best passing candidate from
-  this cycle's already-received `probe-server` samples, ignoring cooldown. It
-  never reads SQLite for the mass-cycle instant target: cycle samples are
-  persisted only after the run, so stored results may be stale. Exception: a
-  single current-server cycle has no other fresh sample, so its instant failover
-  uses cached passing results for the other servers. Both `Failed` and failed
-  `Done` events are eligible. It never disconnects; with no passing candidate
-  the current connection stays up.
+  `reconnect_instant_on_failed_test` (default `false` in contract/defaults/parsing,
+  UI switch `Reconnect instantly on failed test`, patch key
+  `reconnectInstantOnFailedTest`) is the main gate for repeated automatic
+  recovery and failed-server switching: `true` enables bounded recovery/yellow
+  (`Reconnecting`; retry delay doubling from 1 s, capped at 60 s; recovery
+  loop starts no probe cores) and switches immediately on a failed result for
+  the connected server to the best passing candidate from this cycle's
+  already-received `probe-server` samples, ignoring cooldown. Manual
+  Disconnect cancels recovery immediately and clears desired-on. `false`
+  means no repeated recovery or yellow state; a failed current server stays
+  in place. It never reads SQLite for the mass-cycle instant target: cycle
+  samples are persisted only after the run, so stored results may be stale.
+  Exception: a single current-server cycle has no other fresh sample, so its
+  instant failover uses cached passing results for the other servers. Both
+  `Failed` and failed `Done` events are eligible. It never disconnects; with
+  no passing candidate the current connection stays up.
 
 - Auto-reconnect never disconnects on its own: `ReconnectDecision` has only
   `None` and `Switch { profile_id }`. With no passing candidate it returns
