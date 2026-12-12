@@ -2423,11 +2423,13 @@ mod tests {
         );
         // Live connection to p-1 whose fake core has already exited: child-exit
         // teardown runs first (rule 22), leaving zero live cores.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
         let _ = prepare_connected(
             &state,
             "p-1",
             PreviousProxy::Direct,
-            10808,
+            port,
             Arc::new(AtomicBool::new(false)),
             true,
         )
