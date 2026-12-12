@@ -200,10 +200,23 @@ pub fn run() {
             }
 
             state::install_tauri_sink(app.handle().clone());
+            // Android: start the foreground-service anchor before any
+            // session exists, so the scheduler loops below keep running
+            // after the window closes. Failure is non-fatal: loops still
+            // run while the UI is alive, only background lifetime suffers.
+            #[cfg(mobile)]
+            if let Err(_error) = state.keep_alive() {
+                logging::warn_code("keep_alive", "interface_unavailable");
+            }
             handle.spawn(commands::refetch_loop(state.clone()));
             handle.spawn(commands::auto_test_loop(state.clone()));
             handle.spawn(commands::current_server_test_loop(state.clone()));
             handle.spawn(commands::reconnect_loop(state.clone()));
+            #[cfg(mobile)]
+            handle.spawn(commands::shade_action_loop(
+                state.clone(),
+                app.handle().clone(),
+            ));
             handle.spawn(commands::child_exit_watch(state));
             #[cfg(desktop)]
             {

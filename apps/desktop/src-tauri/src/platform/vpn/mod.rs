@@ -61,6 +61,18 @@ pub trait VpnBackend: Send + Sync {
     fn dns_upstreams(&self) -> Result<Vec<String>, VpnError>;
     /// Block until the `VpnService` interface is up, or report failure.
     fn wait_established(&self) -> bool;
+    /// Start the platform background anchor (Android foreground service)
+    /// without a VPN session, so scheduler loops survive the UI closing.
+    /// Desktop/test doubles are no-ops.
+    fn keep_alive(&self) -> Result<(), VpnError> {
+        Ok(())
+    }
+    /// Take (read + clear) one pending shade action recorded by the
+    /// platform notification. Values are opaque to this seam; the action
+    /// loop maps the known constants to connect/disconnect/exit.
+    fn take_notification_action(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Generic mapping from a VPN backend failure to the command surface. Kept

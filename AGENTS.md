@@ -158,6 +158,20 @@ becomes `accepted` only after the operator device checklist passes on a real
 API 34+ device): `docs/superpowers/specs/2026-11-28-android-vpnservice-tun-design.md`.
 Manual device pass: `docs/e2e-checklist.md` → "Android (manual, real device)".
 
+Android background operation pass implemented but **not accepted** (same device
+gate): on mobile the Rust core starts the `MglarouteVpnService` foreground
+service via the plugin `keep_alive` command and spawns `shade_action_loop`,
+so probing/reconnect keep running with the activity hidden. The foreground
+notification carries `Open app` (content intent), `Toggle VPN` and `Stop`
+actions. Kotlin `onStartCommand` never starts a VPN session — it only queues
+the action (`pendingAction`); the 1 s Rust loop polls `take_notification_action`
+and executes: Toggle disconnects when connected/reconnecting, otherwise
+connects the best eligible profile; Stop runs the shared shutdown
+(`lifecycle::cleanup` → `vpn.stop()` → `app.exit(0)`). Still
+`START_NOT_STICKY`: no auto-resume after process death, and `desired_connected`
+stays session-only. Spec:
+`docs/backlog/2026-12-12-android-background-db-persist-ready-spec.md`.
+
 ## Stack (fixed by operator)
 
 - pnpm workspace + Nx. Node 22+.

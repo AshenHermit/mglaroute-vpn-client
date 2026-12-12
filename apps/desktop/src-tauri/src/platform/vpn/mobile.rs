@@ -194,10 +194,40 @@ impl VpnBackend for MglarouteVpnBackend {
             .map(|response| response.established)
             .unwrap_or(false)
     }
+
+    fn keep_alive(&self) -> Result<(), VpnError> {
+        self.0
+            .run_mobile_plugin::<()>("keep_alive", ())
+            .map_err(|error| map_plugin_error(error, VpnError::InterfaceUnavailable))
+    }
+
+    fn take_notification_action(&self) -> Option<String> {
+        self.0
+            .run_mobile_plugin::<NotificationActionResponse>(
+                "take_notification_action",
+                (),
+            )
+            .ok()
+            .and_then(|response| response.action)
+    }
+}
+
+/// Shade action strings. Must match the Kotlin constants in
+/// `MglarouteVpnService` (`ACTION_TOGGLE_VPN` / `ACTION_STOP_PROCESS`);
+/// the shade-action tests assert this drift. Available on every target so
+/// the string tests compile on desktop.
+pub const SHADE_ACTION_TOGGLE: &str = "com.mglaroute.client.action.TOGGLE_VPN";
+pub const SHADE_ACTION_STOP: &str = "com.mglaroute.client.action.STOP_PROCESS";
+
+#[cfg(mobile)]
+#[derive(Debug, Deserialize)]
+struct NotificationActionResponse {
+    action: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{SHADE_ACTION_STOP, SHADE_ACTION_TOGGLE};
     fn manifest() -> String {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -369,6 +399,71 @@ mod tests {
             !service.contains("return START_STICKY"),
             "START_STICKY leaves a phantom foreground service after process death"
         );
+    }
+
+    /// Shade actions: the notification carries Open/Toggle/Stop, onStartCommand
+    /// records them into the pending slot, and the plugin exposes
+    /// take_notification_action for the Rust shade_action_loop to execute.
+    /// Kotlin must never start/stop a session from the tap itself — the TUN
+    /// fd belongs to the Rust/xray side.
+    #[test]
+    fn kotlin_service_notification_has_shade_actions() {
+        let service = kotlin("MglarouteVpnService.kt");
+        for required in [
+            "ACTION_TOGGLE_VPN",
+            "ACTION_STOP_PROCESS",
+            "PendingIntent.getService",
+            "\"Open app\"",
+            "\"Toggle VPN\"",
+            "\"Stop\"",
+            "takePendingAction",
+            "pendingAction = ACTION_TOGGLE_VPN",
+            "pendingAction = ACTION_STOP_PROCESS",
+        ] {
+            assert!(
+                service.contains(required),
+                "Kotlin service must wire shade actions: missing {required}"
+            );
+        }
+        // The constants must match the Rust-side strings exactly.
+        assert!(
+            service.contains(SHADE_ACTION_TOGGLE),
+            "toggle action string drifted from SHADE_ACTION_TOGGLE"
+        );
+        assert!(
+            service.contains(SHADE_ACTION_STOP),
+            "stop action string drifted from SHADE_ACTION_STOP"
+        );
+        // startSession must not be invoked from onStartCommand handling.
+        let start_cmd = service
+            .find("override fun onStartCommand")
+            .expect("onStartCommand must exist");
+        let end = service[start_cmd..]
+            .find("override fun onBind")
+            .map(|offset| start_cmd + offset)
+            .unwrap_or(service.len());
+        let body = &service[start_cmd..end];
+        assert!(
+            !body.contains(".startSession(") && !body.contains("= startSession("),
+            "shade taps must not start a VPN session in Kotlin"
+        );
+    }
+
+    /// Background anchor + shade poll bridge in the Kotlin plugin.
+    #[test]
+    fn kotlin_plugin_exposes_keep_alive_and_shade_action_poll() {
+        let plugin = kotlin("MglarouteVpnPlugin.kt");
+        for required in [
+            "fun keep_alive",
+            "startForegroundService",
+            "fun take_notification_action",
+            "takePendingAction",
+        ] {
+            assert!(
+                plugin.contains(required),
+                "Kotlin plugin must expose keep_alive/take_notification_action: missing {required}"
+            );
+        }
     }
 
     #[test]
