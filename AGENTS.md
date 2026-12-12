@@ -43,6 +43,18 @@ binaries, then `tauri build --bundles nsis`), tag-triggered
 Open release page actions. Design (status `accepted`):
 `docs/superpowers/specs/2026-11-26-release-updater-design.md`.
 
+Updater connection-preservation pass implemented: desktop `update_install` no
+longer tears down the VPN — it only waits for all four domain guards, claims the
+idempotent shutdown gate, downloads/installs and restarts; a failed download
+releases the gate and leaves the live core, proxy and desired-on state intact
+(no reconnect, no `update_reconnect` code path). Mobile `update_check` reads the
+public `latest.json`, announces only a strictly newer dotted version and returns
+`canInstallInApp: false`; install is not offered. The `Updates` tab is visible on
+mobile too. Android release APKs are renamed at Gradle build time to
+`mglaroute-<version>-universal-release.apk`. Design revisions:
+`docs/superpowers/specs/2026-11-26-release-updater-design.md` → "Connection-preserving
+install and mobile check revisions".
+
 Subscriptions panel refactor implemented: add/edit happen in one modal with
 `URL` and `Mglaroute` tabs; the latter builds a `format=subscription` feed link
 for `https://api.mglaroute.ashen-hermit.space/api/feed` using enabled services
@@ -431,9 +443,11 @@ docs/superpowers/specs/   design docs
   works the same way. `LinuxProxy` writes the four `*_proxy` env vars plus
   `gsettings` (GNOME), and restores the captured `no_proxy` verbatim.
   `LINUX_NO_PROXY` is the default bypass list (hostname/CIDR form).
-- Update commands: `update_check` (quiet `None` on failure), `update_install`
-  (shared shutdown cleanup → proxy restore, xray stop, temp config removal,
-  then download/install), `update_open_releases` (Rust `shell::open`, validates
+- Update commands: `update_check` (quiet `None` on failure; mobile reads public
+  `latest.json`, announces only a strictly newer dotted version and sets
+  `canInstallInApp: false`), `update_install` (all four domain permits, shutdown
+  gate, download/install/restart; no VPN teardown or reconnect, failure only
+  releases the gate), `update_open_releases` (Rust `shell::open`, validates
   GitHub release tag prefix). Progress event `update-progress` (`phase`,
   `received`, `total`); `update_busy` blocks a double install, `update` covers
   install/open failures with no raw plugin text. Terminal `done` progress is

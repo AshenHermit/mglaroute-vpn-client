@@ -13,7 +13,7 @@ import { UpdatePanel } from "./UpdatePanel";
 
 const mockedInvoke = vi.mocked(invoke);
 
-const installFailureNotice = "Update failed — VPN was disconnected; reconnect if needed";
+const installFailureNotice = "Update failed";
 
 const info: UpdateInfo = {
   version: "0.2.0",
@@ -162,7 +162,7 @@ describe("UpdatePanel", () => {
     expect(screen.getByText(/1024/)).toBeTruthy();
   });
 
-  it("reports a disconnected-VPN notice on a rejected install without leaking native error text", async () => {
+  it("reports a generic notice on a rejected install without leaking native error text", async () => {
     act(() => {
       useAppStore.setState({ update: info });
     });

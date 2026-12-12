@@ -260,12 +260,8 @@ mod tests {
     }
 
     #[test]
-    fn updater_cleanup_clears_desired_on_via_lifecycle_before_retry_reconnect() {
+    fn updater_install_does_not_tear_down_the_vpn() {
         let update_source = include_str!("commands/update.rs");
-        assert!(
-            update_source.contains("crate::lifecycle::cleanup(&state, Some(connection_permit))"),
-            "updater install must reuse lifecycle cleanup with its held connection permit"
-        );
         let body = update_source
             .split("pub(crate) async fn update_install")
             .nth(1)
@@ -273,21 +269,16 @@ mod tests {
             .split("#[tauri::command]")
             .next()
             .expect("update_install body end");
-        let clear = body
-            .find("set_desired_connected(false)")
-            .expect("update_install must clear desired-on");
-        let cleanup = body
-            .find("crate::lifecycle::cleanup(&state, Some(connection_permit))")
-            .expect("update_install cleanup");
-        let reconnect = body
-            .find("connect_impl(&state, Some(id))")
-            .expect("failed-download reconnect");
-        assert!(clear < cleanup, "clear must precede cleanup");
-        assert!(
-            cleanup < reconnect,
-            "cleanup (desired-on false) must precede failed-download reconnect, \
-             which must not become a new desired-on leak before success"
-        );
+        for forbidden in [
+            "lifecycle::cleanup(",
+            "set_desired_connected(false)",
+            "connect_impl(",
+        ] {
+            assert!(
+                !body.contains(forbidden),
+                "updater install must keep the live connection: found `{forbidden}`"
+            );
+        }
     }
 
     #[test]

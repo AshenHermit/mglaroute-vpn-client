@@ -16,10 +16,10 @@ const tabs: ReadonlyArray<{ value: SettingsTab; label: string }> = [
 ];
 
 /** Settings is a center-zone page: rail and bottom navigation stay mounted. */
-export default function Settings({ mobile }: { mobile: boolean }) {
+export default function Settings(_props: { mobile: boolean }) {
   const tab = useUiStore((state) => state.settingsTab);
   const setTab = useUiStore((state) => state.setSettingsTab);
-  const visibleTabs = mobile ? tabs.filter(({ value }) => value !== "updates") : tabs;
+  const visibleTabs = tabs;
   const effectiveTab = visibleTabs.some(({ value }) => value === tab)
     ? tab
     : visibleTabs[0].value;
@@ -38,7 +38,7 @@ export default function Settings({ mobile }: { mobile: boolean }) {
         <TabsHighlight className="absolute inset-0 rounded-xl bg-muted">
           <TabsList
             variant="line"
-            className={`relative grid w-full shrink-0 gap-1 p-2 grid-cols-2 !h-fit ${mobile ? "@min-[500px]:grid-cols-4" : "@min-[500px]:grid-cols-5"}`}
+            className="relative grid w-full shrink-0 grid-cols-2 gap-1 !h-fit p-2 @min-[500px]:grid-cols-5"
           >
               {visibleTabs.map(({ value, label }) => (
                 <TabsHighlightItem key={value} value={value} className="flex-1">
@@ -67,11 +67,9 @@ export default function Settings({ mobile }: { mobile: boolean }) {
           <TabsContent value="settings" className="min-h-0 flex-1">
             <SettingsForm />
           </TabsContent>
-          {!mobile && (
-            <TabsContent value="updates" className="min-h-0 flex-1">
-              <UpdatePanel />
-            </TabsContent>
-          )}
+          <TabsContent value="updates" className="min-h-0 flex-1">
+            <UpdatePanel />
+          </TabsContent>
         </TabsContents>
       </Tabs>
     </div>
