@@ -212,6 +212,35 @@ class MglarouteVpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(response)
     }
 
+    /**
+     * Start the foreground service as the app-lifetime anchor, without a TUN
+     * session. Rust calls this at bootstrap on Android so probing/reconnect
+     * loops survive the window closing. Safe to call repeatedly: puts the
+     * service into foreground with the action notification.
+     */
+    @Command
+    fun keep_alive(invoke: Invoke) {
+        try {
+            val intent = Intent(activity, MglarouteVpnService::class.java)
+            activity.startForegroundService(intent)
+            invoke.resolve()
+        } catch (_: Exception) {
+            invoke.reject("background service is unavailable", "interface_unavailable")
+        }
+    }
+
+    /**
+     * Take (read + clear) the oldest pending shade action, or null. The
+     * Rust action loop polls this while the app process lives; the WebView
+     * is never involved, so actions work with the activity destroyed.
+     */
+    @Command
+    fun take_notification_action(invoke: Invoke) {
+        val response = JSObject()
+        response.put("action", MglarouteVpnService.takePendingAction())
+        invoke.resolve(response)
+    }
+
     /** Physical-network DNS servers as IP literals; never the virtual VPN DNS. */
     @Command
     fun dns_servers(invoke: Invoke) {

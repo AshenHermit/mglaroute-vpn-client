@@ -43,6 +43,8 @@ pub(crate) use platform::{
 };
 pub use probe::{best_eligible_profile, probe_cancel, probe_run, profile_list};
 pub use reconnect::{auto_test_loop, current_server_test_loop, reconnect_loop};
+#[cfg(mobile)]
+pub use reconnect::shade_action_loop;
 pub use routing::{
     routing_profile_activate, routing_profile_create, routing_profile_list, routing_profile_remove,
     routing_profile_update, routing_rule_create, routing_rule_list, routing_rule_remove,

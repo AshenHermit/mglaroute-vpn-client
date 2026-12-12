@@ -32,6 +32,14 @@ class MglarouteVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Shade actions land here. They only record the request; the Rust
+        // action loop polls takePendingAction() and runs the real
+        // connect/disconnect/exit paths, because the TUN fd is handed to
+        // xray by Rust and a Kotlin-only stop would orphan the core.
+        when (intent?.action) {
+            ACTION_TOGGLE_VPN -> pendingAction = ACTION_TOGGLE_VPN
+            ACTION_STOP_PROCESS -> pendingAction = ACTION_STOP_PROCESS
+        }
         // The interface is created by startSession() once the plugin binds.
         // No restart after process death: a restarted service would show a
         // foreground notification with no TUN fd behind it.
@@ -48,6 +56,7 @@ class MglarouteVpnService : VpnService() {
         // handoff and is deliberately not closed here.
         hasSession = false
         active = null
+        pendingAction = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -117,11 +126,38 @@ class MglarouteVpnService : VpnService() {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val toggleIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, MglarouteVpnService::class.java).setAction(ACTION_TOGGLE_VPN),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, MglarouteVpnService::class.java).setAction(ACTION_STOP_PROCESS),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_vpn)
             .setContentTitle("mglaroute VPN")
             .setOngoing(true)
             .setContentIntent(pendingIntent)
+            .addAction(
+                android.R.drawable.ic_menu_compass,
+                "Open app",
+                pendingIntent,
+            )
+            .addAction(
+                android.R.drawable.ic_lock_power_off,
+                "Toggle VPN",
+                toggleIntent,
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                stopIntent,
+            )
             .build()
     }
 
@@ -130,8 +166,32 @@ class MglarouteVpnService : VpnService() {
         private const val NOTIFICATION_ID = 4101
         private const val SESSION_NAME = "mglaroute"
 
+        const val ACTION_TOGGLE_VPN = "com.mglaroute.client.action.TOGGLE_VPN"
+        const val ACTION_STOP_PROCESS = "com.mglaroute.client.action.STOP_PROCESS"
+
+        /**
+         * One pending shade request. Written by onStartCommand on the main
+         * thread, taken (read + clear) by the plugin command the Rust action
+         * loop polls. A second tap overwrites the first: latest intent wins,
+         * which is what a toggle/stop button should mean.
+         */
+        @Volatile
+        var pendingAction: String? = null
+
         @Volatile
         var active: MglarouteVpnService? = null
             private set
+
+        /** Atomically take the pending shade action, or null when none. */
+        fun takePendingAction(): String? {
+            val action = pendingAction
+            pendingAction = null
+            return action
+        }
+
+        /** Record a shade action without a live service instance. */
+        fun enqueueAction(action: String) {
+            pendingAction = action
+        }
     }
 }

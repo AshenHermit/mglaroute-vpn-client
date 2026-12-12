@@ -476,3 +476,78 @@ pub async fn reconnect_loop(state: AppState) {
         let _ = recovery_tick(&state, state.recovery_generation()).await;
     }
 }
+
+/// Cadence of the shade-action poll. Notification taps are user-paced, so
+/// 1 s is invisible and costs one cheap plugin call per second.
+pub const SHADE_ACTION_TICK: StdDuration = StdDuration::from_secs(1);
+
+/// Poll the take_notification_action plugin command and run each shade
+/// action through the same code paths the UI uses. On desktop the backend
+/// always returns None, so this loop is a no-op. The loop only starts on
+/// mobile (spawned from lib.rs under cfg(mobile)).
+#[cfg(mobile)]
+pub async fn shade_action_loop(state: AppState, app: tauri::AppHandle) {
+    let mut ticker = tokio::time::interval(SHADE_ACTION_TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Some(action) = state.inner.vpn.take_notification_action() else {
+            continue;
+        };
+        if action == crate::platform::vpn::mobile::SHADE_ACTION_STOP {
+            break;
+        }
+        if action == crate::platform::vpn::mobile::SHADE_ACTION_TOGGLE {
+            if let Err(error) = shade_toggle(&state).await {
+                crate::logging::warn_code("shade_toggle", crate::logging::error_code(&error));
+            }
+            continue;
+        }
+        crate::logging::warn_code("shade_action", "unknown_action");
+    }
+    shade_stop(&state, app).await;
+}
+
+/// Toggle VPN from the shade: connected -> disconnect (desired-on cleared
+/// before teardown, exactly like the UI command); otherwise connect with
+/// the same selection the UI connect path uses (explicit last selection
+/// first, then best passing persisted candidate — `connect_impl` with
+/// `None` performs that selection). A busy slot or a failed connect leaves
+/// state untouched; the caller logs the safe code.
+async fn shade_toggle(state: &AppState) -> Result<(), CommandError> {
+    let connected = {
+        let runtime = state.inner.runtime.lock().await;
+        matches!(
+            runtime.connection.status,
+            ConnectionStatus::Connected | ConnectionStatus::Reconnecting
+        )
+    };
+    let _permit = state.connection_permit()?;
+    if connected {
+        state.set_desired_connected(false);
+        crate::commands::connection::disconnect_impl(state).await?;
+    } else {
+        let result = connect_impl(state, None).await;
+        if result.is_ok() {
+            state.set_desired_connected(true);
+        }
+        result?;
+    }
+    Ok(())
+}
+
+/// Stop from the shade: claim the one-shot shutdown gate (a second tap is
+/// a no-op), run the shared terminal cleanup (desired-on cleared, core
+/// stopped, TUN closed, temp config removed), then exit the process. The
+/// foreground service dies with the process, so the notification goes away
+/// with it.
+#[cfg(mobile)]
+async fn shade_stop(state: &AppState, app: tauri::AppHandle) {
+    if !crate::lifecycle::begin_shutdown() {
+        return;
+    }
+    crate::lifecycle::cleanup(state, None).await;
+    let _ = state.inner.vpn.stop();
+    app.exit(0);
+}
