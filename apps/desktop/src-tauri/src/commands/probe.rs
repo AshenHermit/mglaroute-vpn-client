@@ -610,6 +610,12 @@ impl ReconnectProgress {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
         for event in pending {
+            // On persist failure the samples were not saved: surface only
+            // cancellation (which carries no result data) and drop
+            // Done/Failed, which would make the UI claim persistence.
+            if !dispatch_reconnect && event.status != ProbeServerStatus::Cancelled {
+                continue;
+            }
             let reconnectable = dispatch_reconnect
                 && matches!(
                     event.status,
@@ -2228,7 +2234,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn current_terminal_is_released_when_persistence_fails() {
+    async fn current_terminal_is_dropped_when_persistence_fails() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = AppState::new(
             conn_with_profiles(),
@@ -2290,10 +2296,9 @@ mod tests {
             .iter()
             .filter(|(name, _)| name == "probe-server")
             .collect();
-        assert_eq!(server_events.len(), 2, "events: {events:?}");
+        assert_eq!(server_events.len(), 1, "events: {events:?}");
         assert_eq!(server_events[0].1["status"], "testing");
-        assert_eq!(server_events[1].1["status"], "failed");
-        assert_eq!(server_events[1].1["scope"], "current");
+        assert_eq!(server_events[0].1["scope"], "current");
         assert!(!events.iter().any(|(name, _)| name == "probe-finished"));
         assert!(!events.iter().any(|(name, _)| name == "probe-progress"));
         assert!(!events.iter().any(|(name, _)| name == "probe-cancelled"));

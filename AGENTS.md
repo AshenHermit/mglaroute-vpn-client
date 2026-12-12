@@ -93,8 +93,10 @@ Server probe details pass implemented: each service result stores a safe failure
 code, fixed reason, and per-service latency; fresh samples persist in SQLite
 through `PRAGMA user_version = 6` (v5→v6 additive columns), while legacy rows
 remain renderable without invented values. The server details dialog shows an
-`Availability` section with overall state, delay, last check time, and one row
-per enabled service (name, latency, `ok`/`failed`, reason). No in-dialog retest.
+`Availability` section: overall state is `ok` only when every service result
+is reachable, `failed` otherwise, `not tested yet` when there are no service
+results and no `checkedAt`; plus delay, last check time, and one row per
+enabled service (name, latency, `ok`/`failed`, reason). No in-dialog retest.
 Design (status `accepted`):
 `docs/superpowers/specs/2026-12-09-server-probe-details-design.md`. Plan:
 `docs/superpowers/plans/2026-12-09-server-probe-details.md`.
@@ -435,7 +437,7 @@ docs/superpowers/specs/   design docs
   whole-body base64 (standard + URL-safe) → plain lines. MVP URI schemes:
   `vmess://` (legacy base64 JSON), `vless://`, `ss://` (SIP002 + legacy), `trojan://`.
   Bad lines skipped and counted. Dedup by exact link. `server_id` = stable hash of link.
-- Real delay matches v2rayN: temporary xray core, `mixed` inbound on free loopback port,
+- Real delay follows v2rayN probe shape, then aggregates: temporary xray core, `mixed` inbound on free loopback port,
   2 HTTP GETs to ping URL (default `https://www.google.com/generate_204`) through explicit
   loopback proxy. Final delay = median over positive ping samples plus one aggregate
   latency per enabled reachable service profile; failed ping attempts and failed/timeout

@@ -18,7 +18,6 @@ import { useUiStore } from "../stores/ui.store";
 
 export default function Servers() {
   const profiles = useAppStore((store) => store.profiles);
-  const setProfiles = useAppStore((store) => store.setProfiles);
   const setNotice = useAppStore((store) => store.setNotice);
   const tested = useAppStore((store) => store.probeTested);
   const total = useAppStore((store) => store.probeTotal);
@@ -81,8 +80,6 @@ export default function Servers() {
     setProbeStarted(profiles.map((profile) => profile.id));
     try {
       const result = await invoke("probe_run");
-      const rows = await invoke("profile_list");
-      setProfiles(rows);
       setNotice(
         result.cancelled ? "Test cancelled" : `Tested ${result.tested} servers`,
       );
@@ -185,7 +182,7 @@ export default function Servers() {
           onSelect={(id) => void setActive(id)}
         />
         <ServerDetailsDialog
-          profileId={detailsProfileId}
+          profileId={detailsProfile ? detailsProfileId : null}
           connected={
             connection.status === "connected" &&
             detailsProfile?.id === connection.profileId

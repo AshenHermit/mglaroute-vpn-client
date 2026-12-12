@@ -450,6 +450,7 @@ pub(crate) async fn recovery_tick(state: &AppState, generation: u64) -> bool {
                 let mut runtime = state.inner.runtime.lock().await;
                 if runtime.connection.status == ConnectionStatus::Reconnecting {
                     runtime.connection.status = current_status;
+                    runtime.connection.profile_id = profile_id.clone();
                     emit_connection(&runtime.connection);
                 }
             }

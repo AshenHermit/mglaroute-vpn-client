@@ -46,11 +46,15 @@ export function ServerDetailsDialog({
 
   const serviceResults = profile.serviceResults ?? [];
   const overallState =
-    serviceResults.length > 0 || profile.checkedAt
-      ? profile.reachable
+    serviceResults.length > 0
+      ? serviceResults.every((result) => result.reachable)
         ? "ok"
         : "failed"
-      : "not tested yet";
+      : profile.checkedAt
+        ? profile.reachable
+          ? "ok"
+          : "failed"
+        : "not tested yet";
   const checkedAt = profile.checkedAt
     ? new Date(profile.checkedAt).toLocaleString()
     : "—";

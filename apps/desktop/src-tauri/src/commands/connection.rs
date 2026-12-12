@@ -267,6 +267,9 @@ async fn connect_impl_android(
     emit_connection(&runtime.connection);
     // Status is `Connected`: a live connection must count as desired-on.
     state.set_desired_connected(true);
+    // A successful connect clears the recovery backoff; a manual connect
+    // after failed recovery attempts must not inherit stale delays.
+    state.reset_recovery_backoff();
     Ok(runtime.connection.clone())
 }
 
