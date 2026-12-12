@@ -39,11 +39,6 @@ const settingsTabsVisible = () =>
     Boolean(screen.queryByRole("tab", { name })),
   );
 
-const desktopTabsVisible = () =>
-  ["Subscriptions", "Service profiles", "Routing", "Settings"].every((name) =>
-    Boolean(screen.queryByRole("tab", { name })),
-  );
-
 const openSettings = () => {
   render(<AppShell />);
   fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
