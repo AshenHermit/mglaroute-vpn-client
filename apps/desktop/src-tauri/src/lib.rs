@@ -205,8 +205,7 @@ pub fn run() {
             // after the window closes. Failure is non-fatal: loops still
             // run while the UI is alive, only background lifetime suffers.
             #[cfg(mobile)]
-            if let Err(error) = state.inner.vpn.keep_alive() {
-                let _ = error;
+            if let Err(_error) = state.keep_alive() {
                 logging::warn_code("keep_alive", "interface_unavailable");
             }
             handle.spawn(commands::refetch_loop(state.clone()));

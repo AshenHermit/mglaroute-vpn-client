@@ -727,6 +727,12 @@ impl AppState {
             &self.inner.mutation_guard,
         )
     }
+
+    /// Start the Android foreground-service anchor. Default impl on
+    /// desktop/test backends is a no-op.
+    pub(crate) fn keep_alive(&self) -> std::result::Result<(), CommandError> {
+        self.inner.vpn.keep_alive().map_err(crate::platform::vpn::map_vpn_error)
+    }
 }
 
 /// One-minute auto-refetch tick. Each eligibility check and refresh shares the
