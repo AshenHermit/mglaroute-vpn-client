@@ -2256,13 +2256,23 @@ mod tests {
     async fn child_exit_fixture(
         flag: bool,
         desired_on: bool,
-    ) -> (tempfile::TempDir, AppState, Arc<RecordingEventSink>, PathBuf, PreviousProxy) {
+    ) -> (
+        tempfile::TempDir,
+        AppState,
+        Arc<RecordingEventSink>,
+        PathBuf,
+        PreviousProxy,
+        TcpListener,
+    ) {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = conn_with_profiles();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
         {
             let mut settings = settings_repo::get(&conn).expect("settings");
             settings.reconnect_instant_on_failed_test = flag;
             settings.system_proxy_enabled = false;
+            settings.local_proxy_port = i64::from(port);
             settings_repo::update(&conn, &settings).expect("update settings");
         }
         let original = PreviousProxy::Manual {
@@ -2286,7 +2296,7 @@ mod tests {
             &state,
             "p-1",
             original.clone(),
-            10808,
+            port,
             Box::new(FakeHandle {
                 exited: true,
                 stopped: Arc::new(AtomicBool::new(false)),
@@ -2294,7 +2304,7 @@ mod tests {
         )
         .await;
         recorder.events();
-        (dir, state, recorder, config_path, original)
+        (dir, state, recorder, config_path, original, listener)
     }
 
     fn connection_statuses(recorder: &RecordingEventSink) -> Vec<String> {
@@ -2308,7 +2318,7 @@ mod tests {
 
     #[tokio::test]
     async fn child_exit_teardown_hold_races_disconnect_serializes_once() {
-        let (_dir, state, recorder, config_path, original) =
+        let (_dir, state, recorder, config_path, original, _listener) =
             child_exit_fixture(true, true).await;
         let generation = state.recovery_generation();
         assert!(state.desired_connected(), "fixture must be desired-on");
@@ -2462,7 +2472,7 @@ mod tests {
 
     #[tokio::test]
     async fn child_exit_desired_off_emits_faulted_without_reconnecting() {
-        let (_dir, state, recorder, config_path, original) =
+        let (_dir, state, recorder, config_path, original, _listener) =
             child_exit_fixture(false, false).await;
         let _permit = state.permit().expect("permit");
         assert!(handle_exited_child(&state).await.expect("child exit"));
@@ -2484,7 +2494,7 @@ mod tests {
 
     #[tokio::test]
     async fn child_exit_desired_on_flag_true_recovers_after_faulted() {
-        let (_dir, state, recorder, config_path, original) =
+        let (_dir, state, recorder, config_path, original, _listener) =
             child_exit_fixture(true, true).await;
         let generation = state.recovery_generation();
         {
@@ -2519,7 +2529,7 @@ mod tests {
 
     #[tokio::test]
     async fn child_exit_desired_on_flag_false_stays_faulted() {
-        let (_dir, state, recorder, _config_path, _original) =
+        let (_dir, state, recorder, _config_path, _original, _listener) =
             child_exit_fixture(false, true).await;
         let generation = state.recovery_generation();
         {
@@ -2539,7 +2549,7 @@ mod tests {
 
     #[tokio::test]
     async fn child_exit_manual_disconnect_takes_precedence_over_recovery() {
-        let (_dir, state, recorder, _config_path, _original) =
+        let (_dir, state, recorder, _config_path, _original, _listener) =
             child_exit_fixture(true, true).await;
         let stale_generation = state.recovery_generation();
         // Manual Disconnect clears desired-on before teardown can schedule
