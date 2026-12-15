@@ -371,6 +371,10 @@ struct AppStateInner {
     /// Passing samples received during the current probe cycle, used by
     /// event-driven reconnect before persistence writes them to SQLite.
     fresh_reconnect_candidates: std::sync::Mutex<Option<Vec<(String, u64, bool)>>>,
+    /// Session-only manual server pin: set by a successful explicit Connect,
+    /// cleared by Disconnect/teardown. Ordinary latency-based auto-reconnect
+    /// must not override it while the pinned server is live and passing.
+    manual_profile_id: std::sync::Mutex<Option<String>>,
     /// Invalidated by settings updates that enable current-server testing; the
     /// loop discards its prior `last_started` when this generation changes.
     current_server_schedule_generation: std::sync::atomic::AtomicU64,
@@ -479,6 +483,7 @@ impl AppState {
                 current_probe_running: std::sync::Mutex::new(false),
                 current_probe_cancel_tx: watch::Sender::new(false),
                 fresh_reconnect_candidates: std::sync::Mutex::new(None),
+                manual_profile_id: std::sync::Mutex::new(None),
                 current_server_schedule_generation: std::sync::atomic::AtomicU64::new(0),
                 desired_connected: std::sync::atomic::AtomicBool::new(false),
                 recovery_generation: std::sync::atomic::AtomicU64::new(0),
@@ -553,6 +558,37 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
             .unwrap_or_default()
+    }
+
+    /// Clear the current cycle's samples so a manual Connect cannot be
+    /// immediately overridden by a switch computed from an earlier sample.
+    pub(crate) fn clear_fresh_reconnect_candidates(&self) {
+        *self
+            .inner
+            .fresh_reconnect_candidates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Vec::new());
+    }
+
+    /// Pin the server explicitly chosen by the user. `None` clears the pin.
+    pub(crate) fn pin_manual_profile(&self, profile_id: Option<String>) {
+        *self
+            .inner
+            .manual_profile_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = profile_id;
+    }
+
+    pub(crate) fn manual_profile_id(&self) -> Option<String> {
+        self.inner
+            .manual_profile_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn clear_manual_profile(&self) {
+        self.pin_manual_profile(None);
     }
 
     /// End a cycle. `probe-cancelled` is emitted by `probe_cancel` when the
@@ -3271,6 +3307,171 @@ mod tests {
         assert!(reconnect_tick(&state).await);
         let runtime = state.inner.runtime.lock().await;
         assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+    }
+
+    #[tokio::test]
+    async fn manual_pin_suppresses_reconnect_tick_better_switch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        state.pin_manual_profile(Some("p-1".to_string()));
+        seed_fresh_candidates(&state, &[("p-1", 50), ("p-best", 10)]);
+
+        assert!(!reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
+    }
+
+    #[tokio::test]
+    async fn manual_pin_suppresses_post_probe_reconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 0;
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        state.pin_manual_profile(Some("p-1".to_string()));
+        let candidates = vec![
+            ("p-1".to_string(), 50, true),
+            ("p-best".to_string(), 10, true),
+        ];
+
+        apply_reconnect(&state, &settings, &candidates, Utc::now())
+            .await
+            .expect("pinned reconnect is a no-op");
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-1"));
+    }
+
+    #[tokio::test]
+    async fn manual_pin_allows_failed_current_reconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 0;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        state.pin_manual_profile(Some("p-1".to_string()));
+        let candidates = vec![
+            ("p-1".to_string(), 0, false),
+            ("p-best".to_string(), 10, true),
+        ];
+
+        apply_reconnect(&state, &settings, &candidates, Utc::now())
+            .await
+            .expect("failed pinned server still fails over");
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+    }
+
+    #[tokio::test]
+    async fn manual_pin_allows_absent_current_recovery() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let mut settings = settings_repo::get(&conn).expect("settings");
+        settings.local_proxy_port = i64::from(port);
+        settings.system_proxy_enabled = true;
+        settings.auto_reconnect_enabled = true;
+        settings.reconnect_cooldown_seconds = 60;
+        settings_repo::update(&conn, &settings).expect("update settings");
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let (state, _, _) = state_connected_to_absent(conn, dir.path(), port, &original).await;
+        state.pin_manual_profile(Some("p-gone".to_string()));
+        seed_fresh_candidates(&state, &[("p-best", 10)]);
+
+        assert!(reconnect_tick(&state).await);
+        let runtime = state.inner.runtime.lock().await;
+        assert_eq!(runtime.connection.profile_id.as_deref(), Some("p-best"));
+    }
+
+    #[tokio::test]
+    async fn disconnect_clears_manual_pin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = conn_with_reconnect_candidates();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let original = PreviousProxy::Manual {
+            server: "proxy.example:8080".to_string(),
+            override_list: "<local>;intranet".to_string(),
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let state = AppState::new(
+            conn,
+            dir.path().to_path_buf(),
+            Box::new(InMemoryProxy::new(original.clone())),
+            Box::new(FakeLauncher {
+                stopped: stopped.clone(),
+            }),
+        );
+        prepare_connected(&state, "p-1", original, port, stopped, false).await;
+        state.pin_manual_profile(Some("p-1".to_string()));
+        let _permit = state.connection_permit().expect("connection permit");
+        crate::commands::connection::disconnect_impl(&state)
+            .await
+            .expect("disconnect");
+        assert_eq!(state.manual_profile_id(), None);
     }
 
     #[tokio::test]

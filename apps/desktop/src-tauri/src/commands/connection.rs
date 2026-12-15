@@ -521,6 +521,7 @@ async fn disconnect_impl_android(
 pub(crate) async fn disconnect_impl(
     state: &AppState,
 ) -> Result<ConnectionStatePayload, CommandError> {
+    state.clear_manual_profile();
     // A teardown invalidates the connected server. Stop any in-flight
     // current-server probe through its own cancel watch; this never touches the
     // mass cycle's cancel.
@@ -608,10 +609,15 @@ pub async fn connection_connect(
     profile_id: Option<String>,
 ) -> Result<ConnectionStatePayload, CommandError> {
     let _permit = state.connection_permit()?;
+    let explicit_profile_id = profile_id.clone();
     let result = connect_impl(&state, profile_id).await;
     // Desired-on is set only after a successful manual Connect; a failed
-    // connect must leave the intent untouched.
+    // connect must leave the intent and the manual pin untouched.
     if result.is_ok() {
+        state.pin_manual_profile(explicit_profile_id.clone());
+        if explicit_profile_id.is_some() {
+            state.clear_fresh_reconnect_candidates();
+        }
         state.set_desired_connected(true);
     }
     result

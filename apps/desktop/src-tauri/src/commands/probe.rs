@@ -16,7 +16,8 @@ use crate::probe::cycle::{
     XrayProbeTransport,
 };
 use crate::reconnect::{
-    best_excluding_current, decide_reconnect, is_failed_sample, ReconnectDecision,
+    best_excluding_current, decide_reconnect, is_failed_sample, manual_pin_blocks_switch,
+    ReconnectDecision,
 };
 use crate::storage::models::{Profile, Settings};
 use crate::storage::repos::{profile_repo, service_profile_repo, settings_repo};
@@ -295,6 +296,14 @@ pub(crate) async fn apply_reconnect(
         )
     };
     if current_status != ConnectionStatus::Connected {
+        return Ok(());
+    }
+    let manual_profile_id = state.manual_profile_id();
+    if manual_pin_blocks_switch(
+        current_id.as_deref(),
+        manual_profile_id.as_deref(),
+        candidates,
+    ) {
         return Ok(());
     }
 

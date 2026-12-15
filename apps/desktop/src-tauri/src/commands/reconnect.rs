@@ -12,7 +12,7 @@ use crate::commands::shared::emit_connection;
 use crate::probe::scheduler::{
     should_auto_test, should_test_current_server, AUTO_TEST_TICK, CURRENT_SERVER_TEST_TICK,
 };
-use crate::reconnect::{decide_reconnect, ReconnectDecision};
+use crate::reconnect::{decide_reconnect, manual_pin_blocks_switch, ReconnectDecision};
 use crate::storage::models::Settings;
 use crate::storage::repos::{profile_repo, settings_repo};
 
@@ -171,7 +171,33 @@ pub(crate) fn reconnect_target(
     reconnect_candidates: &[(String, u64, bool)],
     now: DateTime<Utc>,
 ) -> Option<String> {
+    reconnect_target_with_pin(
+        current_id,
+        current_status,
+        last_switch,
+        settings,
+        reconnect_candidates,
+        now,
+        None,
+    )
+}
+
+/// Like [`reconnect_target`], but honors the session-only manual pin. The pin
+/// suppresses only ordinary latency-based switches; failed/absent servers are
+/// still eligible for failover through the other reconnect paths.
+pub(crate) fn reconnect_target_with_pin(
+    current_id: Option<&str>,
+    current_status: ConnectionStatus,
+    last_switch: Option<DateTime<Utc>>,
+    settings: &Settings,
+    reconnect_candidates: &[(String, u64, bool)],
+    now: DateTime<Utc>,
+    manual_profile_id: Option<&str>,
+) -> Option<String> {
     if current_status != ConnectionStatus::Connected {
+        return None;
+    }
+    if manual_pin_blocks_switch(current_id, manual_profile_id, reconnect_candidates) {
         return None;
     }
     match decide_reconnect(current_id, reconnect_candidates, settings, now, last_switch) {
@@ -212,13 +238,15 @@ pub(crate) async fn reconnect_tick(state: &AppState) -> bool {
     // cycle the pool is empty, so persisted results from an older run cannot
     // move the connection.
     let reconnect_candidates = state.fresh_reconnect_candidates();
-    let cycle_target = reconnect_target(
+    let manual_profile_id = state.manual_profile_id();
+    let cycle_target = reconnect_target_with_pin(
         current_id.as_deref(),
         current_status,
         last_switch,
         &settings,
         &reconnect_candidates,
         Utc::now(),
+        manual_profile_id.as_deref(),
     );
     // Absent-server recovery is independent of probe cycles: when the connected
     // profile is no longer present+enabled (refetch marked it absent, or its
@@ -258,13 +286,15 @@ pub(crate) async fn reconnect_tick(state: &AppState) -> bool {
     // probe switch is never overwritten. A still-valid cycle target keeps its
     // `last_switch` contract; the absent-server target is revalidated as
     // present+enabled and skips the cooldown write.
-    let cycle_target = reconnect_target(
+    let manual_profile_id = state.manual_profile_id();
+    let cycle_target = reconnect_target_with_pin(
         current_id.as_deref(),
         current_status,
         last_switch,
         &settings,
         &reconnect_candidates,
         Utc::now(),
+        manual_profile_id.as_deref(),
     );
     let missing_target = if cycle_target.is_none() {
         let conn = state.inner.conn.lock().await;
@@ -374,13 +404,15 @@ pub(crate) async fn recovery_tick(state: &AppState, generation: u64) -> bool {
     // against live present+enabled rows, so absent/disabled targets skip.
     let target = {
         let conn = state.inner.conn.lock().await;
-        let preferred = match profile_id.clone() {
-            Some(id) => select_connect_profile(&conn, Some(id))
-                .ok()
-                .flatten()
-                .map(|profile| profile.id),
-            None => None,
-        };
+        let preferred = state
+            .manual_profile_id()
+            .or_else(|| profile_id.clone())
+            .and_then(|id| {
+                select_connect_profile(&conn, Some(id))
+                    .ok()
+                    .flatten()
+                    .map(|profile| profile.id)
+            });
         if let Some(id) = preferred {
             Some(id)
         } else {

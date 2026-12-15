@@ -409,6 +409,24 @@ describe("app store backend events", () => {
     expect(row?.serviceResults).toEqual([oldResult]);
   });
 
+  it("syncs selected profile with authoritative connected connection-state", () => {
+    render(<App />);
+    const handlers = mockedListen.mock.calls
+      .filter(([name]) => name === "connection-state")
+      .map(([, handler]) => handler);
+    expect(handlers.length).toBeGreaterThan(0);
+
+    act(() => {
+      handlers.forEach((handler) =>
+        handler?.({
+          payload: { status: "connected", profileId: "p-2", proxyPort: 10808 },
+        } as never),
+      );
+    });
+
+    expect(useAppStore.getState().selectedProfileId).toBe("p-2");
+  });
+
   it("does not mark a server reachable when enabled service results are missing", () => {
     act(() => {
       useAppStore.getState().setProfiles([
