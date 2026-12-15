@@ -247,3 +247,55 @@ User approved A and the Rust bump.
 - Manual pass for update notice, install/cleanup and the release-page fallback:
   `docs/e2e-checklist.md` steps 16–17. `installer:build` itself is an operator
   smoke test (network + signing env), not a CI-unit step.
+
+## Connection-preserving install and mobile check revisions
+
+Status: accepted. Date: 2026-12-12. Supersedes the earlier `update_install`
+teardown/reconnect description in this document.
+
+### Desktop install
+
+- `update_install` no longer calls `lifecycle::cleanup`, `disconnect_impl`,
+  `set_desired_connected(false)` or `connect_impl`. The connected core, system
+  proxy, VPN session and desired-on state stay live until the installer
+  replaces the process; a failed download/install only releases the shutdown
+  gate. There is no `update_reconnect` code path or notice claiming the VPN was
+  disconnected.
+- The command still waits (bounded, 2 s total, 25 ms poll) for all four domain
+  permits — connection, mass probe, current probe and mutation — then claims
+  `begin_shutdown()` so a second terminal action gets `update_busy`. A failed
+  install calls `abort_shutdown()`, logs one typed `debug_error` plus
+  `warn_code("update_install", "update")` and returns `CommandError::Update`.
+  Native updater text never reaches logs or the UI.
+- `update_open_releases` is unchanged: validate the release-tag prefix before
+  Rust `shell::open`; arbitrary URLs remain `invalid_input`.
+
+### Mobile check
+
+- `update_check` on mobile fetches the public
+  `https://github.com/AshenHermit/mglaroute-vpn-client/releases/latest/download/latest.json`,
+  accepts only a dotted numeric version strictly newer than the running
+  `app.package_info().version`, and returns `can_install_in_app: false` with the
+  same `UpdateInfo` shape. Invalid versions, HTTP/status/JSON errors and older
+  versions yield `None` with one `warn_code("update_check", <stable code>)`
+  line; no URL or native error text is logged.
+- The `Updates` tab renders on mobile too. It shows the update card and the
+  "Open release page" action only; in-app Install is never offered because
+  `canInstallInApp` is false. The 6 h/startup check hook is unchanged.
+
+### Release asset naming
+
+- Gradle renames every APK output to `mglaroute-<version>-<flavor>-<type>.apk`,
+  so the universal release uploaded and published by `release.yml` is
+  `mglaroute-<version>-universal-release.apk`. `scripts/release-config.test.mjs`
+  pins the Gradle rename plus the existing artifact/publish globs.
+
+### Verification
+
+- `pnpm test`: 313 JS tests (Nx 21 + scripts 10 files/73 tests).
+- `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --test-threads=1`:
+  345 lib tests plus integration tests; seven source assertions in
+  `tests/update_command_surface.rs` pin guard order, no-teardown, gate, mobile
+  check and URL validation.
+- Android target compile and a real install/update flow remain operator/CI
+  gates (`check-android`, e2e checklist).

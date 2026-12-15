@@ -52,13 +52,9 @@ export function UpdatePanel() {
     }
   };
 
-  // Install tears down the VPN before download; on failure Rust reconnects on
-  // a best-effort basis, so the user must be told the connection was affected.
-  const install = () =>
-    void perform(
-      () => invoke("update_install"),
-      "Update failed — VPN was disconnected; reconnect if needed",
-    );
+  // Install keeps the live connection up until the installer replaces the
+  // process; a failure leaves the VPN untouched.
+  const install = () => void perform(() => invoke("update_install"));
   const openReleasePage = () =>
     void perform(() => invoke("update_open_releases", { url: update.releaseUrl }));
 

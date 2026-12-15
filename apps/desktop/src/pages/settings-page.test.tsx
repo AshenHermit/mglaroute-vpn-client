@@ -39,11 +39,6 @@ const settingsTabsVisible = () =>
     Boolean(screen.queryByRole("tab", { name })),
   );
 
-const desktopTabsVisible = () =>
-  ["Subscriptions", "Service profiles", "Routing", "Settings"].every((name) =>
-    Boolean(screen.queryByRole("tab", { name })),
-  );
-
 const openSettings = () => {
   render(<AppShell />);
   fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
@@ -158,13 +153,13 @@ describe("Settings page navigation", () => {
 
     openSettings();
 
-    expect(desktopTabsVisible()).toBe(true);
+    expect(settingsTabsVisible()).toBe(true);
     expect(useUiStore.getState().settingsTab).toBe("updates");
-    expect(screen.getByRole("tab", { name: "Subscriptions" })).toBeTruthy();
-    expect(screen.getByTestId("subscriptions-marker")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Updates" })).toBeTruthy();
+    expect(screen.getByTestId("update-panel")).toBeTruthy();
   });
 
-  it("hides the Updates tab and UpdatePanel on mobile", async () => {
+  it("shows the Updates tab and UpdatePanel on mobile", async () => {
     mockedInvoke.mockImplementation(async (command) => {
       if (command === "platform_info") return { mobile: true } as never;
       if (command === "subscription_list") return [] as never;
@@ -175,10 +170,11 @@ describe("Settings page navigation", () => {
 
     openSettings();
 
-    expect(desktopTabsVisible()).toBe(true);
+    expect(settingsTabsVisible()).toBe(true);
     expect(await screen.findByTestId("anti-dpi-status")).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "Updates" })).toBeNull();
-    expect(screen.queryByTestId("update-panel")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Updates" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Updates" }));
+    expect(screen.getByTestId("update-panel")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /anti-dpi/i })).toBeNull();
     expect(
       mockedInvoke.mock.calls.filter(([command]) => command === "platform_info"),

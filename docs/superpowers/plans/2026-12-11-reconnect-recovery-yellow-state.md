@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
+> **Superseded detail (2026-12-12):** the failed-updater-download reconnect
+> described below is removed. Updater install no longer clears desired-on or
+> reconnects; see `specs/2026-11-26-release-updater-design.md` →
+> "Connection-preserving install and mobile check revisions".
+
 **Goal:** Recover unexpectedly stopped live connections under one explicit desired-on gate, show yellow `Reconnecting`, preserve manual Disconnect authority, and bound retry delay.
 
 **Architecture:** Add session-only desired-on and recovery backoff state to Rust `AppState`; keep existing child teardown, proxy restore and `connect_impl` ownership paths. Expand `ConnectionStatus` to include `Reconnecting`, emit it only from active automatic recovery, and use one 1-second recovery loop with exponential delay capped at 60 seconds. Failed-test failover remains gated by `reconnect_instant_on_failed_test`, while periodic candidate switching remains gated separately by `auto_reconnect_enabled`.

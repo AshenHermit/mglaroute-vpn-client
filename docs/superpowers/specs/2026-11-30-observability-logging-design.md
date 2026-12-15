@@ -2,6 +2,11 @@
 
 Status: accepted
 
+> **Superseded (2026-12-12):** the `update_reconnect` warn site below is gone;
+> updater install keeps the live connection. See
+> `2026-11-26-release-updater-design.md` → "Connection-preserving install and
+> mobile check revisions".
+
 ## Intent
 
 Make silent failures diagnosable from a released GUI build. Today there is no

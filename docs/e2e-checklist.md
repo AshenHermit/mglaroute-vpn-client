@@ -147,14 +147,12 @@ a failed current server stays in place with no repeated recovery/yellow):
    yellow or reconnect happens — the proxy stays restored and no `xray.exe`
    restarts. While yellow, also verify a manual **Connect** is not stolen:
    it returns the busy notice or completes only after the attempt ends.
-5. **Tray Exit / updater terminal cleanup clears desired-on.** (binary,
-   Windows) Connect with the flag on so recovery is armed, then right-click
-   the tray icon → **Exit**. Expected: proxy restored, temp config removed,
-   no `xray.exe` left running, process ends; relaunching the app starts
-   `Disconnected` with no yellow — desired-on never survives exit. The
-   updater install path runs the same shared cleanup before download, so a
-   failed install that reconnects the captured server restores desired-on
-   only through that explicit reconnect.
+5. **Tray Exit terminal cleanup clears desired-on.** (binary, Windows) Connect
+   with the flag on so recovery is armed, then right-click the tray icon →
+   **Exit**. Expected: proxy restored, temp config removed, no `xray.exe` left
+   running, process ends; relaunching the app starts `Disconnected` with no
+   yellow — desired-on never survives exit. Updater install does **not** run
+   this cleanup: a failed download leaves the live connection and proxy up.
 
 Periodic current-server testing checks (Settings → **Test current server** and
 **Current server probe interval (seconds)**, default off / `30`):
@@ -238,20 +236,22 @@ Periodic current-server testing checks (Settings → **Test current server** and
     duplicate proxy restore, no process left behind).
 
 16. **Update notice → Install update updates and restarts cleanly.** (update, Windows)
-    With a newer signed release published, launch the app (or wait for the 6 h
-    check) and open **Settings → Updates**.
+    With a newer signed release published, connect to a working server, launch
+    the app (or wait for the 6 h check) and open **Settings → Updates**.
     Expected: a toast announces the new version; the panel shows the available
     version and notes. Click **Install update**: progress advances through
-    `downloading` → `installing`, and the app closes before the passive NSIS
-    install so the new version can run. Before install, the recorded proxy values
-    are restored, `proxy_previous.json` is removed, no `xray.exe` remains and no
-    `%TEMP%\mglaroute-probe-*` sidecars are left. A second click while installing
-    is a no-op (`update_busy`). The final `done` progress line may never arrive
-    because the Windows updater can exit first — do not read that as failure.
+    `downloading` → `installing`. During the download the connected server,
+    proxy and `xray.exe` stay up; nothing is restored or torn down first. The
+    app closes at restart so the passive NSIS install can replace it; a failed
+    download shows a generic **Update failed** notice and leaves the connection
+    untouched. A second click while installing is a no-op (`update_busy`). The
+    final `done` progress line may never arrive because the Windows updater can
+    exit first — do not read that as failure.
 
 17. **No in-app install → release page opens.** (update, UI)
-    Run a build where `canInstallInApp` is false (mobile seam; Windows currently
-    always true), so **Updates** shows **Open release page**.
+    On mobile (or a build where `canInstallInApp` is false), open **Settings →
+    Updates**: the tab is present and shows **Open release page**, never
+    **Install update**.
     Expected: clicking it opens the GitHub releases page for `v<version>` in the
     system browser via Rust `shell::open`, not the WebView. No download/install
     runs and proxy/core state is unchanged; a failed install leaves the button

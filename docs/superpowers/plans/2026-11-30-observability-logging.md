@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Superseded (2026-12-12):** `update_install` no longer tears down or
+> reconnects the VPN, so the `update_reconnect` warn site below is removed. See
+> `specs/2026-11-26-release-updater-design.md` → "Connection-preserving install
+> and mobile check revisions".
+
 **Goal:** Make silent client failures diagnosable via a rotating local log file with levels, code-only warnings at every swallowed error, staged updater failures, and frontend crash capture — with no URLs, credentials, raw configs or native error text at info/warn/error.
 
 **Architecture:** Register `tauri-plugin-log` in the Tauri builder; add a small Rust `logging` module exposing a stable `CommandError -> snake_case code` map and warn/debug helpers. Classify errors at the point where typed errors still exist, before conversion to secret-free `CommandError`. Frontend installs `window.onerror`/`unhandledrejection` and an ErrorBoundary, forwarding sanitized summaries through `@tauri-apps/plugin-log`. Server/Sentry upload stays out of scope.
