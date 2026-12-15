@@ -1,4 +1,4 @@
-import { EVENTS, type ProbeResult, type ProbeServerEventInput, type Profile, type ServiceProfile, type Settings, type Subscription, type UpdateInfo, type UpdateProgressEvent, ProbeServerEventSchema, UpdateProgressEventSchema, ProbeResultSchema } from "@mglaroute/contracts";
+import { EVENTS, type ProbeResult, type ProbeServerEventInput, type Profile, type ServiceProfile, type Settings, type Subscription, type UpdateInfo, type UpdateProgressEvent, ConnectionStateSchema, ProbeServerEventSchema, UpdateProgressEventSchema, ProbeResultSchema } from "@mglaroute/contracts";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -264,6 +264,7 @@ export function useBackendEvents(): void {
   const setSubscriptions = useAppStore((store) => store.setSubscriptions);
   const setProfiles = useAppStore((store) => store.setProfiles);
   const setNotice = useAppStore((store) => store.setNotice);
+  const setSelectedProfileId = useAppStore((store) => store.setSelectedProfileId);
   const setUpdateProgress = useAppStore((store) => store.setUpdateProgress);
 
   useEffect(() => {
@@ -309,6 +310,17 @@ export function useBackendEvents(): void {
       if (parsed.success) {
         setProbeFinished(parsed.data);
         if (parsed.data.cancelled) setNotice("Test cancelled");
+      }
+    });
+
+    subscribe(EVENTS.connectionState, (payload) => {
+      const parsed = ConnectionStateSchema.safeParse(payload);
+      if (
+        parsed.success &&
+        parsed.data.status === "connected" &&
+        parsed.data.profileId !== null
+      ) {
+        setSelectedProfileId(parsed.data.profileId);
       }
     });
 
@@ -364,6 +376,7 @@ export function useBackendEvents(): void {
     setSubscriptions,
     setProfiles,
     setNotice,
+    setSelectedProfileId,
     setUpdateProgress,
   ]);
 }

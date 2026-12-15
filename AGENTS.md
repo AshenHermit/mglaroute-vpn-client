@@ -91,6 +91,20 @@ table. Design (status `accepted`):
 `docs/superpowers/specs/2026-12-08-current-server-testing-design.md`. Plan:
 `docs/superpowers/plans/2026-12-08-current-server-testing.md`.
 
+Manual server pin implemented: a successful explicit `connection_connect(Some(id))`
+sets a session-only Rust pin and clears stale mass-cycle candidates. Ordinary
+latency-based auto-reconnect (`reconnect_tick`, post-probe `apply_reconnect`)
+does not switch away while the pinned server is connected and its current probe
+sample passes; failure/absence failover and post-fault recovery still work.
+Deliberate Disconnect/teardown clears the pin; recovery prefers the pinned
+server when it is still present+enabled. UI selection follows authoritative
+`connection-state` events, so a backend auto-switch cannot leave the power
+button and row selection stale. Row latency/reachable still come from the
+latest terminal `probe-server` event, and sequence guards keep a stale
+`profile_list` response from overwriting them. Design:
+`docs/superpowers/specs/2026-12-15-manual-server-pin-design.md`. Plan:
+`docs/superpowers/plans/2026-12-15-manual-server-pin.md`.
+
 Service body deep-probe pass implemented: service profiles pass only when each
 2xx response delivers at least `serviceProbeBodyBytes` body bytes within one
 `testTimeoutMs` budget; `0` keeps status-only checks. New setting

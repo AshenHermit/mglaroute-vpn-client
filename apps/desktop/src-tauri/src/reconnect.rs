@@ -119,6 +119,22 @@ pub fn best_excluding_current(
         .map(|(id, _, _)| id.clone())
 }
 
+/// True when a manual pin must protect the live server from an ordinary
+/// latency-based auto-reconnect switch. A failed current sample still allows
+/// failover; only a currently passing pinned server is protected.
+pub fn manual_pin_blocks_switch(
+    current_id: Option<&str>,
+    manual_profile_id: Option<&str>,
+    candidates: &[(String, u64, bool)],
+) -> bool {
+    match (current_id, manual_profile_id) {
+        (Some(current), Some(manual)) if current == manual => candidates
+            .iter()
+            .any(|(id, _, passes)| id == current && *passes),
+        _ => false,
+    }
+}
+
 /// First recovery retry delay, in seconds.
 pub(crate) const RECOVERY_INITIAL_SECONDS: u64 = 1;
 /// Upper bound on recovery retry delay, in seconds.
@@ -173,6 +189,36 @@ mod tests {
             .iter()
             .map(|(id, latency, passes)| ((*id).to_string(), *latency, *passes))
             .collect()
+    }
+
+    #[test]
+    fn manual_pin_blocks_better_latency_switch_when_current_passes() {
+        let entries = candidates(&[("pinned", 50, true), ("fast", 10, true)]);
+        assert!(manual_pin_blocks_switch(
+            Some("pinned"),
+            Some("pinned"),
+            &entries
+        ));
+    }
+
+    #[test]
+    fn manual_pin_allows_failed_current_switch() {
+        let entries = candidates(&[("pinned", 50, false), ("fast", 10, true)]);
+        assert!(!manual_pin_blocks_switch(
+            Some("pinned"),
+            Some("pinned"),
+            &entries
+        ));
+    }
+
+    #[test]
+    fn manual_pin_does_not_block_unrelated_current() {
+        let entries = candidates(&[("other", 50, true), ("fast", 10, true)]);
+        assert!(!manual_pin_blocks_switch(
+            Some("other"),
+            Some("pinned"),
+            &entries
+        ));
     }
 
     #[test]
