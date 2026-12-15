@@ -3393,6 +3393,7 @@ mod tests {
         settings.system_proxy_enabled = true;
         settings.auto_reconnect_enabled = true;
         settings.reconnect_cooldown_seconds = 0;
+        settings_repo::update(&conn, &settings).expect("update settings");
         let original = PreviousProxy::Manual {
             server: "proxy.example:8080".to_string(),
             override_list: "<local>;intranet".to_string(),
