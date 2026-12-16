@@ -68,10 +68,6 @@ pub fn catch_all_outbound(conn: &Connection) -> Result<Option<String>> {
     Ok(get_active_profile(conn)?.map(|p| p.catch_all_outbound))
 }
 
-pub fn catch_all_outbound(conn: &Connection) -> Result<Option<String>> {
-    Ok(get_active_profile(conn)?.map(|p| p.catch_all_outbound))
-}
-
 pub fn get_active_profile(conn: &Connection) -> Result<Option<RoutingProfile>> {
     conn.query_row(
         "SELECT * FROM routing_profiles WHERE is_active = 1 ORDER BY sort, id LIMIT 1",
