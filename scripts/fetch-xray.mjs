@@ -8,6 +8,7 @@ import { downloadPair, getBuffer, getLatestRelease } from "./http-get.mjs";
 import {
   ANDROID_XRAY_ASSETS,
   GEO_ASSETS,
+  RUNETFREEDOM_RELEASE,
   pinnedRelease,
   selectAsset,
   targetTriple,
@@ -48,14 +49,18 @@ export function extractZipEntry(zip, name) {
   return entry.getData();
 }
 
-// Official Xray zips ship geoip.dat/geosite.dat without per-file .sha256 files.
-// The zip-level .dgst is verified before extraction, so the extracted bytes are
+// Stage geoip.dat from a verified Xray release zip. geosite.dat is NOT taken
+// from the zip: the stock file lacks the runetfreedom ru-blocked categories
+// this client ships (see stageGeoSite).
+//
+// Official Xray zips ship geoip.dat without a per-file .sha256 file. The
+// zip-level .dgst is verified before extraction, so the extracted bytes are
 // already upstream-authenticated. If a published per-file sidecar is present,
 // validate it too; otherwise derive the local sidecar from the extracted bytes
 // so verifyBinaries can detect later tampering of the staged files.
 export function stageGeoAssets(zip, binDir) {
   const staged = [];
-  for (const name of GEO_ASSETS) {
+  for (const name of ["geoip.dat"]) {
     const data = extractZipEntry(zip, name);
     const sidecarEntry = findZipEntry(zip, `${name}.sha256`);
     if (sidecarEntry && !verifyBufferSha256(data, sidecarEntry.getData().toString("utf8"))) {
@@ -67,6 +72,35 @@ export function stageGeoAssets(zip, binDir) {
     fs.writeFileSync(path.join(binDir, name), data);
     fs.writeFileSync(path.join(binDir, `${name}.sha256`), `sha256:${digest}\n`);
   }
+}
+
+// Stage geosite.dat from the pinned runetfreedom/russia-blocked-geosite
+// release (full file: all v2fly categories + ru-blocked*). The upstream
+// `geosite.dat.sha256sum` ("<hex>  geosite.dat") is verified via the same
+// parseSha256 path as other digests; on mismatch nothing is staged. The
+// local `.sha256` sidecar is derived from the verified bytes, matching the
+// geoip.dat convention verifyBinaries checks against.
+export async function stageGeoSite(download, binDir) {
+  const tag = process.env.GEOSITE_VERSION || RUNETFREEDOM_RELEASE;
+  const base = `https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${tag}`;
+  const [data, shaText, license] = await Promise.all([
+    download(`${base}/geosite.dat`),
+    download(`${base}/geosite.dat.sha256sum`),
+    download(`${base}/LICENSE`),
+  ]);
+  if (!verifyBufferSha256(data, shaText.toString("utf8"))) {
+    throw new Error(`sha256 mismatch for geosite.dat (runetfreedom ${tag})`);
+  }
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, "geosite.dat"), data);
+  fs.writeFileSync(path.join(binDir, "geosite.dat.sha256"), `sha256:${sha256Hex(data)}\n`);
+  // GPL-3.0 attribution rides along as a bundle resource (tauri.conf.json).
+  // binaries/ is gitignored, so the file must be (re)staged on every fetch —
+  // a clean CI checkout has nothing else to match the resource glob against.
+  const licenseDir = path.join(binDir, "licenses");
+  fs.mkdirSync(licenseDir, { recursive: true });
+  fs.writeFileSync(path.join(licenseDir, "runetfreedom-geosite-LICENSE"), license);
+  return ["geosite.dat"];
 }
 
 function extractBinary(zip) {
@@ -115,6 +149,7 @@ async function fetchBinary() {
   fs.writeFileSync(SHA_FILE, `sha256:${sha256Hex(fs.readFileSync(SUITED))}\n`);
 
   stageGeoAssets(zip, BIN_DIR);
+  await stageGeoSite(getBuffer, BIN_DIR);
 
   console.log(checkVersion(SUITED).trim());
   console.log(`Bundled xray${EXT} and xray-${TRIPLE}${EXT}`);
@@ -173,6 +208,7 @@ export async function fetchAndroidBinaries({
     if (triple === ANDROID_XRAY_ASSETS[0].triple) stageGeoAssets(zip, binDir);
   }
 
+  await stageGeoSite(download, binDir);
   console.log(`Bundled geo assets: ${GEO_ASSETS.join(", ")}`);
 }
 

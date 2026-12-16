@@ -10,6 +10,7 @@ fn profile_from_row(row: &Row<'_>) -> Result<RoutingProfile> {
         name: row.get("name")?,
         is_active: row.get("is_active")?,
         sort: row.get("sort")?,
+        catch_all_outbound: row.get("catch_all_outbound")?,
         created_at: read_ts(row, "created_at")?,
         updated_at: read_ts(row, "updated_at")?,
     })
@@ -33,13 +34,14 @@ fn rule_from_row(row: &Row<'_>) -> Result<RoutingRule> {
 pub fn insert_profile(conn: &Connection, value: &RoutingProfile) -> Result<()> {
     conn.execute(
         "INSERT INTO routing_profiles \
-         (id, name, is_active, sort, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+         (id, name, is_active, sort, catch_all_outbound, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             value.id,
             value.name,
             value.is_active,
             value.sort,
+            value.catch_all_outbound,
             ts_string(&value.created_at),
             ts_string(&value.updated_at),
         ],
@@ -60,6 +62,14 @@ pub fn list_profiles(conn: &Connection) -> Result<Vec<RoutingProfile>> {
     let mut stmt = conn.prepare("SELECT * FROM routing_profiles ORDER BY sort, id")?;
     let rows = stmt.query_map([], profile_from_row)?;
     rows.collect()
+}
+
+pub fn catch_all_outbound(conn: &Connection) -> Result<Option<String>> {
+    Ok(get_active_profile(conn)?.map(|p| p.catch_all_outbound))
+}
+
+pub fn catch_all_outbound(conn: &Connection) -> Result<Option<String>> {
+    Ok(get_active_profile(conn)?.map(|p| p.catch_all_outbound))
 }
 
 pub fn get_active_profile(conn: &Connection) -> Result<Option<RoutingProfile>> {
@@ -339,7 +349,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
     }
 
     #[test]
@@ -349,9 +359,10 @@ mod tests {
         routing_repo::insert_profile(&conn, &profile("p2", "beta", 20)).expect("insert p2");
 
         let list = routing_repo::list_profiles(&conn).expect("list profiles");
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].id, "p1");
-        assert_eq!(list[1].id, "p2");
+        // p1, p2 plus the seeded RU-blocked preset (also sort 10, listed by sort,id).
+        assert_eq!(list.len(), 3);
+        let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"p1") && ids.contains(&"p2"));
         assert_eq!(
             routing_repo::get_profile(&conn, "p2")
                 .expect("get p2")

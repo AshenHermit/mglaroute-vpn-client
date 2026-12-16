@@ -453,7 +453,14 @@ pub fn build_connection_config(
     rules: &[RoutingRule],
     asset_dir: Option<&Path>,
 ) -> Result<Value> {
-    build_connection_config_for(snapshot, exclusions, rules, asset_dir, ConnectionPlatform::Desktop)
+    build_connection_config_with_catch_all(
+        snapshot,
+        exclusions,
+        rules,
+        asset_dir,
+        ConnectionPlatform::Desktop,
+        "proxy",
+    )
 }
 
 /// Platform-aware connection builder. Both platforms share one immutable
@@ -464,7 +471,29 @@ pub fn build_connection_config_for<'a>(
     exclusions: &[String],
     rules: &[RoutingRule],
     asset_dir: Option<&Path>,
+    catch_all_outbound: &str,
     platform: ConnectionPlatform<'a>,
+) -> Result<Value> {
+    build_connection_config_with_catch_all(
+        snapshot,
+        exclusions,
+        rules,
+        asset_dir,
+        platform,
+        catch_all_outbound,
+    )
+}
+
+/// Full connection builder. `catch_all_outbound` is the active routing
+/// profile's terminal outbound (`"proxy"` → `proxy-out`, `"direct"` →
+/// `direct`); anything else falls back to `proxy-out`.
+pub fn build_connection_config_with_catch_all<'a>(
+    snapshot: &ConfigSnapshot,
+    exclusions: &[String],
+    rules: &[RoutingRule],
+    asset_dir: Option<&Path>,
+    platform: ConnectionPlatform<'a>,
+    catch_all_outbound: &str,
 ) -> Result<Value> {
     let (inbound, catch_all_tag, dns_upstreams) = match platform {
         ConnectionPlatform::Desktop => (
@@ -542,7 +571,7 @@ pub fn build_connection_config_for<'a>(
     routing_rules.push(json!({
         "type": "field",
         "inboundTag": [catch_all_tag],
-        "outboundTag": "proxy-out",
+        "outboundTag": outbound_tag(catch_all_outbound),
     }));
 
     let mut outbounds = vec![
@@ -973,6 +1002,57 @@ mod tests {
     }
 
     #[test]
+    fn build_connection_config_direct_catch_all_uses_direct_outbound() {
+        let profile = vless_profile("a", 443);
+        let rules = vec![
+            rule("proxy", &["geosite:ru-blocked"], &[], true, 0),
+            rule("direct", &["geosite:ru-available-only-inside"], &[], true, 1),
+        ];
+        let config = build_connection_config_with_catch_all(
+            &snapshot_for(&profile, 10808, Path::new("C:/tmp/xray")),
+            &["excluded.example".to_string()],
+            &rules,
+            None,
+            ConnectionPlatform::Desktop,
+            "direct",
+        )
+        .expect("connection config");
+        let generated = rules_of(&config);
+        let last = generated.last().expect("catch-all rule").clone();
+        assert_eq!(last["inboundTag"][0], "proxy-in");
+        assert_eq!(last["outboundTag"], "direct");
+        // User rule order preserved before the terminal catch-all.
+        assert!(
+            generated.iter().any(|r| {
+                r["domain"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|x| x == "geosite:ru-blocked"))
+                    && r["outboundTag"] == "proxy-out"
+            }),
+            "ru-blocked rule must point at proxy-out"
+        );
+    }
+
+    #[test]
+    fn build_connection_config_unknown_catch_all_falls_back_to_proxy() {
+        let profile = vless_profile("a", 443);
+        let config = build_connection_config_with_catch_all(
+            &snapshot_for(&profile, 10808, Path::new("C:/tmp/xray")),
+            &[],
+            &[],
+            None,
+            ConnectionPlatform::Desktop,
+            "garbage",
+        )
+        .expect("connection config");
+        let generated = rules_of(&config);
+        assert_eq!(
+            generated.last().expect("catch-all rule")["outboundTag"],
+            "proxy-out"
+        );
+    }
+
+    #[test]
     fn build_connection_config_no_active_rules_unchanged() {
         let config = config_for_rules(&[]);
 
@@ -1132,6 +1212,7 @@ mod tests {
             &[],
             rules,
             None,
+            "proxy",
             ConnectionPlatform::Android {
                 interface_name: "wlan0",
                 dns_upstreams: &dns,

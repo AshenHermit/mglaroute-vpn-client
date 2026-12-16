@@ -19,8 +19,8 @@ vi.mock("./http-get.mjs", () => ({
   getLatestRelease: vi.fn(),
 }));
 
-import { extractZipEntry, fetchAndroidBinaries, stageGeoAssets, verifyAndroidBinaries, verifyBinaries } from "./fetch-xray.mjs";
-import { ANDROID_XRAY_ASSETS, GEO_ASSETS, pinnedRelease } from "./xray-assets.mjs";
+import { extractZipEntry, fetchAndroidBinaries, stageGeoAssets, stageGeoSite, verifyAndroidBinaries, verifyBinaries } from "./fetch-xray.mjs";
+import { ANDROID_XRAY_ASSETS, GEO_ASSETS, RUNETFREEDOM_RELEASE, pinnedRelease } from "./xray-assets.mjs";
 
 const ANDROID_RELEASE = {
   tag_name: "v26.11.9",
@@ -59,7 +59,7 @@ function zipFixture() {
   const zip = new AdmZip();
   zip.addFile("xray.exe", Buffer.from("bundled-payload"));
   const contents = {};
-  for (const name of GEO_ASSETS) {
+  for (const name of ["geoip.dat"]) {
     const payload = `${name}-zip-payload`;
     const digest = sha256Hex(payload);
     zip.addFile(name, Buffer.from(payload));
@@ -93,7 +93,7 @@ describe("geo assets", () => {
     const { zip, contents } = zipFixture();
     const ctx = fixture();
     try {
-      for (const name of GEO_ASSETS) {
+      for (const name of ["geoip.dat"]) {
         const data = extractZipEntry(zip, name);
         expect(data.toString("utf8")).toBe(contents[name].payload);
         const sidecar = extractZipEntry(zip, `${name}.sha256`).toString("utf8");
@@ -112,25 +112,20 @@ describe("geo assets", () => {
     }
   });
 
-  it("stageGeoAssets stages official-shaped zip without published sidecars", () => {
-    // Official Xray release zips ship geoip.dat/geosite.dat but no per-file .sha256.
+  it("stageGeoAssets stages geoip.dat from zip without published sidecars", () => {
+    // Official Xray release zips ship geoip.dat but no per-file .sha256.
     // The zip-level .dgst is verified before extraction; sidecars are written locally
     // so verifyBinaries can detect later tampering of the staged files.
+    // geosite.dat comes from runetfreedom via stageGeoSite, not the zip.
     const zip = new AdmZip();
-    for (const name of GEO_ASSETS) zip.addFile(name, Buffer.from(`${name}-payload`));
+    zip.addFile("geoip.dat", Buffer.from("geoip.dat-payload"));
     const ctx = fixture({ geoAssets: [] });
     try {
       expect(() => stageGeoAssets(zip, ctx.dir)).not.toThrow();
-      for (const name of GEO_ASSETS) {
-        expect(existsSync(join(ctx.dir, name))).toBe(true);
-        expect(existsSync(join(ctx.dir, `${name}.sha256`))).toBe(true);
-      }
-      const io = captureConsole();
-      try {
-        expect(() => verifyBinaries({ ...TEST_ENV, binDir: ctx.dir })).not.toThrow();
-      } finally {
-        io.restore();
-      }
+      expect(existsSync(join(ctx.dir, "geoip.dat"))).toBe(true);
+      expect(existsSync(join(ctx.dir, "geoip.dat.sha256"))).toBe(true);
+      expect(readFileSync(join(ctx.dir, "geoip.dat"), "utf8")).toBe("geoip.dat-payload");
+      expect(existsSync(join(ctx.dir, "geosite.dat"))).toBe(false);
     } finally {
       rmSync(ctx.dir, { recursive: true, force: true });
     }
@@ -231,6 +226,59 @@ describe("verifyBinaries", () => {
   });
 });
 
+describe("runetfreedom geosite", () => {
+  function geositeDir() {
+    return mkdtempSync(join(tmpdir(), "mglaroute-geosite-"));
+  }
+
+  it("stages verified geosite.dat + local sidecar from pinned release", async () => {
+    const dir = geositeDir();
+    const payload = Buffer.from("runetfreedom-geosite-payload");
+    const byUrl = new Map([
+      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat`, payload],
+      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat.sha256sum`, Buffer.from(`${sha256Hex(payload)}  geosite.dat\n`)],
+      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text")],
+    ]);
+    getBuffer.mockImplementation(async (url) => {
+      const body = byUrl.get(url);
+      if (!body) throw new Error(`unexpected URL: ${url}`);
+      return body;
+    });
+    try {
+      const staged = await stageGeoSite(getBuffer, dir);
+      expect(staged).toEqual(["geosite.dat"]);
+      expect(readFileSync(join(dir, "geosite.dat"), "utf8")).toBe("runetfreedom-geosite-payload");
+      expect(readFileSync(join(dir, "geosite.dat.sha256"), "utf8")).toBe(`sha256:${sha256Hex(payload)}\n`);
+      expect(readFileSync(join(dir, "licenses", "runetfreedom-geosite-LICENSE"), "utf8")).toBe("GPL-3.0 text");
+      expect(existsSync(join(dir, "geoip.dat"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails staging on sha256sum mismatch and writes nothing", async () => {
+    const dir = geositeDir();
+    const byUrl = new Map([
+      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat`, Buffer.from("tampered")],
+      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat.sha256sum`, Buffer.from(`${sha256Hex("good")}  geosite.dat\n`)],
+      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text")],
+    ]);
+    getBuffer.mockImplementation(async (url) => {
+      const body = byUrl.get(url);
+      if (!body) throw new Error(`unexpected URL: ${url}`);
+      return body;
+    });
+    try {
+      await expect(stageGeoSite(getBuffer, dir)).rejects.toThrow(/sha256 mismatch for geosite\.dat/);
+      expect(existsSync(join(dir, "geosite.dat"))).toBe(false);
+      expect(existsSync(join(dir, "geosite.dat.sha256"))).toBe(false);
+      expect(existsSync(join(dir, "licenses", "runetfreedom-geosite-LICENSE"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("Android binaries", () => {
   // AdmZip's `input instanceof Uint8Array` check fails across vitest's VM
   // realm, even for archives read from disk. Inject a deterministic archive
@@ -247,9 +295,7 @@ describe("Android binaries", () => {
     for (const { asset, triple } of ANDROID_XRAY_ASSETS) {
       const entries = [{ name: "xray", data: Buffer.from(`${triple}-xray-payload`) }];
       if (triple === ANDROID_XRAY_ASSETS[0].triple) {
-        for (const name of GEO_ASSETS) {
-          entries.push({ name: `assets/${name}`, data: Buffer.from(`${name}-android-payload`) });
-        }
+        entries.push({ name: "assets/geoip.dat", data: Buffer.from("geoip.dat-android-payload") });
       }
       const zip = Buffer.from(`${asset}-archive-bytes`);
       archives.set(zip, archive(entries));
@@ -264,10 +310,13 @@ describe("Android binaries", () => {
         byUrl.set(`${base}/${asset}.dgst`, Buffer.from(`sha256:${digest}\n`));
       }
     }
+    const geositePayload = Buffer.from("runetfreedom-geosite-payload");
+    byUrl.set(`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat`, geositePayload);
+    byUrl.set(`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat.sha256sum`, Buffer.from(`${sha256Hex(geositePayload)}  geosite.dat\n`));
+    byUrl.set(`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text"));
     getBuffer.mockImplementation(async (url) => {
       const body = byUrl.get(url);
-      if (!body) throw new Error(`unexpected URL: ${url}`);
-      return body;
+      if (!body) throw new Error(`unexpected URL: ${url}`);      return body;
     });
     return {
       openZip: (buffer) => {
@@ -298,7 +347,7 @@ describe("Android binaries", () => {
         expect(existsSync(join(dir, `xray-${triple}.exe`))).toBe(false);
       }
       expect(readFileSync(join(dir, "geoip.dat"), "utf8")).toBe("geoip.dat-android-payload");
-      expect(readFileSync(join(dir, "geosite.dat"), "utf8")).toBe("geosite.dat-android-payload");
+      expect(readFileSync(join(dir, "geosite.dat"), "utf8")).toBe("runetfreedom-geosite-payload");
       expect(existsSync(join(dir, "geoip.dat"))).toBe(true);
       expect(existsSync(join(dir, "geosite.dat"))).toBe(true);
       expect(existsSync(join(dir, "geoip.dat.sha256"))).toBe(true);

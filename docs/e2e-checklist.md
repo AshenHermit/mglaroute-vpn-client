@@ -382,6 +382,27 @@ These Android steps are the operator acceptance gate for the design at
 `docs/superpowers/specs/2026-11-28-android-vpnservice-tun-design.md`; its status
 stays `proposed` until a real-device pass confirms all of them.
 
+## RU geosite preset + direct catch-all (manual, operator only)
+
+Prereq: fresh install (or a profile DB with empty `routing_profiles`) built
+with `pnpm binaries:fetch` (stages the pinned runetfreedom `geosite.dat` +
+GPL-3.0 `binaries/licenses/runetfreedom-geosite-LICENSE`).
+
+- [ ] Settings → Routing lists the inactive preset `RU blocked only`.
+      Activate it and check the rule list: `geosite:ru-blocked → proxy`
+      first, `geosite:ru-available-only-inside → direct` second.
+- [ ] Connect with the preset active. A plain non-RU site (e.g.
+      `https://example.com`) must load DIRECT (no VPN tunnel traffic on the
+      server side), proving the terminal rule is `direct`, not `proxy-out`.
+- [ ] A host from `geosite:ru-blocked` (pick one from the upstream
+      `ru-blocked.txt`, e.g. a blocked media/infra domain) must load via the
+      proxy (RU exit blocked, foreign exit OK).
+- [ ] A host from `geosite:ru-available-only-inside` must load DIRECT.
+- [ ] IP-literal / CN-bound traffic note: `geosite:` is domain-only; LAN and
+      IP-direct traffic is unaffected (domain routing with `AsIs` strategy).
+- [ ] Existing-user upgrade: a DB with profiles already present gets NO
+      seeded preset after the v9→v10 migration.
+
 ## Not covered by this checklist
 
 TUN on Windows, functional anti-DPI, Clash YAML / sing-box / v2ray JSON

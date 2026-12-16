@@ -1,8 +1,14 @@
 // Xray release asset mapping. Mirrors the server's backend/scripts/xray-assets.mjs.
 export const XRAY_VERSION = "v26.11.9";
 
-// Geo assets shipped inside each Xray release zip and bundled next to the core.
+// Geo assets bundled next to the core. geoip.dat ships inside each Xray
+// release zip; geosite.dat comes from runetfreedom/russia-blocked-geosite
+// (full file incl. ru-blocked categories) — see RUNETFREEDOM_RELEASE.
 export const GEO_ASSETS = ["geoip.dat", "geosite.dat"];
+
+// Pinned runetfreedom geosite release (rebuilt upstream every ~6h; bump
+// deliberately per app release). Env GEOSITE_VERSION overrides at fetch time.
+export const RUNETFREEDOM_RELEASE = "202612151511";
 
 // Xray v26.11.9 publishes exactly two Android assets. No armv7/x86 Android
 // zips exist — do not invent them. Names are the Tauri sidecar triples used

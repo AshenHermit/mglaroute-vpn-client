@@ -224,6 +224,7 @@ pub struct RoutingProfile {
     pub name: String,
     pub is_active: bool,
     pub sort: i64,
+    pub catch_all_outbound: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -236,6 +237,7 @@ impl Default for RoutingProfile {
             name: String::new(),
             is_active: false,
             sort: 0,
+            catch_all_outbound: "proxy".to_string(),
             created_at: now,
             updated_at: now,
         }

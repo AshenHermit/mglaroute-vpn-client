@@ -40,7 +40,8 @@
     "resources": [
       "binaries/antiddpi/**/*",
       "binaries/geoip.dat",
-      "binaries/geosite.dat"
+      "binaries/geosite.dat",
+      "binaries/licenses/runetfreedom-geosite-LICENSE"
     ],
     "createUpdaterArtifacts": true
   },
