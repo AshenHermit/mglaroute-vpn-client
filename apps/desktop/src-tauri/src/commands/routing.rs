@@ -106,6 +106,14 @@ fn validated_outbound(outbound: &str) -> Result<String, CommandError> {
     }
 }
 
+/// `proxy|direct` only for the terminal catch-all outbound.
+fn validated_catch_all(outbound: &str) -> Result<String, CommandError> {
+    match outbound {
+        "proxy" | "direct" => Ok(outbound.to_string()),
+        _ => Err(CommandError::InvalidInput),
+    }
+}
+
 /// Trim every entry and require at least one non-blank matcher across both
 /// arrays. Blank entries are dropped; `geosite:`/`geoip:` stay intact.
 fn validated_matchers(
@@ -138,9 +146,14 @@ pub(crate) async fn profile_list_impl(
 pub(crate) async fn profile_create_impl(
     state: &AppState,
     name: String,
+    catch_all_outbound: Option<String>,
 ) -> Result<RoutingProfilePayload, CommandError> {
     let _permit = state.permit()?;
     let name = validated_name(&name)?;
+    let catch_all_outbound = match catch_all_outbound {
+        Some(value) => validated_catch_all(&value)?,
+        None => "proxy".to_string(),
+    };
 
     let conn = state.inner.conn.lock().await;
     if routing_repo::exists_profile_by_name(&conn, &name, None)? {
@@ -150,6 +163,7 @@ pub(crate) async fn profile_create_impl(
         id: new_id("rtp", &name),
         name,
         sort: routing_repo::next_profile_sort(&conn)?,
+        catch_all_outbound,
         ..Default::default()
     };
     routing_repo::insert_profile(&conn, &value)?;
@@ -160,18 +174,22 @@ pub(crate) async fn profile_update_impl(
     state: &AppState,
     id: String,
     name: String,
+    catch_all_outbound: Option<String>,
 ) -> Result<RoutingProfilePayload, CommandError> {
     let _permit = state.permit()?;
     let name = validated_name(&name)?;
+    let catch_all_outbound = match catch_all_outbound {
+        Some(value) => Some(validated_catch_all(&value)?),
+        None => None,
+    };
 
     let conn = state.inner.conn.lock().await;
-    if routing_repo::get_profile(&conn, &id)?.is_none() {
-        return Err(CommandError::NotFound);
-    }
+    let existing = routing_repo::get_profile(&conn, &id)?.ok_or(CommandError::NotFound)?;
     if routing_repo::exists_profile_by_name(&conn, &name, Some(&id))? {
         return Err(CommandError::InvalidInput);
     }
-    routing_repo::update_profile(&conn, &id, &name)?;
+    let catch_all = catch_all_outbound.unwrap_or(existing.catch_all_outbound);
+    routing_repo::update_profile(&conn, &id, &name, &catch_all)?;
     Ok(routing_repo::get_profile(&conn, &id)?
         .ok_or(CommandError::NotFound)?
         .into())
@@ -329,8 +347,9 @@ pub async fn routing_profile_list(
 pub async fn routing_profile_create(
     state: State<'_, AppState>,
     name: String,
+    catch_all_outbound: Option<String>,
 ) -> Result<RoutingProfilePayload, CommandError> {
-    profile_create_impl(state.inner(), name).await
+    profile_create_impl(state.inner(), name, catch_all_outbound).await
 }
 
 #[tauri::command]
@@ -338,8 +357,9 @@ pub async fn routing_profile_update(
     state: State<'_, AppState>,
     id: String,
     name: String,
+    catch_all_outbound: Option<String>,
 ) -> Result<RoutingProfilePayload, CommandError> {
-    profile_update_impl(state.inner(), id, name).await
+    profile_update_impl(state.inner(), id, name, catch_all_outbound).await
 }
 
 #[tauri::command]
@@ -504,7 +524,7 @@ mod tests {
     #[tokio::test]
     async fn profile_crud_commands() {
         let state = test_state();
-        let created = profile_create_impl(&state, "alpha".to_string())
+        let created = profile_create_impl(&state, "alpha".to_string(), None)
             .await
             .expect("create profile");
         assert!(created.id.starts_with("rtp-"));
@@ -522,10 +542,53 @@ mod tests {
             .expect("created profile listed");
         assert_eq!(created_row.name, "alpha");
 
-        let updated = profile_update_impl(&state, created.id.clone(), "beta".to_string())
-            .await
-            .expect("update profile");
+        let updated = profile_update_impl(
+            &state,
+            created.id.clone(),
+            "beta".to_string(),
+            Some("direct".to_string()),
+        )
+        .await
+        .expect("update profile");
         assert_eq!(updated.name, "beta");
+        assert_eq!(updated.catch_all_outbound, "direct");
+
+        let renamed = profile_update_impl(
+            &state,
+            created.id.clone(),
+            "gamma".to_string(),
+            None,
+        )
+        .await
+        .expect("rename keeps catch-all");
+        assert_eq!(renamed.name, "gamma");
+        assert_eq!(renamed.catch_all_outbound, "direct");
+
+        let created_direct =
+            profile_create_impl(&state, "delta".to_string(), Some("direct".to_string()))
+                .await
+                .expect("create profile with direct catch-all");
+        assert_eq!(created_direct.catch_all_outbound, "direct");
+        assert_eq!(
+            profile_update_impl(
+                &state,
+                created_direct.id.clone(),
+                "delta".to_string(),
+                Some("block".to_string()),
+            )
+            .await
+            .expect_err("block catch-all rejected"),
+            CommandError::InvalidInput
+        );
+        assert_eq!(
+            profile_create_impl(&state, "eps".to_string(), Some("block".to_string()))
+                .await
+                .expect_err("block catch-all rejected on create"),
+            CommandError::InvalidInput
+        );
+        profile_remove_impl(&state, created_direct.id)
+            .await
+            .expect("remove delta");
 
         let activated = profile_activate_impl(&state, created.id.clone(), None)
             .await
@@ -566,23 +629,23 @@ mod tests {
     async fn profile_validation_errors() {
         let state = test_state();
         assert_eq!(
-            profile_create_impl(&state, "".to_string())
+            profile_create_impl(&state, "".to_string(), None)
                 .await
                 .expect_err("empty name rejected"),
             CommandError::InvalidInput
         );
         assert_eq!(
-            profile_create_impl(&state, "   ".to_string())
+            profile_create_impl(&state, "   ".to_string(), None)
                 .await
                 .expect_err("whitespace name rejected"),
             CommandError::InvalidInput
         );
 
-        let created = profile_create_impl(&state, "alpha".to_string())
+        let created = profile_create_impl(&state, "alpha".to_string(), None)
             .await
             .expect("create profile");
         assert_eq!(
-            profile_create_impl(&state, "alpha".to_string())
+            profile_create_impl(&state, "alpha".to_string(), None)
                 .await
                 .expect_err("duplicate name rejected"),
             CommandError::InvalidInput
@@ -598,7 +661,7 @@ mod tests {
     #[tokio::test]
     async fn rule_crud_and_validation() {
         let state = test_state();
-        let profile = profile_create_impl(&state, "alpha".to_string())
+        let profile = profile_create_impl(&state, "alpha".to_string(), None)
             .await
             .expect("create profile");
 
@@ -741,14 +804,14 @@ mod tests {
         {
             let _permit = state.permit().expect("hold mutation permit");
             assert_eq!(
-                profile_create_impl(&state, "alpha".to_string())
+                profile_create_impl(&state, "alpha".to_string(), None)
                     .await
                     .expect_err("busy mutation guard"),
                 CommandError::MutationBusy
             );
         }
         assert!(
-            profile_create_impl(&state, "alpha".to_string())
+            profile_create_impl(&state, "alpha".to_string(), None)
                 .await
                 .is_ok(),
             "retry after permit drop succeeds"

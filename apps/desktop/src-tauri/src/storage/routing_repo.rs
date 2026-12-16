@@ -103,11 +103,17 @@ pub fn next_profile_sort(conn: &Connection) -> Result<i64> {
     Ok(max.unwrap_or(0) + 10)
 }
 
-pub fn update_profile(conn: &Connection, id: &str, name: &str) -> Result<()> {
+pub fn update_profile(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    catch_all_outbound: &str,
+) -> Result<()> {
     let now = ts_string(&Utc::now());
     conn.execute(
-        "UPDATE routing_profiles SET name = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, name, now],
+        "UPDATE routing_profiles SET name = ?2, catch_all_outbound = ?3, updated_at = ?4 \
+         WHERE id = ?1",
+        params![id, name, catch_all_outbound, now],
     )?;
     Ok(())
 }
@@ -370,7 +376,7 @@ mod tests {
         assert!(!routing_repo::exists_profile_by_name(&conn, "alpha", Some("p1")).expect("exists"));
         assert!(routing_repo::exists_profile_by_name(&conn, "alpha", Some("p2")).expect("exists"));
 
-        routing_repo::update_profile(&conn, "p1", "gamma").expect("rename p1");
+        routing_repo::update_profile(&conn, "p1", "gamma", "proxy").expect("rename p1");
         assert!(!routing_repo::exists_profile_by_name(&conn, "alpha", None).expect("exists"));
         assert!(routing_repo::exists_profile_by_name(&conn, "gamma", None).expect("exists"));
 
@@ -387,7 +393,7 @@ mod tests {
         routing_repo::insert_profile(&conn, &profile("p2", "beta", 20)).expect("insert p2");
 
         assert!(routing_repo::activate_profile(&conn, "p1").expect("activate p1"));
-        routing_repo::update_profile(&conn, "p1", "gamma").expect("rename active p1");
+        routing_repo::update_profile(&conn, "p1", "gamma", "proxy").expect("rename active p1");
         assert!(routing_repo::get_profile(&conn, "p1")
             .expect("get p1")
             .unwrap()

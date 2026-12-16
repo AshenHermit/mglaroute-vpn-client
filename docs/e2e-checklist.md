@@ -402,6 +402,9 @@ GPL-3.0 `binaries/licenses/runetfreedom-geosite-LICENSE`).
       IP-direct traffic is unaffected (domain routing with `AsIs` strategy).
 - [ ] Existing-user upgrade: a DB with profiles already present gets NO
       seeded preset after the v9→v10 migration.
+- [ ] Edit any profile → `Catch-all outbound` select (`proxy` / `direct`)
+      saves and reloads with the chosen value; switching to `direct` without
+      the preset makes non-matching traffic direct on the next connect.
 
 ## Not covered by this checklist
 

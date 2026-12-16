@@ -314,6 +314,9 @@ describe("RoutingEditor", () => {
     fireEvent.change(screen.getByLabelText("Profile name"), {
       target: { value: "New profile" },
     });
+    fireEvent.change(screen.getByLabelText("Catch-all outbound"), {
+      target: { value: "direct" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Add rule" }));
     fireEvent.change(screen.getByLabelText("Remark"), {
       target: { value: "Custom" },
@@ -336,6 +339,7 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith("routing_profile_create", {
         name: "New profile",
+        catchAllOutbound: "direct",
       }),
     );
     await waitFor(() =>
@@ -381,6 +385,7 @@ describe("RoutingEditor", () => {
     await waitFor(() =>
       expect(mockedInvoke).toHaveBeenCalledWith("routing_profile_create", {
         name: "Empty",
+        catchAllOutbound: "proxy",
       }),
     );
     expect(commands()).not.toContain("routing_rule_create");
@@ -528,6 +533,7 @@ describe("RoutingEditor", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("routing_profile_update", {
       id: "rp-1",
       name: "Bypass local",
+      catchAllOutbound: "proxy",
     });
     expect(mockedInvoke).toHaveBeenCalledWith("routing_rule_create", {
       profileId: "rp-1",

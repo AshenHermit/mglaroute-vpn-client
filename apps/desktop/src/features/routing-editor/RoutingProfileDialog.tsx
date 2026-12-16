@@ -17,8 +17,10 @@ import { invoke } from "../../lib/invoke";
 import { useAppStore } from "../../stores/app.store";
 
 type Outbound = RoutingRule["outbound"];
+type CatchAllOutbound = RoutingProfile["catchAllOutbound"];
 
 const OUTBOUNDS: Outbound[] = ["proxy", "direct", "block"];
+const CATCH_ALL_OUTBOUNDS: CatchAllOutbound[] = ["proxy", "direct"];
 
 type RuleDraft = {
   /** Stable local key; `ruleId` is `null` for a rule new to this dialog. */
@@ -114,6 +116,9 @@ export function RoutingProfileDialog({
 }: RoutingProfileDialogProps) {
   const setNotice = useAppStore((store) => store.setNotice);
   const [name, setName] = useState(() => profile?.name ?? "");
+  const [catchAllOutbound, setCatchAllOutbound] = useState<CatchAllOutbound>(
+    () => profile?.catchAllOutbound ?? "proxy",
+  );
   const [drafts, setDrafts] = useState<RuleDraft[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -219,7 +224,11 @@ export function RoutingProfileDialog({
       let profileId = profile?.id ?? "";
       const saved = new Map<string, RuleDraft>();
       if (profile) {
-        await invoke("routing_profile_update", { id: profile.id, name: trimmedName });
+        await invoke("routing_profile_update", {
+          id: profile.id,
+          name: trimmedName,
+          catchAllOutbound,
+        });
         for (const rule of await invoke("routing_rule_list", {
           profileId: profile.id,
         })) {
@@ -232,7 +241,12 @@ export function RoutingProfileDialog({
           if (!kept.has(id)) await invoke("routing_rule_remove", { id });
         }
       } else {
-        profileId = (await invoke("routing_profile_create", { name: trimmedName })).id;
+        profileId = (
+          await invoke("routing_profile_create", {
+            name: trimmedName,
+            catchAllOutbound,
+          })
+        ).id;
       }
       const order: string[] = [];
       for (const draft of drafts) {
@@ -317,6 +331,24 @@ export function RoutingProfileDialog({
           disabled={saving}
           onChange={(event) => setName(event.target.value)}
         />
+        <label htmlFor="routing-profile-catch-all" className="text-sm font-medium">
+          Default outbound (catch-all)
+        </label>
+        <Select
+          id="routing-profile-catch-all"
+          aria-label="Catch-all outbound"
+          value={catchAllOutbound}
+          disabled={saving}
+          onChange={(event) =>
+            setCatchAllOutbound(event.target.value as CatchAllOutbound)
+          }
+        >
+          {CATCH_ALL_OUTBOUNDS.map((outbound) => (
+            <option key={outbound} value={outbound}>
+              {outbound}
+            </option>
+          ))}
+        </Select>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:overflow-hidden">

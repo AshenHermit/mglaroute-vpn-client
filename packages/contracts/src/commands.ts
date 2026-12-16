@@ -55,11 +55,17 @@ const ConnectionConnectArgsSchema = z.object({
   profileId: z.string().nullish(),
 });
 
-const RoutingProfileCreateArgsSchema = z.object({ name: z.string() });
+const CatchAllOutboundSchema = z.enum(["proxy", "direct"]);
+
+const RoutingProfileCreateArgsSchema = z.object({
+  name: z.string(),
+  catchAllOutbound: CatchAllOutboundSchema.optional(),
+});
 
 const RoutingProfileUpdateArgsSchema = z.object({
   id: z.string(),
   name: z.string(),
+  catchAllOutbound: CatchAllOutboundSchema.optional(),
 });
 
 const RoutingRuleListArgsSchema = z.object({ profileId: z.string() });

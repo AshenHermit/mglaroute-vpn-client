@@ -153,7 +153,10 @@ Routing refactor pass implemented: profile `enabled` removed from TS/Rust/SQLite
 only `isActive` selects the active profile. `routing_profile_activate({id,
 activate})` selects that profile when `activate` is absent or `true`, or clears
 every active profile in one transaction when `activate: false`; no extra command.
-v8→v9 migration rebuilds
+`routing_profile_create`/`routing_profile_update` accept optional
+`catchAllOutbound` (`proxy` | `direct`); omitted on update keeps the stored
+value, omitted on create defaults to `proxy`. The Add/Edit modal exposes a
+`Catch-all outbound` select. v8→v9 migration rebuilds
 `routing_profiles` without `enabled` and `routing_rules` schema-identically
 (the identical rebuild is required because dropping the parent table would
 cascade-delete rules with `foreign_keys = ON`); both indexes are recreated.
@@ -176,7 +179,10 @@ profile's catch-all for the terminal field rule (unknown values fall back to
 sha256sum verified at fetch time; GPL-3.0 attribution staged next to the
 assets) instead of the stock Xray one — all v2fly categories plus
 `ru-blocked`/`ru-blocked-all`/`ru-available-only-inside` are available as
-`geosite:` rule entries. A fresh install (empty `routing_profiles`) seeds the
+`geosite:` rule entries. Any routing profile's terminal catch-all outbound is
+editable in the Add/Edit modal (`Catch-all outbound`: `proxy` | `direct`) and
+via optional `catchAllOutbound` on `routing_profile_create`/`_update`; no SQL
+needed. A fresh install (empty `routing_profiles`) seeds the
 inactive preset `RU blocked only` (`catch_all_outbound = direct`, rules
 `geosite:ru-blocked → proxy`, `geosite:ru-available-only-inside → direct`);
 existing users get no auto-added profile. Spec:
