@@ -83,10 +83,12 @@ export function stageGeoAssets(zip, binDir) {
 export async function stageGeoSite(download, binDir) {
   const tag = process.env.GEOSITE_VERSION || RUNETFREEDOM_RELEASE;
   const base = `https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${tag}`;
+  // The release assets do not include LICENSE; the repo carries it at the tag.
+  const licenseUrl = `https://raw.githubusercontent.com/runetfreedom/russia-blocked-geosite/${tag}/LICENSE`;
   const [data, shaText, license] = await Promise.all([
     download(`${base}/geosite.dat`),
     download(`${base}/geosite.dat.sha256sum`),
-    download(`${base}/LICENSE`),
+    download(licenseUrl),
   ]);
   if (!verifyBufferSha256(data, shaText.toString("utf8"))) {
     throw new Error(`sha256 mismatch for geosite.dat (runetfreedom ${tag})`);

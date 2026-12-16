@@ -237,7 +237,7 @@ describe("runetfreedom geosite", () => {
     const byUrl = new Map([
       [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat`, payload],
       [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat.sha256sum`, Buffer.from(`${sha256Hex(payload)}  geosite.dat\n`)],
-      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text")],
+      [`https://raw.githubusercontent.com/runetfreedom/russia-blocked-geosite/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text")],
     ]);
     getBuffer.mockImplementation(async (url) => {
       const body = byUrl.get(url);
@@ -261,7 +261,7 @@ describe("runetfreedom geosite", () => {
     const byUrl = new Map([
       [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat`, Buffer.from("tampered")],
       [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat.sha256sum`, Buffer.from(`${sha256Hex("good")}  geosite.dat\n`)],
-      [`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text")],
+      [`https://raw.githubusercontent.com/runetfreedom/russia-blocked-geosite/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text")],
     ]);
     getBuffer.mockImplementation(async (url) => {
       const body = byUrl.get(url);
@@ -313,7 +313,7 @@ describe("Android binaries", () => {
     const geositePayload = Buffer.from("runetfreedom-geosite-payload");
     byUrl.set(`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat`, geositePayload);
     byUrl.set(`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/geosite.dat.sha256sum`, Buffer.from(`${sha256Hex(geositePayload)}  geosite.dat\n`));
-    byUrl.set(`https://github.com/runetfreedom/russia-blocked-geosite/releases/download/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text"));
+    byUrl.set(`https://raw.githubusercontent.com/runetfreedom/russia-blocked-geosite/${RUNETFREEDOM_RELEASE}/LICENSE`, Buffer.from("GPL-3.0 text"));
     getBuffer.mockImplementation(async (url) => {
       const body = byUrl.get(url);
       if (!body) throw new Error(`unexpected URL: ${url}`);      return body;
