@@ -354,17 +354,25 @@ describe("contract schemas", () => {
       name: "Bypass local",
       isActive: false,
       sort: 0,
+      catchAllOutbound: "proxy",
       createdAt: timestamp,
       updatedAt: timestamp,
     };
     expect(RoutingProfileSchema.parse(profile)).toEqual(profile);
     expect(RoutingProfileSchema.safeParse({ ...profile, enabled: true }).success).toBe(true);
     expect(
+      RoutingProfileSchema.safeParse({ ...profile, catchAllOutbound: "direct" }).success,
+    ).toBe(true);
+    expect(
+      RoutingProfileSchema.safeParse({ ...profile, catchAllOutbound: "block" }).success,
+    ).toBe(false);
+    expect(
       RoutingProfileSchema.safeParse({
         id: "rp-1",
         name: "Bypass local",
         is_active: false,
         sort: 0,
+        catchAllOutbound: "proxy",
         createdAt: timestamp,
         updatedAt: timestamp,
       }).success,

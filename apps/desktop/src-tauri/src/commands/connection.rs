@@ -6,7 +6,9 @@ use tauri::State;
 use super::probe::best_eligible_profile;
 use super::shared::{emit_connection, exclusions, mark_faulted, remove_config, stop_child};
 use super::{AppState, CommandError, ConnectionStatePayload, ConnectionStatus};
-use crate::core::config::{build_connection_config, build_connection_config_for, ConnectionPlatform};
+use crate::core::config::{
+    build_connection_config_for, build_connection_config_with_catch_all, ConnectionPlatform,
+};
 use crate::core::snapshot::snapshot_for;
 use crate::core::supervisor::wait_for_port;
 use crate::platform::vpn::map_vpn_error;
@@ -95,6 +97,7 @@ async fn connect_impl_android(
     rules: &[crate::storage::models::RoutingRule],
     port: u16,
     exclusions: &[String],
+    catch_all_outbound: &str,
 ) -> Result<ConnectionStatePayload, CommandError> {
     // 0. APK resources are assets; stage them into the real app binaries dir
     //    that both the launcher pre-check and XRAY_LOCATION_ASSET use. Doing
@@ -177,6 +180,7 @@ async fn connect_impl_android(
         exclusions,
         rules,
         state.inner.asset_dir.as_deref(),
+        catch_all_outbound,
         ConnectionPlatform::Android {
             interface_name: &interface_name,
             dns_upstreams: &dns_upstreams,
@@ -279,13 +283,16 @@ pub(crate) async fn connect_impl(
     state: &AppState,
     profile_id: Option<String>,
 ) -> Result<ConnectionStatePayload, CommandError> {
-    let (settings, profile, rules) = {
+    let (settings, profile, rules, catch_all_outbound) = {
         let conn = state.inner.conn.lock().await;
         let settings = settings_repo::get(&conn)?;
         let profile = select_connect_profile(&conn, profile_id)?
             .ok_or(CommandError::NotFound)?;
         let rules = routing_repo::list_active_rules(&conn)?;
-        (settings, profile, rules)
+        let catch_all_outbound = routing_repo::get_active_profile(&conn)?
+            .map(|p| p.catch_all_outbound)
+            .unwrap_or_else(|| "proxy".to_string());
+        (settings, profile, rules, catch_all_outbound)
     };
 
     let port = u16::try_from(settings.local_proxy_port).map_err(|_| CommandError::InvalidInput)?;
@@ -295,7 +302,15 @@ pub(crate) async fn connect_impl(
     let exclusions = exclusions(&settings);
 
     if state.inner.android {
-        return connect_impl_android(state, profile, &rules, port, &exclusions).await;
+        return connect_impl_android(
+            state,
+            profile,
+            &rules,
+            port,
+            &exclusions,
+            &catch_all_outbound,
+        )
+        .await;
     }
 
     // A switch keeps the ownership taken at connect: the applied local proxy
@@ -354,11 +369,13 @@ pub(crate) async fn connect_impl(
     }
 
     let snapshot = snapshot_for(&profile, port, &state.inner.config_dir);
-    let config = build_connection_config(
+    let config = build_connection_config_with_catch_all(
         &snapshot,
         &exclusions,
         &rules,
         state.inner.asset_dir.as_deref(),
+        ConnectionPlatform::Desktop,
+        &catch_all_outbound,
     )
     .map_err(|_| CommandError::Core)?;
     if let Some(parent) = snapshot.config_path.parent() {

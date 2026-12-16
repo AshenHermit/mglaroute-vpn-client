@@ -94,6 +94,7 @@ export const RoutingProfileSchema = z.object({
   name: z.string(),
   isActive: z.boolean(),
   sort: z.number().int(),
+  catchAllOutbound: z.enum(["proxy", "direct"]),
   createdAt: timestamp,
   updatedAt: timestamp,
 });

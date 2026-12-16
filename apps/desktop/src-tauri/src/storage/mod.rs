@@ -213,7 +213,44 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         )?;
     }
     tx.execute_batch("PRAGMA user_version = 9;")?;
+    let has_catch_all = if has_routing_profiles_table {
+        let mut stmt = tx.prepare("PRAGMA table_info(routing_profiles)")?;
+        let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in columns {
+            if name? == "catch_all_outbound" {
+                found = true;
+                break;
+            }
+        }
+        found
+    } else {
+        false
+    };
+    if has_routing_profiles_table && !has_catch_all {
+        tx.execute_batch(
+            "ALTER TABLE routing_profiles ADD COLUMN catch_all_outbound TEXT NOT NULL DEFAULT 'proxy' CHECK (catch_all_outbound IN ('proxy','direct'));",
+        )?;
+    }
+    tx.execute_batch("PRAGMA user_version = 10;")?;
     tx.execute_batch(include_str!("schema.sql"))?;
+    // Seed the "RU blocked only" preset (inactive, direct catch-all) only on an
+    // empty profiles table: existing users must never gain an auto-activated
+    // or surprising extra profile.
+    let profile_count: i64 = tx.query_row("SELECT COUNT(*) FROM routing_profiles", [], |row| row.get(0))?;
+    if profile_count == 0 {
+        tx.execute_batch(
+            "INSERT INTO routing_profiles (id, name, is_active, sort, catch_all_outbound, created_at, updated_at)
+             VALUES ('routing-ru-blocked-only', 'RU blocked only', 0, 10, 'direct',
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+             INSERT INTO routing_rules (id, profile_id, remark, enabled, outbound, domains, ips, sort, created_at, updated_at)
+             VALUES ('routing-ru-blocked-only-rule-1', 'routing-ru-blocked-only', 'RU blocked domains', 1, 'proxy', '[\"geosite:ru-blocked\"]', '[]', 10,
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+             INSERT INTO routing_rules (id, profile_id, remark, enabled, outbound, domains, ips, sort, created_at, updated_at)
+             VALUES ('routing-ru-blocked-only-rule-2', 'routing-ru-blocked-only', 'RU-only-inside domains', 1, 'direct', '[\"geosite:ru-available-only-inside\"]', '[]', 20,
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+        )?;
+    }
     tx.commit()
 }
 
@@ -246,7 +283,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let value: i64 = conn
             .query_row(
                 "SELECT test_concurrency FROM settings WHERE id = 1",
@@ -284,7 +321,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let value: i64 = conn
             .query_row(
                 "SELECT service_probe_body_bytes FROM settings WHERE id = 1",
@@ -319,7 +356,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let value: i64 = conn
             .query_row(
                 "SELECT reconnect_instant_on_failed_test FROM settings WHERE id = 1",
@@ -357,7 +394,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let settings = super::repos::settings_repo::get(&conn).unwrap();
         assert!(!settings.test_current_server_enabled);
         assert_eq!(settings.test_current_server_interval_seconds, 30);
@@ -415,7 +452,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let result = super::repos::profile_repo::list_service_results(&conn).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].latency_ms, None);
@@ -471,7 +508,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let value: String = conn
             .query_row(
                 "SELECT service_success_status_codes FROM settings WHERE id = 1",
@@ -532,7 +569,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         assert_eq!(value, 1);
 
         migrate(&conn).unwrap();
@@ -589,7 +626,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let mut stmt = conn.prepare("PRAGMA table_info(routing_profiles)").unwrap();
         let columns: Vec<String> = stmt
@@ -605,6 +642,7 @@ mod tests {
             .expect("profile survives migration");
         assert_eq!(profile.name, "alpha");
         assert!(profile.is_active);
+        assert_eq!(profile.catch_all_outbound, "proxy");
         assert_eq!(profile.sort, 10);
         assert_eq!(
             profile.created_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -636,9 +674,44 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         assert!(super::routing_repo::get_profile(&conn, "rtp-1")
             .unwrap()
             .is_some());
+        // Existing profiles: preset must NOT be seeded.
+        assert!(super::routing_repo::get_profile(&conn, "routing-ru-blocked-only")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn seeds_ru_blocked_preset_on_empty_profiles_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join("fresh.db")).unwrap();
+        migrate(&conn).unwrap();
+
+        let preset = super::routing_repo::get_profile(&conn, "routing-ru-blocked-only")
+            .unwrap()
+            .expect("preset seeded on empty table");
+        assert_eq!(preset.name, "RU blocked only");
+        assert!(!preset.is_active);
+        assert_eq!(preset.catch_all_outbound, "direct");
+
+        let rules = super::routing_repo::list_rules(&conn, "routing-ru-blocked-only").unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].outbound, "proxy");
+        assert_eq!(rules[0].domains, "[\"geosite:ru-blocked\"]");
+        assert!(rules[0].enabled);
+        assert_eq!(rules[1].outbound, "direct");
+        assert_eq!(rules[1].domains, "[\"geosite:ru-available-only-inside\"]");
+        assert!(rules[1].enabled);
+        assert!(rules[0].sort < rules[1].sort);
+
+        // Idempotent: second migrate does not duplicate the preset.
+        migrate(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM routing_profiles", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
     }
 }

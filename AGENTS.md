@@ -167,6 +167,21 @@ swaps. Schema `PRAGMA user_version = 9`. Source:
 `docs/backlog/2026-12-10-routing-refactor-ready-spec.md`; plan:
 `docs/superpowers/plans/2026-12-10-routing-refactor.md`.
 
+RU geosite + direct catch-all pass implemented: `catch_all_outbound`
+(`proxy`|`direct`) per routing profile, additive v9→v10 column (default
+`proxy`; preset seeds with `direct`); the connection builder reads the active
+profile's catch-all for the terminal field rule (unknown values fall back to
+`proxy-out`). The bundled `geosite.dat` is the runetfreedom
+`russia-blocked-geosite` full file (pinned tag in `scripts/xray-assets.mjs`,
+sha256sum verified at fetch time; GPL-3.0 attribution staged next to the
+assets) instead of the stock Xray one — all v2fly categories plus
+`ru-blocked`/`ru-blocked-all`/`ru-available-only-inside` are available as
+`geosite:` rule entries. A fresh install (empty `routing_profiles`) seeds the
+inactive preset `RU blocked only` (`catch_all_outbound = direct`, rules
+`geosite:ru-blocked → proxy`, `geosite:ru-available-only-inside → direct`);
+existing users get no auto-added profile. Spec:
+`docs/backlog/2026-12-16-ru-geosite-direct-default-ready-spec.md`.
+
 High-risk refactor pass implemented: `SAFE_CODES` centralized in
 `packages/contracts/src/errors.ts` with a TS/Rust drift test, WebView shell
 capability reduced to `core:event:default` + `updater:default` + `log:default`

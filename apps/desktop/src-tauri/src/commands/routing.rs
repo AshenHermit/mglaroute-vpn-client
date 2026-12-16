@@ -22,6 +22,7 @@ pub struct RoutingProfilePayload {
     pub name: String,
     pub is_active: bool,
     pub sort: i64,
+    pub catch_all_outbound: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -33,6 +34,7 @@ impl From<RoutingProfile> for RoutingProfilePayload {
             name: value.name,
             is_active: value.is_active,
             sort: value.sort,
+            catch_all_outbound: value.catch_all_outbound,
             created_at: value.created_at,
             updated_at: value.updated_at,
         }
@@ -462,6 +464,7 @@ mod tests {
             name: "alpha".to_string(),
             is_active: false,
             sort: 10,
+            catch_all_outbound: "proxy".to_string(),
             created_at: now,
             updated_at: now,
         };
@@ -470,7 +473,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["createdAt", "id", "isActive", "name", "sort", "updatedAt"]
+            vec!["catchAllOutbound", "createdAt", "id", "isActive", "name", "sort", "updatedAt"]
         );
 
         let rule = RoutingRulePayload {
@@ -507,10 +510,17 @@ mod tests {
         assert!(created.id.starts_with("rtp-"));
         assert_eq!(created.name, "alpha");
         assert!(!created.is_active);
+        assert_eq!(created.catch_all_outbound, "proxy");
 
+        // Fresh DB seeds the inactive RU-blocked preset; the created profile
+        // is the second row.
         let listed = profile_list_impl(&state).await.expect("list profiles");
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, created.id);
+        assert_eq!(listed.len(), 2);
+        let created_row = listed
+            .iter()
+            .find(|p| p.id == created.id)
+            .expect("created profile listed");
+        assert_eq!(created_row.name, "alpha");
 
         let updated = profile_update_impl(&state, created.id.clone(), "beta".to_string())
             .await
@@ -547,10 +557,9 @@ mod tests {
         profile_remove_impl(&state, created.id.clone())
             .await
             .expect("remove profile");
-        assert!(profile_list_impl(&state)
-            .await
-            .expect("list profiles")
-            .is_empty());
+        let remaining = profile_list_impl(&state).await.expect("list profiles");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "routing-ru-blocked-only");
     }
 
     #[tokio::test]
