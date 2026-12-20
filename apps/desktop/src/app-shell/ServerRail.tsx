@@ -1,4 +1,4 @@
-import { Globe, Server, Settings, Signal, Star } from "lucide-react";
+import { Ban, Globe, Server, Settings, Signal, Star } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "../lib/invoke";
 import { cn } from "../lib/utils";
@@ -51,10 +51,12 @@ export function ServerRail({
   onOpenServers: () => void;
 }) {
   const subscriptions = useAppStore((store) => store.subscriptions);
-  const serverCount = useAppStore((store) => store.profiles.length);
+  const profiles = useAppStore((store) => store.profiles);
+  const serverCount = profiles.length;
   const clientVersion = useAppStore((store) => store.clientVersion);
   const filter = useUiStore((state) => state.filter);
   const setFilter = useUiStore((state) => state.setFilter);
+  const [tags, setTags] = useState<string[]>([]);
   // Status text stays visible on every platform. Mobile never pays for the
   // desktop-only probe command, and anti-DPI has no actions to expose there.
   const [antiDpi, setAntiDpi] = useState(mobile ? "unsupported" : "unknown");
@@ -79,6 +81,21 @@ export function ServerRail({
       active = false;
     };
   }, [mobile]);
+
+  useEffect(() => {
+    let active = true;
+    void invoke("server_tags_list")
+      .then((nextTags) => {
+        if (active) setTags(Array.isArray(nextTags) ? nextTags : []);
+      })
+      .catch(() => {
+        // Tags are local UI affordances; no native error text in the rail.
+        if (active) setTags([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profiles]);
 
   return (
     <Card className="flex h-full min-h-0 flex-col gap-4 bg-card p-4 sm:rounded-[0px] sm:border-y-0 sm:border-l-0">
@@ -159,6 +176,45 @@ export function ServerRail({
             }}
           />
         ))}
+
+        <RailButton
+          active={filter.kind === "blacklisted"}
+          label="Blacklisted"
+          icon={<Ban aria-hidden="true" className="h-5 w-5 shrink-0" />}
+          onClick={() => {
+            setFilter({ kind: "blacklisted" });
+            onOpenServers();
+          }}
+        />
+
+        <h2 className="sr-only mt-4 px-3 text-xs font-medium uppercase tracking-wide text-muted-foreground lg:not-sr-only">
+          By tag
+        </h2>
+        <div className="flex flex-row flex-wrap gap-1 px-1 sm:flex-col">
+          {tags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              aria-label={`Tag: ${tag}`}
+              aria-pressed={filter.kind === "tag" && filter.tag === tag}
+              title={tag}
+              onClick={() => {
+                setFilter({ kind: "tag", tag });
+                onOpenServers();
+              }}
+              className={cn(
+                "flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl px-3 text-left text-sm text-muted-foreground",
+                "sm:justify-center sm:px-0 lg:justify-start lg:px-3",
+                "transition-colors hover:bg-muted hover:text-foreground",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                filter.kind === "tag" && filter.tag === tag && "bg-muted text-primary",
+              )}
+            >
+              <span className="text-xs">#</span>
+              <span className="truncate">{tag}</span>
+            </button>
+          ))}
+        </div>
       </nav>
 
       <div className="mt-auto hidden flex-col gap-2 pt-3 text-xs text-muted-foreground sm:hidden lg:flex">

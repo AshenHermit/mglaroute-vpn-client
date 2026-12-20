@@ -10,23 +10,34 @@ export function filterProfiles(
   filter: ServerFilter,
   favorites: string[],
 ): Profile[] {
+  const visible =
+    filter.kind === "blacklisted"
+      ? profiles.filter((profile) => profile.blacklisted)
+      : profiles.filter((profile) => !profile.blacklisted);
+
   switch (filter.kind) {
     case "all":
-      return profiles;
+      return visible;
     case "favorites": {
       const ids = new Set(favorites);
-      return profiles.filter((profile) => ids.has(profile.id));
+      return visible.filter((profile) => ids.has(profile.id));
     }
     case "subscription":
       return filter.subscriptionId
-        ? profiles.filter((profile) => profile.subscriptionId === filter.subscriptionId)
+        ? visible.filter((profile) => profile.subscriptionId === filter.subscriptionId)
         : [];
     case "reachable":
-      return profiles.filter(
+      return visible.filter(
         (profile) =>
           profile.latencyMs !== null &&
           profile.latencyMs > 0 &&
           profile.reachable === true,
       );
+    case "tag":
+      return filter.tag
+        ? visible.filter((profile) => profile.tags.includes(filter.tag ?? ""))
+        : [];
+    case "blacklisted":
+      return visible;
   }
 }
