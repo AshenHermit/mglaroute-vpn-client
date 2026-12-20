@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Profile } from "@mglaroute/contracts";
 import { ServerTable } from "./ServerTable";
@@ -21,6 +21,8 @@ function profile(
     port: 443,
     rawConfig: "{}",
     present: true,
+    tags: [],
+    blacklisted: false,
     latencyMs,
     reachable,
     checkedAt: checkedAt ?? null,
@@ -176,6 +178,24 @@ describe("ServerTable", () => {
     );
     expect(screen.queryByTestId("server-favorite")).toBeNull();
     expect(screen.getByTestId("server-favorite-marker")).toBeTruthy();
+  });
+
+  it("renders tag chips and a blacklisted badge", () => {
+    const tagged = {
+      ...profile("p-1", 10, true, 0),
+      tags: ["work", "vip"],
+      blacklisted: true,
+    };
+    render(<ServerTable profiles={[tagged]} />);
+    const row = screen.getAllByTestId("server-row")[0];
+    const chips = within(row)
+      .getAllByTestId("server-tag-chip")
+      .map((chip) => chip.textContent);
+    expect(chips).toContain("work");
+    expect(chips).toContain("vip");
+    expect(within(row).getByTestId("server-blacklisted-badge").textContent).toBe(
+      "Blacklisted",
+    );
   });
 
   it("renders the rows in their own scroll region", () => {

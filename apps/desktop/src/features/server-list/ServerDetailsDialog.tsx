@@ -1,6 +1,9 @@
+import type { Profile } from "@mglaroute/contracts";
 import { Star } from "lucide-react";
+import { useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Dialog } from "../../components/ui/dialog";
+import { commandErrorCode, invoke } from "../../lib/invoke";
 import { useAppStore } from "../../stores/app.store";
 
 export type ServerDetailsDialogProps = {
@@ -37,12 +40,84 @@ export function ServerDetailsDialog({
 }: ServerDetailsDialogProps) {
   const profiles = useAppStore((store) => store.profiles);
   const serviceProfiles = useAppStore((store) => store.serviceProfiles);
+  const setNotice = useAppStore((store) => store.setNotice);
+  const refreshProfileDetails = useAppStore((store) => store.refreshProfileDetails);
   const profile = profiles.find((candidate) => candidate.id === profileId) ?? null;
   const enabledServiceCount = serviceProfiles.filter(
     (candidate) => candidate.isEnabled,
   ).length;
+  const [tagInput, setTagInput] = useState("");
+  const [busy, setBusy] = useState(false);
 
   if (!profile) return null;
+
+  const applyUpdatedProfile = (updated: Profile) => {
+    useAppStore.setState((state) => ({
+      profiles: state.profiles.map((row) =>
+        row.id === updated.id
+          ? {
+              ...row,
+              tags: updated.tags,
+              blacklisted: updated.blacklisted,
+            }
+          : row,
+      ),
+    }));
+    refreshProfileDetails(updated.id);
+  };
+
+  const reportFailure = (error: unknown) => {
+    setNotice(
+      commandErrorCode(error) === "connection_busy"
+        ? "Connection operation in progress"
+        : "Could not update server",
+      "error",
+    );
+  };
+
+  const addTag = async () => {
+    const tag = tagInput.trim();
+    if (!tag || busy) return;
+    setBusy(true);
+    try {
+      const updated = await invoke("server_tag_add", { id: profile.id, tag });
+      applyUpdatedProfile(updated);
+      setTagInput("");
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeTag = async (tag: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const updated = await invoke("server_tag_remove", { id: profile.id, tag });
+      applyUpdatedProfile(updated);
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleBlacklist = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const updated = await invoke("server_blacklist_set", {
+        id: profile.id,
+        blacklisted: !profile.blacklisted,
+      });
+      applyUpdatedProfile(updated);
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const serviceResults = profile.serviceResults ?? [];
   const overallState =
@@ -116,6 +191,67 @@ export function ServerDetailsDialog({
         <p className="mt-2 text-xs text-muted-foreground">
           Service results are from the last completed test
         </p>
+      </section>
+      <section className="mt-4 border-t pt-4" aria-labelledby="server-tags-heading">
+        <h3 id="server-tags-heading" className="font-medium">
+          Tags
+        </h3>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {(profile.tags ?? []).map((tag) => (
+            <span
+              key={tag}
+              aria-label={`Tag: ${tag}`}
+              data-testid="server-tag-chip"
+              className="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs"
+            >
+              <span>{tag}</span>
+              <button
+                type="button"
+                aria-label={`Remove tag ${tag}`}
+                disabled={busy}
+                onClick={() => void removeTag(tag)}
+                className="rounded-full px-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            value={tagInput}
+            onChange={(event) => setTagInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void addTag();
+            }}
+            placeholder="Add tag"
+            maxLength={64}
+            className="h-9 min-w-0 flex-1 rounded-xl border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          <Button
+            variant="secondary"
+            aria-label="Add tag"
+            disabled={busy || tagInput.trim().length === 0}
+            onClick={() => void addTag()}
+          >
+            Add tag
+          </Button>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            aria-pressed={profile.blacklisted}
+            disabled={busy}
+            onClick={() => void toggleBlacklist()}
+          >
+            {profile.blacklisted ? "Unblacklist" : "Blacklist"}
+          </Button>
+          {profile.blacklisted && (
+            <span className="text-xs text-muted-foreground">
+              Hidden from normal server filters
+            </span>
+          )}
+        </div>
       </section>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div>
