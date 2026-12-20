@@ -36,7 +36,11 @@ pub(crate) fn normalize_tags(tags: Vec<String>) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     for tag in tags {
         let tag = tag.trim().to_string();
-        if tag.is_empty() || tag.len() > 64 || result.len() >= 20 || result.contains(&tag) {
+        if tag.is_empty()
+            || tag.chars().count() > 64
+            || result.len() >= 20
+            || result.contains(&tag)
+        {
             continue;
         }
         result.push(tag);
@@ -51,6 +55,17 @@ fn find_payload(conn: &rusqlite::Connection, id: &str) -> Result<ProfilePayload,
         .ok_or(CommandError::NotFound)
 }
 
+fn ensure_profile_exists(conn: &rusqlite::Connection, id: &str) -> Result<(), CommandError> {
+    let exists = crate::storage::repos::profile_repo::list_present_all(conn)?
+        .iter()
+        .any(|profile| profile.id == id);
+    if exists {
+        Ok(())
+    } else {
+        Err(CommandError::NotFound)
+    }
+}
+
 pub(crate) async fn server_tag_add_impl(
     state: &AppState,
     payload: TagMutationPayload,
@@ -59,8 +74,8 @@ pub(crate) async fn server_tag_add_impl(
     let tags = normalize_tags(vec![payload.tag]);
     let tag = tags.into_iter().next().ok_or(CommandError::InvalidInput)?;
     let conn = state.inner.conn.lock().await;
-    crate::storage::repos::profile_repo::add_tag(&conn, &payload.id, &tag)
-        .map_err(|_| CommandError::NotFound)?;
+    ensure_profile_exists(&conn, &payload.id)?;
+    crate::storage::repos::profile_repo::add_tag(&conn, &payload.id, &tag)?;
     find_payload(&conn, &payload.id)
 }
 
@@ -70,12 +85,12 @@ pub(crate) async fn server_tag_remove_impl(
 ) -> Result<ProfilePayload, CommandError> {
     let _permit = state.permit()?;
     let tag = payload.tag.trim();
-    if tag.is_empty() || tag.len() > 64 {
+    if tag.is_empty() || tag.chars().count() > 64 {
         return Err(CommandError::InvalidInput);
     }
     let conn = state.inner.conn.lock().await;
-    crate::storage::repos::profile_repo::remove_tag(&conn, &payload.id, tag)
-        .map_err(|_| CommandError::NotFound)?;
+    ensure_profile_exists(&conn, &payload.id)?;
+    crate::storage::repos::profile_repo::remove_tag(&conn, &payload.id, tag)?;
     find_payload(&conn, &payload.id)
 }
 
@@ -86,8 +101,8 @@ pub(crate) async fn server_tags_set_impl(
     let _permit = state.permit()?;
     let tags = normalize_tags(payload.tags);
     let conn = state.inner.conn.lock().await;
-    crate::storage::repos::profile_repo::set_tags(&conn, &payload.id, &tags)
-        .map_err(|_| CommandError::NotFound)?;
+    ensure_profile_exists(&conn, &payload.id)?;
+    crate::storage::repos::profile_repo::set_tags(&conn, &payload.id, &tags)?;
     find_payload(&conn, &payload.id)
 }
 
@@ -102,12 +117,7 @@ pub(crate) async fn server_blacklist_set_impl(
 ) -> Result<ProfilePayload, CommandError> {
     let _permit = state.permit()?;
     let conn = state.inner.conn.lock().await;
-    let exists = crate::storage::repos::profile_repo::list_present_all(&conn)?
-        .iter()
-        .any(|profile| profile.id == payload.id);
-    if !exists {
-        return Err(CommandError::NotFound);
-    }
+    ensure_profile_exists(&conn, &payload.id)?;
     crate::storage::repos::profile_repo::set_blacklisted(&conn, &payload.id, payload.blacklisted)?;
     drop(conn);
 
@@ -318,6 +328,20 @@ mod tests {
             "b".to_string(),
         ]);
         assert_eq!(tags, vec!["a".to_string(), "b".to_string()]);
+
+        let multibyte = "я".repeat(64);
+        assert_eq!(normalize_tags(vec![multibyte.clone()]), vec![multibyte]);
+        assert!(normalize_tags(vec!["я".repeat(65)]).is_empty());
+    }
+
+    #[test]
+    fn normalize_tags_dedups_case_sensitively_caps_at_twenty() {
+        let mut input = vec!["a".to_string(), "A".to_string(), " a ".to_string()];
+        input.extend((0..25).map(|index| format!("tag-{index}")));
+        let tags = normalize_tags(input);
+        assert_eq!(tags.len(), 20);
+        assert_eq!(&tags[..3], &["a".to_string(), "A".to_string(), "tag-0".to_string()]);
+        assert!(!tags.contains(&"tag-20".to_string()));
     }
 
     #[tokio::test]
@@ -356,6 +380,23 @@ mod tests {
         assert_eq!(removed.tags, vec!["work".to_string()]);
         let all = server_tags_list_impl(&state).await.expect("list tags");
         assert_eq!(all, vec!["work".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn tag_write_reports_storage_error() {
+        let conn = conn_with_profiles();
+        conn.execute_batch("DROP TABLE profile_tags;")
+            .expect("drop tag table");
+        let (state, _dir) = state_with(conn);
+        let result = server_tag_add_impl(
+            &state,
+            TagMutationPayload {
+                id: "p-fast".to_string(),
+                tag: "work".to_string(),
+            },
+        )
+        .await;
+        assert_eq!(result.err(), Some(CommandError::Storage));
     }
 
     #[tokio::test]

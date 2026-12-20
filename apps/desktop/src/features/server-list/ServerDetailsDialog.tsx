@@ -105,15 +105,31 @@ export function ServerDetailsDialog({
 
   const toggleBlacklist = async () => {
     if (busy) return;
+    const desiredBlacklisted = !profile.blacklisted;
     setBusy(true);
     try {
       const updated = await invoke("server_blacklist_set", {
         id: profile.id,
-        blacklisted: !profile.blacklisted,
+        blacklisted: desiredBlacklisted,
       });
       applyUpdatedProfile(updated);
     } catch (error) {
-      reportFailure(error);
+      if (desiredBlacklisted && commandErrorCode(error) === "connection_busy") {
+        // Backend commits the blacklist row before reporting a busy switch.
+        // Reflect the committed flag and reload so the UI cannot show stale state.
+        useAppStore.setState((state) => ({
+          profiles: state.profiles.map((row) =>
+            row.id === profile.id ? { ...row, blacklisted: true } : row,
+          ),
+        }));
+        refreshProfileDetails(profile.id);
+        setNotice(
+          "Blacklisted; switch deferred while connection is busy",
+          "error",
+        );
+      } else {
+        reportFailure(error);
+      }
     } finally {
       setBusy(false);
     }

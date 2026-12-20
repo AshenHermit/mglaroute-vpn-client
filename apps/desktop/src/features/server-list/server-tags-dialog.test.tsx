@@ -125,7 +125,8 @@ describe("ServerDetailsDialog tags and blacklist", () => {
     );
   });
 
-  it("shows a safe notice when blacklist toggle reports connection_busy", async () => {
+  it("reflects committed blacklist and shows a safe deferred-switch notice when connection is busy", async () => {
+    const updated = { ...baseProfile, blacklisted: true };
     mockedInvoke.mockImplementation(async (command) => {
       if (command === "server_blacklist_set") {
         throw new CommandInvocationError(
@@ -133,16 +134,20 @@ describe("ServerDetailsDialog tags and blacklist", () => {
           "connection_busy",
         );
       }
-      if (command === "profile_list") return [baseProfile] as never;
-      return baseProfile as never;
+      if (command === "profile_list") return [updated] as never;
+      return updated as never;
     });
     renderDialog();
 
     fireEvent.click(screen.getByRole("button", { name: "Blacklist" }));
 
     await waitFor(() =>
-      expect(useAppStore.getState().notice).toBe("Connection operation in progress"),
+      expect(useAppStore.getState().notice).toBe(
+        "Blacklisted; switch deferred while connection is busy",
+      ),
     );
+    expect(useAppStore.getState().profiles[0].blacklisted).toBe(true);
+    expect(mockedInvoke).toHaveBeenCalledWith("profile_list");
     expect(screen.queryByText(/native|connection_busy|Secret/)).toBeNull();
   });
 });

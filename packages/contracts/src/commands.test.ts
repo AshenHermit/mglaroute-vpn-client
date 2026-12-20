@@ -86,5 +86,13 @@ describe("COMMANDS", () => {
     expect(COMMANDS.server_tags_list.args.parse({})).toEqual({});
     expect(() => COMMANDS.server_tag_add.args.parse({ id: "p-1", tag: "" })).toThrow();
     expect(() => COMMANDS.server_tags_set.args.parse({ id: "p-1", tags: [""] })).toThrow();
+
+    const cyrillic64 = "я".repeat(64);
+    expect(
+      COMMANDS.server_tag_add.args.parse({ id: "p-1", tag: cyrillic64 }).tag,
+    ).toBe(cyrillic64);
+    expect(() =>
+      COMMANDS.server_tag_add.args.parse({ id: "p-1", tag: "я".repeat(65) }),
+    ).toThrow();
   });
 });
