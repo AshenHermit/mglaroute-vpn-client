@@ -351,7 +351,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
     }
 
     #[test]

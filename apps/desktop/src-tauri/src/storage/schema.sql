@@ -1,4 +1,4 @@
-PRAGMA user_version = 10;
+PRAGMA user_version = 11;
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY,
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS profiles (
     port INTEGER,
     raw_config TEXT NOT NULL DEFAULT '{}',
     present INTEGER NOT NULL DEFAULT 1,
+    blacklisted INTEGER NOT NULL DEFAULT 0,
     latency_ms INTEGER,
     reachable INTEGER NOT NULL DEFAULT 0,
     checked_at TEXT,
@@ -40,6 +41,14 @@ CREATE TABLE IF NOT EXISTS profiles (
 
 CREATE INDEX IF NOT EXISTS idx_profiles_present_sort ON profiles(present, sort_index);
 CREATE INDEX IF NOT EXISTS idx_profiles_subscription ON profiles(subscription_id);
+
+CREATE TABLE IF NOT EXISTS profile_tags (
+    profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (profile_id, tag)
+);
+
+CREATE INDEX IF NOT EXISTS idx_profile_tags_tag ON profile_tags(tag);
 
 CREATE TABLE IF NOT EXISTS service_profiles (
     id TEXT PRIMARY KEY,

@@ -58,6 +58,8 @@ fn profile_from_row(row: &Row<'_>) -> Result<Profile> {
         port: row.get("port")?,
         raw_config: row.get("raw_config")?,
         present: row.get("present")?,
+        blacklisted: row.get("blacklisted")?,
+        tags: Vec::new(),
         latency_ms: row.get("latency_ms")?,
         reachable: row.get("reachable")?,
         checked_at: read_ts_opt(row, "checked_at")?,
@@ -65,6 +67,23 @@ fn profile_from_row(row: &Row<'_>) -> Result<Profile> {
         created_at: read_ts(row, "created_at")?,
         updated_at: read_ts(row, "updated_at")?,
     })
+}
+
+fn attach_profile_tags(conn: &Connection, mut profiles: Vec<Profile>) -> Result<Vec<Profile>> {
+    let mut stmt = conn.prepare("SELECT profile_id, tag FROM profile_tags ORDER BY tag")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for profile in &mut profiles {
+        profile.tags.clear();
+    }
+    for row in rows {
+        let (profile_id, tag) = row?;
+        if let Some(profile) = profiles.iter_mut().find(|profile| profile.id == profile_id) {
+            profile.tags.push(tag);
+        }
+    }
+    Ok(profiles)
 }
 
 fn service_profile_from_row(row: &Row<'_>) -> Result<ServiceProfile> {
@@ -241,10 +260,11 @@ pub mod profile_repo {
     }
 
     pub fn list_present(conn: &Connection) -> Result<Vec<Profile>> {
-        let mut stmt =
-            conn.prepare("SELECT * FROM profiles WHERE present = 1 ORDER BY sort_index, id")?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM profiles WHERE present = 1 AND blacklisted = 0 ORDER BY sort_index, id",
+        )?;
         let rows = stmt.query_map([], profile_from_row)?;
-        rows.collect()
+        attach_profile_tags(conn, rows.collect::<Result<Vec<Profile>>>()?)
     }
 
     /// Present profiles whose subscription is enabled. Probe selection and
@@ -254,10 +274,90 @@ pub mod profile_repo {
         let mut stmt = conn.prepare(
             "SELECT p.* FROM profiles p \
              JOIN subscriptions s ON s.id = p.subscription_id \
-             WHERE p.present = 1 AND s.enabled = 1 \
+             WHERE p.present = 1 AND p.blacklisted = 0 AND s.enabled = 1 \
              ORDER BY p.sort_index, p.id",
         )?;
         let rows = stmt.query_map([], profile_from_row)?;
+        attach_profile_tags(conn, rows.collect::<Result<Vec<Profile>>>()?)
+    }
+
+    /// Every present profile, including blacklisted ones. Only the UI profile
+    /// list uses this; all connect/probe/reconnect selection uses the
+    /// blacklist-aware helpers above.
+    pub fn list_present_all(conn: &Connection) -> Result<Vec<Profile>> {
+        let mut stmt =
+            conn.prepare("SELECT * FROM profiles WHERE present = 1 ORDER BY sort_index, id")?;
+        let rows = stmt.query_map([], profile_from_row)?;
+        attach_profile_tags(conn, rows.collect::<Result<Vec<Profile>>>()?)
+    }
+
+    pub fn list_blacklisted(conn: &Connection) -> Result<Vec<Profile>> {
+        let mut stmt = conn.prepare(
+            "SELECT * FROM profiles WHERE present = 1 AND blacklisted = 1 ORDER BY sort_index, id",
+        )?;
+        let rows = stmt.query_map([], profile_from_row)?;
+        attach_profile_tags(conn, rows.collect::<Result<Vec<Profile>>>()?)
+    }
+
+    pub fn blacklisted(conn: &Connection, id: &str) -> Result<bool> {
+        conn.query_row(
+            "SELECT blacklisted FROM profiles WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|value| value.unwrap_or(false))
+    }
+
+    pub fn set_blacklisted(conn: &Connection, id: &str, blacklisted: bool) -> Result<()> {
+        conn.execute(
+            "UPDATE profiles SET blacklisted = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, blacklisted, ts_string(&Utc::now())],
+        )?;
+        Ok(())
+    }
+
+    pub fn tags_for_profile(conn: &Connection, id: &str) -> Result<Vec<String>> {
+        let mut stmt = conn.prepare("SELECT tag FROM profile_tags WHERE profile_id = ?1 ORDER BY tag")?;
+        let rows = stmt.query_map(params![id], |row| row.get(0))?;
+        rows.collect()
+    }
+
+    pub fn add_tag(conn: &Connection, id: &str, tag: &str) -> Result<()> {
+        conn.execute(
+            "INSERT OR IGNORE INTO profile_tags (profile_id, tag) VALUES (?1, ?2)",
+            params![id, tag],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_tag(conn: &Connection, id: &str, tag: &str) -> Result<()> {
+        conn.execute(
+            "DELETE FROM profile_tags WHERE profile_id = ?1 AND tag = ?2",
+            params![id, tag],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_tags(conn: &Connection, id: &str, tags: &[String]) -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM profile_tags WHERE profile_id = ?1", params![id])?;
+        for tag in tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO profile_tags (profile_id, tag) VALUES (?1, ?2)",
+                params![id, tag],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn all_tags(conn: &Connection) -> Result<Vec<String>> {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT t.tag FROM profile_tags t \
+             JOIN profiles p ON p.id = t.profile_id \
+             WHERE p.present = 1 AND p.blacklisted = 0 ORDER BY t.tag",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect()
     }
 
@@ -669,5 +769,73 @@ mod tests {
             },
         );
         assert!(duplicate.is_err());
+    }
+
+    #[test]
+    fn profile_tags_and_blacklist_round_trip() {
+        let conn = test_conn();
+        subscription_repo::insert(&conn, &test_subscription("sub-1")).expect("insert subscription");
+        profile_repo::upsert_many(
+            &conn,
+            &[
+                test_profile("sub-1", "server-1", "{}"),
+                test_profile("sub-1", "server-2", "{}"),
+            ],
+        )
+        .expect("insert profiles");
+
+        profile_repo::add_tag(&conn, "p-server-1", "cn").expect("add tag");
+        profile_repo::add_tag(&conn, "p-server-1", "cn").expect("duplicate tag is a no-op");
+        profile_repo::add_tag(&conn, "p-server-2", "us").expect("add tag");
+        profile_repo::set_blacklisted(&conn, "p-server-2", true).expect("blacklist profile");
+
+        assert_eq!(
+            profile_repo::all_tags(&conn).expect("all tags"),
+            vec!["cn".to_string()]
+        );
+        let present = profile_repo::list_present(&conn).expect("list present");
+        assert_eq!(present.len(), 1);
+        assert_eq!(present[0].tags, vec!["cn".to_string()]);
+        assert!(!present[0].blacklisted);
+        assert_eq!(
+            profile_repo::list_present_enabled(&conn)
+                .expect("list enabled")
+                .len(),
+            1
+        );
+
+        let blacklisted = profile_repo::list_blacklisted(&conn).expect("list blacklisted");
+        assert_eq!(blacklisted.len(), 1);
+        assert!(blacklisted[0].blacklisted);
+        assert_eq!(blacklisted[0].tags, vec!["us".to_string()]);
+
+        profile_repo::set_tags(
+            &conn,
+            "p-server-1",
+            &["alt".to_string(), "cn".to_string()],
+        )
+        .expect("set tags");
+        profile_repo::remove_tag(&conn, "p-server-1", "cn").expect("remove tag");
+        let present = profile_repo::list_present(&conn).expect("list present");
+        assert_eq!(present[0].tags, vec!["alt".to_string()]);
+    }
+
+    #[test]
+    fn profile_upsert_preserves_tags_and_blacklist() {
+        let conn = test_conn();
+        subscription_repo::insert(&conn, &test_subscription("sub-1")).expect("insert subscription");
+        profile_repo::upsert_many(&conn, &[test_profile("sub-1", "server-1", "{}")])
+            .expect("insert profile");
+        profile_repo::add_tag(&conn, "p-server-1", "cn").expect("add tag");
+        profile_repo::set_blacklisted(&conn, "p-server-1", true).expect("blacklist");
+
+        profile_repo::upsert_many(&conn, &[test_profile("sub-1", "server-1", "{\"port\":2}")])
+            .expect("upsert profile");
+
+        let profiles = profile_repo::list_blacklisted(&conn).expect("list blacklisted");
+        assert_eq!(profiles.len(), 1);
+        assert!(profiles[0].blacklisted);
+        assert_eq!(profiles[0].tags, vec!["cn".to_string()]);
+        assert_eq!(profiles[0].raw_config, "{\"port\":2}");
     }
 }
