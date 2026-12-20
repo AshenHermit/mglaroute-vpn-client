@@ -29,6 +29,7 @@ pub mod platform;
 pub mod probe;
 pub mod reconnect;
 pub mod routing;
+pub mod server_tags;
 pub mod service_profile;
 pub mod settings;
 pub mod shared;
@@ -52,6 +53,9 @@ pub use routing::{
 };
 pub use service_profile::{
     service_profile_create, service_profile_list, service_profile_remove, service_profile_update,
+};
+pub use server_tags::{
+    server_blacklist_set, server_tag_add, server_tag_remove, server_tags_list, server_tags_set,
 };
 pub use settings::{settings_get, settings_update};
 pub use subscription::{
@@ -498,7 +502,7 @@ impl AppState {
         self.inner.job.clone()
     }
 
-    fn connection_permit(&self) -> std::result::Result<MutationPermit, CommandError> {
+    pub(crate) fn connection_permit(&self) -> std::result::Result<MutationPermit, CommandError> {
         self.inner
             .connection_guard
             .try_acquire()
@@ -507,7 +511,7 @@ impl AppState {
 
     /// Non-blocking variant for the crash watcher: skip the tick when a
     /// connection command already owns the slot.
-    fn try_connection_permit(&self) -> Option<MutationPermit> {
+    pub(crate) fn try_connection_permit(&self) -> Option<MutationPermit> {
         self.inner.connection_guard.try_acquire().ok()
     }
 
@@ -738,7 +742,7 @@ impl AppState {
         *guard = None;
     }
 
-    fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
+    pub(crate) fn permit(&self) -> std::result::Result<MutationPermit, CommandError> {
         self.inner
             .mutation_guard
             .try_acquire()
@@ -2168,6 +2172,11 @@ mod tests {
                 "routing_rule_remove",
                 "routing_rule_reorder",
                 "routing_rule_update",
+                "server_blacklist_set",
+                "server_tag_add",
+                "server_tag_remove",
+                "server_tags_list",
+                "server_tags_set",
                 "service_profile_create",
                 "service_profile_list",
                 "service_profile_remove",
