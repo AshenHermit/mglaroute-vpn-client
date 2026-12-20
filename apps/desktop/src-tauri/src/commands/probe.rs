@@ -87,17 +87,18 @@ impl From<Profile> for ProfilePayload {
 }
 
 /// Profile payloads enriched with last saved results for enabled services.
+/// Blacklisted rows stay in the list so the dedicated Blacklisted view can
+/// render them; every selection path excludes them separately.
 pub(crate) fn build_profile_payloads(conn: &Connection) -> rusqlite::Result<Vec<ProfilePayload>> {
-    build_profile_payloads_from(conn, false)
+    build_profile_payloads_from(conn, true)
 }
 
 /// Payload builder for mutation commands, which must return the updated row
-/// even after it becomes blacklisted. Normal `profile_list` deliberately
-/// excludes blacklisted rows.
+/// even after it becomes blacklisted.
 pub(crate) fn build_profile_payloads_all(
     conn: &Connection,
 ) -> rusqlite::Result<Vec<ProfilePayload>> {
-    build_profile_payloads_from(conn, true)
+    build_profile_payloads(conn)
 }
 
 fn build_profile_payloads_from(

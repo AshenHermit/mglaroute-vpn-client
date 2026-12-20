@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(payload.latency_ms, Some(10));
         let conn = state.inner.conn.lock().await;
         let list = build_profile_payloads(&conn).expect("payloads");
-        assert!(list.iter().all(|profile| profile.id != "p-fast"));
+        assert!(list.iter().any(|profile| profile.id == "p-fast" && profile.blacklisted));
         assert!(!candidates(&conn)
             .expect("candidates")
             .iter()
@@ -421,6 +421,15 @@ mod tests {
         drop(runtime);
         assert_eq!(state.manual_profile_id().as_deref(), Some("p-slow"));
         assert!(state.desired_connected());
+    }
+
+    #[test]
+    fn profile_list_payloads_include_blacklisted_rows_for_dedicated_view() {
+        let conn = conn_with_profiles();
+        profile_repo::set_blacklisted(&conn, "p-slow", true).expect("set blacklisted");
+        let payloads = build_profile_payloads(&conn).expect("payloads");
+        let ids: Vec<&str> = payloads.iter().map(|payload| payload.id.as_str()).collect();
+        assert_eq!(ids, vec!["p-fast", "p-slow"]);
     }
 
     #[tokio::test]
