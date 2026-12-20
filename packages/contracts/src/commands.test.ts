@@ -14,6 +14,11 @@ const EXPECTED_COMMAND_NAMES = [
   "probe_cancel",
   "probe_run",
   "profile_list",
+  "server_blacklist_set",
+  "server_tag_add",
+  "server_tag_remove",
+  "server_tags_list",
+  "server_tags_set",
   "routing_profile_activate",
   "routing_profile_create",
   "routing_profile_list",
@@ -64,5 +69,22 @@ describe("COMMANDS", () => {
     expect(
       COMMANDS.routing_profile_activate.args.parse({ id: "rp-1", activate: false }),
     ).toEqual({ id: "rp-1", activate: false });
+  });
+
+  it("validates server tag and blacklist command args", () => {
+    expect(COMMANDS.server_tag_add.args.parse({ id: "p-1", tag: "cn" })).toEqual({
+      id: "p-1",
+      tag: "cn",
+    });
+    expect(COMMANDS.server_tags_set.args.parse({ id: "p-1", tags: ["cn"] })).toEqual({
+      id: "p-1",
+      tags: ["cn"],
+    });
+    expect(
+      COMMANDS.server_blacklist_set.args.parse({ id: "p-1", blacklisted: true }),
+    ).toEqual({ id: "p-1", blacklisted: true });
+    expect(COMMANDS.server_tags_list.args.parse({})).toEqual({});
+    expect(() => COMMANDS.server_tag_add.args.parse({ id: "p-1", tag: "" })).toThrow();
+    expect(() => COMMANDS.server_tags_set.args.parse({ id: "p-1", tags: [""] })).toThrow();
   });
 });

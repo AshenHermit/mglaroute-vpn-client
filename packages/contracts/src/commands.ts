@@ -13,6 +13,7 @@ import {
   ServiceTestUrlsSchema,
   SettingsPatchSchema,
   SettingsSchema,
+  ServerTagSchema,
   SubscriptionSchema,
   UpdateInfoSchema,
 } from "./schemas";
@@ -93,6 +94,21 @@ const RoutingRuleReorderArgsSchema = z.object({
   direction: z.union([z.literal(-1), z.literal(1)]),
 });
 
+const ServerTagArgsSchema = z.object({
+  id: z.string(),
+  tag: ServerTagSchema,
+});
+
+const ServerTagsSetArgsSchema = z.object({
+  id: z.string(),
+  tags: z.array(ServerTagSchema).max(20),
+});
+
+const ServerBlacklistSetArgsSchema = z.object({
+  id: z.string(),
+  blacklisted: z.boolean(),
+});
+
 const UpdateOpenReleasesArgsSchema = z.object({ url: z.string() });
 
 const OkSchema = z.null();
@@ -113,6 +129,11 @@ export const COMMANDS = {
   probe_run: { args: EmptyArgsSchema, response: ProbeResultSchema },
   probe_cancel: { args: EmptyArgsSchema, response: z.boolean() },
   profile_list: { args: EmptyArgsSchema, response: z.array(ProfileSchema) },
+  server_tag_add: { args: ServerTagArgsSchema, response: ProfileSchema },
+  server_tag_remove: { args: ServerTagArgsSchema, response: ProfileSchema },
+  server_tags_set: { args: ServerTagsSetArgsSchema, response: ProfileSchema },
+  server_blacklist_set: { args: ServerBlacklistSetArgsSchema, response: ProfileSchema },
+  server_tags_list: { args: EmptyArgsSchema, response: z.array(ServerTagSchema) },
   routing_profile_list: { args: EmptyArgsSchema, response: z.array(RoutingProfileSchema) },
   routing_profile_create: { args: RoutingProfileCreateArgsSchema, response: RoutingProfileSchema },
   routing_profile_update: { args: RoutingProfileUpdateArgsSchema, response: RoutingProfileSchema },
