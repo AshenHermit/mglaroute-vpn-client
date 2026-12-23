@@ -139,17 +139,15 @@ fn outbound_settings(profile: &Profile, protocol: &str, raw: &Map<String, Value>
                 .and_then(|value| value.parse::<u16>().ok())
                 .unwrap_or(0);
             let security = vmess_param(profile, raw, "scy").unwrap_or_else(|| "auto".to_string());
+            // Xray v26 removed the legacy nested `vnext`/`servers` outbound
+            // shapes; every protocol takes flat settings now.
             Ok(json!({
-                "vnext": [{
-                    "address": address,
-                    "port": port,
-                    "users": [{
-                        "id": id,
-                        "alterId": alter_id,
-                        "security": security,
-                        "level": 0,
-                    }],
-                }],
+                "address": address,
+                "port": port,
+                "id": id,
+                "alterId": alter_id,
+                "security": security,
+                "level": 0,
             }))
         }
         "vless" => {
@@ -160,16 +158,12 @@ fn outbound_settings(profile: &Profile, protocol: &str, raw: &Map<String, Value>
             let flow = string_param(raw, "flow").unwrap_or_default();
             let encryption = string_param(raw, "encryption").unwrap_or_else(|| "none".to_string());
             Ok(json!({
-                "vnext": [{
-                    "address": address,
-                    "port": port,
-                    "users": [{
-                        "id": id,
-                        "flow": flow,
-                        "encryption": encryption,
-                        "level": 0,
-                    }],
-                }],
+                "address": address,
+                "port": port,
+                "id": id,
+                "flow": flow,
+                "encryption": encryption,
+                "level": 0,
             }))
         }
         "trojan" => {
@@ -178,24 +172,20 @@ fn outbound_settings(profile: &Profile, protocol: &str, raw: &Map<String, Value>
                 field: "password",
             })?;
             Ok(json!({
-                "servers": [{
-                    "address": address,
-                    "port": port,
-                    "password": password,
-                    "level": 0,
-                }],
+                "address": address,
+                "port": port,
+                "password": password,
+                "level": 0,
             }))
         }
         "ss" => {
             let (method, password) = ss_credentials(profile)?;
             Ok(json!({
-                "servers": [{
-                    "address": address,
-                    "port": port,
-                    "method": method,
-                    "password": password,
-                    "level": 0,
-                }],
+                "address": address,
+                "port": port,
+                "method": method,
+                "password": password,
+                "level": 0,
             }))
         }
         other => Err(ConfigError::UnsupportedProtocol(other.to_string())),
@@ -775,7 +765,7 @@ mod tests {
             .find(|outbound| outbound["tag"] == "direct")
             .expect("direct");
         assert_eq!(proxy["protocol"], "vless");
-        assert_eq!(proxy["settings"]["vnext"][0]["users"][0]["id"], "a");
+        assert_eq!(proxy["settings"]["id"], "a");
         assert_eq!(direct["protocol"], "freedom");
 
         let rules = config["routing"]["rules"]
@@ -860,34 +850,23 @@ mod tests {
     #[test]
     fn credentials_come_from_link() {
         let vless = proxy_outbound(&vless_profile("real-vless-uuid", 443));
-        assert_eq!(
-            vless["settings"]["vnext"][0]["users"][0]["id"],
-            "real-vless-uuid"
-        );
+        assert_eq!(vless["settings"]["id"], "real-vless-uuid");
+        assert_eq!(vless["settings"]["address"], "node.example.com");
 
         let trojan = proxy_outbound(&trojan_profile());
-        assert_eq!(
-            trojan["settings"]["servers"][0]["password"],
-            "trojan-secret"
-        );
+        assert_eq!(trojan["settings"]["password"], "trojan-secret");
 
         let sip002 = proxy_outbound(&ss_profile(true));
         assert_eq!(sip002["protocol"], "shadowsocks");
-        assert_eq!(sip002["settings"]["servers"][0]["method"], "aes-256-gcm");
-        assert_eq!(sip002["settings"]["servers"][0]["password"], "sip-secret");
+        assert_eq!(sip002["settings"]["method"], "aes-256-gcm");
+        assert_eq!(sip002["settings"]["password"], "sip-secret");
 
         let legacy = proxy_outbound(&ss_profile(false));
-        assert_eq!(legacy["settings"]["servers"][0]["method"], "aes-128-gcm");
-        assert_eq!(
-            legacy["settings"]["servers"][0]["password"],
-            "legacy-secret"
-        );
+        assert_eq!(legacy["settings"]["method"], "aes-128-gcm");
+        assert_eq!(legacy["settings"]["password"], "legacy-secret");
 
         let vmess = proxy_outbound(&vmess_profile());
-        assert_eq!(
-            vmess["settings"]["vnext"][0]["users"][0]["id"],
-            "vmess-uuid"
-        );
+        assert_eq!(vmess["settings"]["id"], "vmess-uuid");
     }
 
     #[test]
@@ -1331,7 +1310,7 @@ mod tests {
         let profile = vless_profile("a", 443);
         let snapshot = snapshot_for(&profile, 10808, Path::new("C:/tmp/xray"));
         let config = build_connection_config(&snapshot, &[], &[], None).expect("config");
-        let expected = r#"{"inbounds":[{"listen":"0.0.0.0","noauth":true,"port":10808,"protocol":"mixed","settings":{"auth":"noauth","noauth":true,"udp":true},"sniffing":{"enabled":false},"tag":"proxy-in"}],"log":{"loglevel":"warning"},"outbounds":[{"mux":{"enabled":false},"protocol":"vless","settings":{"vnext":[{"address":"node.example.com","port":443,"users":[{"encryption":"none","flow":"","id":"a","level":0}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"tls.example.com"},"wsSettings":{"headers":{"Host":"h.example.com"},"path":"/p"}},"tag":"proxy-out"},{"protocol":"freedom","settings":{},"tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"ip":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","::1/128","fc00::/7","fe80::/10"],"outboundTag":"direct","type":"field"},{"inboundTag":["proxy-in"],"outboundTag":"proxy-out","type":"field"}]}}"#;
+        let expected = r#"{"inbounds":[{"listen":"0.0.0.0","noauth":true,"port":10808,"protocol":"mixed","settings":{"auth":"noauth","noauth":true,"udp":true},"sniffing":{"enabled":false},"tag":"proxy-in"}],"log":{"loglevel":"warning"},"outbounds":[{"mux":{"enabled":false},"protocol":"vless","settings":{"address":"node.example.com","encryption":"none","flow":"","id":"a","level":0,"port":443},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"tls.example.com"},"wsSettings":{"headers":{"Host":"h.example.com"},"path":"/p"}},"tag":"proxy-out"},{"protocol":"freedom","settings":{},"tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"ip":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","::1/128","fc00::/7","fe80::/10"],"outboundTag":"direct","type":"field"},{"inboundTag":["proxy-in"],"outboundTag":"proxy-out","type":"field"}]}}"#;
         assert_eq!(serde_json::to_string(&config).expect("serialize"), expected);
         assert!(config.get("dns").is_none(), "desktop config must have no dns key");
     }

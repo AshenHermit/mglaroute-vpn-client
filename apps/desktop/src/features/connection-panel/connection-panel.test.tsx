@@ -45,6 +45,8 @@ function makeProfile(id: string, remarks: string, address: string): Profile {
     sortIndex: 0,
     createdAt: "2026-11-24T00:00:00Z",
     updatedAt: "2026-11-24T00:00:00Z",
+    tags: [],
+    blacklisted: false,
   };
 }
 
