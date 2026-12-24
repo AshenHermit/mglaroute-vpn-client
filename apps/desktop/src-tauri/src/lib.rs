@@ -141,7 +141,21 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = tauri::Builder::default().plugin(vpn_plugin);
     #[cfg(not(mobile))]
-    let builder = tauri::Builder::default();
+    let builder = {
+        // Desktop release builds are single-instance: a second launch focuses
+        // the tray-resident main window instead of spawning a second process
+        // and tray icon. Dev is exempt so it can coexist with the installed
+        // release app (dev DB/logs are isolated).
+        #[cfg(not(debug_assertions))]
+        let builder = tauri::Builder::default().plugin(
+            tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                crate::lifecycle::focus_main_window(app);
+            }),
+        );
+        #[cfg(debug_assertions)]
+        let builder = tauri::Builder::default();
+        builder
+    };
 
     builder
         .plugin(tauri_plugin_log::Builder::default().level(log_level()).build())
@@ -349,6 +363,28 @@ mod tests {
         assert!(
             granted,
             "frontend listen() needs core:event:default or core:event:allow-listen; without it probe events are denied"
+        );
+    }
+
+    #[test]
+    fn single_instance_is_release_desktop_only() {
+        let source = include_str!("lib.rs");
+        assert!(
+            source.contains("tauri_plugin_single_instance::init"),
+            "desktop release must register the single-instance plugin"
+        );
+        assert!(
+            source.contains("crate::lifecycle::focus_main_window(app)"),
+            "second launch must focus the existing main window"
+        );
+        assert!(
+            source.contains("#[cfg(not(debug_assertions))]"),
+            "dev builds must stay exempt so they coexist with installed release"
+        );
+        let cargo = include_str!("../Cargo.toml");
+        assert!(
+            cargo.contains("tauri-plugin-single-instance"),
+            "single-instance dependency must be declared"
         );
     }
 }

@@ -103,7 +103,17 @@ pub(crate) fn setup_tray<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<(
 
 pub(crate) fn show_main_window_handle<R: Runtime>(window: tauri::WebviewWindow<R>) {
     let _ = window.show();
+    let _ = window.unminimize();
     let _ = window.set_focus();
+}
+
+/// Restore the existing main window when a second launch is detected.
+/// Never creates a new window: the tray-resident process owns the only one.
+#[cfg(desktop)]
+pub(crate) fn focus_main_window<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        show_main_window_handle(window);
+    }
 }
 
 pub(crate) fn hide_on_close<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
@@ -295,6 +305,21 @@ mod tests {
         assert!(body.contains("TrayIconEvent::Click"));
         assert!(body.contains("show_main_window_handle"));
         assert!(body.contains("get_webview_window(\"main\")"));
+    }
+
+    #[test]
+    fn focus_main_window_source_reuses_main_without_creating_windows() {
+        let body = after("fn focus_main_window");
+        assert!(body.contains("get_webview_window(\"main\")"));
+        assert!(body.contains("show_main_window_handle"));
+        assert!(
+            !body.contains("WebviewWindowBuilder"),
+            "single-instance callback must not create a new window"
+        );
+        let helper = after("fn show_main_window_handle");
+        assert!(helper.contains("show()"));
+        assert!(helper.contains("unminimize()"));
+        assert!(helper.contains("set_focus()"));
     }
 
     #[test]
