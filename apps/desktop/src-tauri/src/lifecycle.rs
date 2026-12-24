@@ -130,7 +130,14 @@ pub(crate) fn setup_tray<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<(
 
 pub(crate) fn show_main_window_handle<R: Runtime>(window: tauri::WebviewWindow<R>) {
     let _ = window.show();
-    let _ = window.unminimize();
+    // `unminimize()` lives on `Window`, not `WebviewWindow` (Tauri 2.12),
+    // and is desktop-only. Reach the underlying Window via the webview so
+    // Android `cargo check` passes while desktop restores minimized windows.
+    #[cfg(desktop)]
+    {
+        let native = window.as_ref().window();
+        let _ = native.unminimize();
+    }
     let _ = window.set_focus();
 }
 
@@ -362,6 +369,7 @@ mod tests {
         );
         let helper = after("fn show_main_window_handle");
         assert!(helper.contains("show()"));
+        assert!(helper.contains("window.as_ref().window()"));
         assert!(helper.contains("unminimize()"));
         assert!(helper.contains("set_focus()"));
     }
