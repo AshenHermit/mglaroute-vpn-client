@@ -215,7 +215,9 @@ mod tests {
     use crate::platform::proxy::{InMemoryProxy, PreviousProxy};
     use crate::storage::migrate;
     use crate::storage::models::{Profile, ServiceProfile, Subscription};
-    use crate::storage::repos::{profile_repo, service_profile_repo, subscription_repo};
+    use crate::storage::repos::{
+        profile_repo, service_profile_repo, settings_repo, subscription_repo,
+    };
 
     struct FakeLauncher;
 
@@ -444,6 +446,13 @@ mod tests {
     #[tokio::test]
     async fn blacklisting_connected_server_switches_to_best_eligible() {
         let conn = conn_with_profiles();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        {
+            let mut settings = settings_repo::get(&conn).expect("settings");
+            settings.local_proxy_port = i64::from(port);
+            settings_repo::update(&conn, &settings).expect("update settings");
+        }
         let (state, _dir) = state_with(conn);
         {
             let mut runtime = state.inner.runtime.lock().await;
