@@ -581,5 +581,23 @@ async fn shade_stop(state: &AppState, app: tauri::AppHandle) {
     }
     crate::lifecycle::cleanup(state, None).await;
     let _ = state.inner.vpn.stop();
+    crate::lifecycle::begin_mobile_exit();
     app.exit(0);
+}
+
+#[cfg(all(test, mobile))]
+mod tests {
+    #[test]
+    fn shade_stop_source_permits_exit_before_app_exit() {
+        let source = include_str!("reconnect.rs");
+        let body = source
+            .split("async fn shade_stop(")
+            .nth(1)
+            .expect("shade_stop must exist");
+        let latch = body
+            .find("begin_mobile_exit()")
+            .expect("shade_stop must permit mobile exit");
+        let exit = body.find("app.exit(0)").expect("shade_stop must exit");
+        assert!(latch < exit);
+    }
 }

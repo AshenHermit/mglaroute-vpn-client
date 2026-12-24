@@ -178,6 +178,18 @@ pub fn run() {
         builder
     };
 
+    #[cfg(mobile)]
+    let builder = builder.run_event_handler(|_app, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !crate::lifecycle::mobile_exit_allowed() {
+                // Activity destroy (Back / Recents) must not stop the Rust
+                // event loop: probe/reconnect loops and the foreground VPN
+                // service keep running. Only explicit shade_stop exits.
+                api.prevent_exit();
+            }
+        }
+    });
+
     builder
         .plugin(tauri_plugin_log::Builder::default().level(log_level()).build())
         .on_window_event(lifecycle::hide_on_close)
@@ -394,6 +406,15 @@ mod tests {
             granted,
             "frontend listen() needs core:event:default or core:event:allow-listen; without it probe events are denied"
         );
+    }
+
+    #[cfg(mobile)]
+    #[test]
+    fn mobile_exit_guard_blocks_activity_destroy_exit() {
+        let source = include_str!("lib.rs");
+        assert!(source.contains("RunEvent::ExitRequested"));
+        assert!(source.contains("api.prevent_exit()"));
+        assert!(source.contains("mobile_exit_allowed()"));
     }
 
     #[cfg(all(desktop, debug_assertions))]

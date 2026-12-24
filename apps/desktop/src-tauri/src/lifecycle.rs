@@ -52,6 +52,33 @@ pub(crate) fn abort_shutdown() {
     SHUTTING_DOWN.store(false, Ordering::SeqCst);
 }
 
+/// One-shot mobile exit permission. On Android, closing/destroying the Activity
+/// must not end the Rust event loop (foreground service + probe/reconnect loops
+/// keep running); only explicit `shade_stop` / notification `Stop` sets this
+/// latch before `app.exit(0)`.
+#[allow(dead_code)]
+static MOBILE_EXIT_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+#[allow(dead_code)]
+pub(crate) fn begin_mobile_exit() -> bool {
+    !MOBILE_EXIT_ALLOWED.swap(true, Ordering::SeqCst)
+}
+
+#[allow(dead_code)]
+pub(crate) fn mobile_exit_allowed() -> bool {
+    MOBILE_EXIT_ALLOWED.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod mobile_latch_test_support {
+    use super::MOBILE_EXIT_ALLOWED;
+    use std::sync::atomic::Ordering;
+
+    pub(crate) fn reset_mobile_exit_for_test() {
+        MOBILE_EXIT_ALLOWED.store(false, Ordering::SeqCst);
+    }
+}
+
 #[cfg(desktop)]
 pub(crate) fn setup_tray<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
@@ -208,11 +235,28 @@ mod tests {
         SHUTTING_DOWN.store(false, Ordering::SeqCst);
     }
 
+    #[test]
+    fn mobile_exit_latch_is_one_shot_and_distinct_from_desktop_gate() {
+        mobile_latch_test_support::reset_mobile_exit_for_test();
+        SHUTTING_DOWN.store(false, Ordering::SeqCst);
+        assert!(!mobile_exit_allowed());
+        assert!(begin_mobile_exit());
+        assert!(mobile_exit_allowed());
+        assert!(!begin_mobile_exit());
+        assert!(
+            begin_shutdown(),
+            "mobile exit latch must not claim the desktop shutdown gate"
+        );
+        mobile_latch_test_support::reset_mobile_exit_for_test();
+        SHUTTING_DOWN.store(false, Ordering::SeqCst);
+        assert!(!mobile_exit_allowed());
+    }
+
     // Wiring against native tray APIs has no headless runtime; these read the
     // production half of this file only, so test literals cannot satisfy them.
     fn production_source() -> &'static str {
         include_str!("lifecycle.rs")
-            .split("#[cfg(test)]")
+            .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("source must have a test module marker")
     }
