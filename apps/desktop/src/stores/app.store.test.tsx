@@ -54,6 +54,8 @@ const server: Profile = {
   sortIndex: 0,
   createdAt: "2026-11-24T00:00:00Z",
   updatedAt: "2026-11-24T00:00:00Z",
+  tags: [],
+  blacklisted: false,
 };
 
 const importedServer: Profile = {
@@ -447,6 +449,8 @@ describe("app store backend events", () => {
           sortIndex: 0,
           createdAt: "2026-01-01T00:00:00.000Z",
           updatedAt: "2026-01-01T00:00:00.000Z",
+          tags: [],
+          blacklisted: false,
         },
       ]);
       useAppStore.getState().setServiceProfiles([

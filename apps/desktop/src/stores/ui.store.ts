@@ -1,10 +1,14 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-/** Server list filter. `subscriptionId` is only set for `kind: "subscription"`. */
+/**
+ * Server list filter. `subscriptionId` is only set for `kind: "subscription"`;
+ * `tag` is only set for `kind: "tag"`.
+ */
 export type ServerFilter = {
-  kind: "all" | "favorites" | "reachable" | "subscription";
+  kind: "all" | "favorites" | "reachable" | "subscription" | "tag" | "blacklisted";
   subscriptionId?: string;
+  tag?: string;
 };
 
 export type SettingsTab =

@@ -14,6 +14,8 @@ function profile(overrides: Partial<Profile> = {}): Profile {
     port: 443,
     rawConfig: "{}",
     present: true,
+    tags: [],
+    blacklisted: false,
     latencyMs: 10,
     reachable: true,
     checkedAt: null,
@@ -29,18 +31,27 @@ function ids(profiles: Profile[]): string[] {
 }
 
 describe("filterProfiles", () => {
-  it("all returns the input unchanged", () => {
-    const profiles = [profile(), profile({ id: "p-2" })];
-    expect(filterProfiles(profiles, { kind: "all" }, [])).toBe(profiles);
+  it("all excludes blacklisted profiles", () => {
+    const profiles = [
+      profile(),
+      profile({ id: "p-2" }),
+      profile({ id: "blocked", blacklisted: true }),
+    ];
+    expect(ids(filterProfiles(profiles, { kind: "all" }, []))).toEqual(["p-1", "p-2"]);
   });
 
-  it("favorites returns only ids in the favorites array", () => {
+  it("favorites returns only ids in the favorites array and excludes blacklisted", () => {
     const profiles = [
       profile(),
       profile({ id: "p-2", subscriptionId: "sub-2" }),
       profile({ id: "p-3" }),
+      profile({ id: "p-4", blacklisted: true }),
     ];
-    const result = filterProfiles(profiles, { kind: "favorites" }, ["p-2", "p-3"]);
+    const result = filterProfiles(profiles, { kind: "favorites" }, [
+      "p-2",
+      "p-3",
+      "p-4",
+    ]);
     expect(ids(result)).toEqual(["p-2", "p-3"]);
   });
 
@@ -49,6 +60,7 @@ describe("filterProfiles", () => {
       profile(),
       profile({ id: "p-2", subscriptionId: "sub-2" }),
       profile({ id: "p-3", subscriptionId: "sub-2" }),
+      profile({ id: "p-4", subscriptionId: "sub-2", blacklisted: true }),
     ];
     const result = filterProfiles(
       profiles,
@@ -65,6 +77,7 @@ describe("filterProfiles", () => {
       profile({ id: "p-negative", latencyMs: -1, reachable: true }),
       profile({ id: "p-unreachable", latencyMs: 12, reachable: false }),
       profile({ id: "p-untested", latencyMs: null, reachable: false }),
+      profile({ id: "p-blocked", latencyMs: 10, reachable: true, blacklisted: true }),
     ];
     expect(ids(filterProfiles(profiles, { kind: "reachable" }, []))).toEqual(["p-fast"]);
   });
@@ -72,6 +85,31 @@ describe("filterProfiles", () => {
   it("excludes a profile with null latency and reachable false", () => {
     const untested = profile({ latencyMs: null, reachable: false });
     expect(filterProfiles([untested], { kind: "reachable" }, [])).toEqual([]);
+  });
+
+  it("tag returns only profiles containing the exact tag", () => {
+    const profiles = [
+      profile({ id: "p-1", tags: ["work", "cn"] }),
+      profile({ id: "p-2", tags: ["work"] }),
+      profile({ id: "p-3", tags: [] }),
+      profile({ id: "p-4", tags: ["work"], blacklisted: true }),
+    ];
+    expect(ids(filterProfiles(profiles, { kind: "tag", tag: "work" }, []))).toEqual([
+      "p-1",
+      "p-2",
+    ]);
+  });
+
+  it("blacklisted returns only blacklisted profiles", () => {
+    const profiles = [
+      profile(),
+      profile({ id: "p-2", blacklisted: true }),
+      profile({ id: "p-3", blacklisted: true }),
+    ];
+    expect(ids(filterProfiles(profiles, { kind: "blacklisted" }, []))).toEqual([
+      "p-2",
+      "p-3",
+    ]);
   });
 
   it("returns no profiles for an unknown subscription id", () => {

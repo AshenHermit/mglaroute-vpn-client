@@ -76,6 +76,8 @@ pub fn import_subscription_text(
             port: Some(i64::from(parsed.port)),
             raw_config: parsed.raw_config.to_string(),
             present: true,
+            blacklisted: false,
+            tags: Vec::new(),
             latency_ms: None,
             reachable: false,
             checked_at: None,

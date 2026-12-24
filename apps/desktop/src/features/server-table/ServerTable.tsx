@@ -195,6 +195,25 @@ export function ServerTable({
                         </button>
                       </span>
                     </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      {(profile.tags ?? []).map((tag) => (
+                        <span
+                          key={tag}
+                          data-testid="server-tag-chip"
+                          className="rounded-full border px-2 py-0.5 text-[10px] leading-none text-muted-foreground"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                      {profile.blacklisted && (
+                        <span
+                          data-testid="server-blacklisted-badge"
+                          className="rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[10px] leading-none text-destructive"
+                        >
+                          Blacklisted
+                        </span>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell
                     className="hidden truncate @min-[640px]:table-cell"

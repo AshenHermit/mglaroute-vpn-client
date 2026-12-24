@@ -53,6 +53,8 @@ pub struct ProfilePayload {
     pub reachable: bool,
     pub checked_at: Option<DateTime<Utc>>,
     pub service_results: Vec<ProfileServiceResultPayload>,
+    pub tags: Vec<String>,
+    pub blacklisted: bool,
     pub sort_index: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -75,6 +77,8 @@ impl From<Profile> for ProfilePayload {
             reachable: value.reachable,
             checked_at: value.checked_at,
             service_results: Vec::new(),
+            tags: value.tags,
+            blacklisted: value.blacklisted,
             sort_index: value.sort_index,
             created_at: value.created_at,
             updated_at: value.updated_at,
@@ -83,10 +87,32 @@ impl From<Profile> for ProfilePayload {
 }
 
 /// Profile payloads enriched with last saved results for enabled services.
-fn build_profile_payloads(conn: &Connection) -> rusqlite::Result<Vec<ProfilePayload>> {
+/// Blacklisted rows stay in the list so the dedicated Blacklisted view can
+/// render them; every selection path excludes them separately.
+pub(crate) fn build_profile_payloads(conn: &Connection) -> rusqlite::Result<Vec<ProfilePayload>> {
+    build_profile_payloads_from(conn, true)
+}
+
+/// Payload builder for mutation commands, which must return the updated row
+/// even after it becomes blacklisted.
+pub(crate) fn build_profile_payloads_all(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<ProfilePayload>> {
+    build_profile_payloads(conn)
+}
+
+fn build_profile_payloads_from(
+    conn: &Connection,
+    include_blacklisted: bool,
+) -> rusqlite::Result<Vec<ProfilePayload>> {
     let services = service_profile_repo::list_enabled(conn)?;
     let results = profile_repo::list_service_results(conn)?;
-    Ok(profile_repo::list_present(conn)?
+    let profiles = if include_blacklisted {
+        profile_repo::list_present_all(conn)?
+    } else {
+        profile_repo::list_present(conn)?
+    };
+    Ok(profiles
         .into_iter()
         .map(|profile| {
             let mut payload = ProfilePayload::from(profile.clone());

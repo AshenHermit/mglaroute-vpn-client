@@ -65,6 +65,8 @@ const profiles: Profile[] = Array.from({ length: 3 }, (_, index) => ({
   port: 443,
   rawConfig: "{}",
   present: true,
+  tags: [],
+  blacklisted: false,
   latencyMs: null,
   reachable: false,
   checkedAt: null,
@@ -98,6 +100,7 @@ describe("AppShell", () => {
     mockedInvoke.mockImplementation(async (command) => {
       if (command === "subscription_list") return subscriptions as never;
       if (command === "profile_list") return profiles as never;
+      if (command === "server_tags_list") return [] as never;
       if (command === "anti_dpi_status") return { status: "unsupported" } as never;
       if (command === "app_version") return "0.2.2" as never;
       if (command === "connection_status") return disconnected as never;
@@ -165,6 +168,27 @@ describe("AppShell", () => {
     expect(useUiStore.getState().filter).toEqual({ kind: "favorites" });
   });
 
+  it("renders tag chips and Blacklisted filter in the rail", async () => {
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "subscription_list") return subscriptions as never;
+      if (command === "profile_list") return profiles as never;
+      if (command === "server_tags_list") return ["work", "vip"] as never;
+      if (command === "anti_dpi_status") return { status: "unsupported" } as never;
+      if (command === "app_version") return "0.2.2" as never;
+      if (command === "connection_status") return disconnected as never;
+      return undefined as never;
+    });
+    render(<AppShell />);
+
+    expect(await screen.findByRole("button", { name: "Tag: work" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Tag: vip" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Blacklisted" }));
+    expect(useUiStore.getState().filter).toEqual({ kind: "blacklisted" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Tag: work" }));
+    expect(useUiStore.getState().filter).toEqual({ kind: "tag", tag: "work" });
+  });
+
   it("filters by opaque subscription id only, never by URL or raw config", async () => {
     render(<AppShell />);
 
@@ -213,6 +237,7 @@ describe("AppShell", () => {
       }
       if (command === "subscription_list") return subscriptions as never;
       if (command === "profile_list") return profiles as never;
+      if (command === "server_tags_list") return [] as never;
       if (command === "anti_dpi_status") return { status: "unsupported" } as never;
       if (command === "connection_status") return disconnected as never;
       return undefined as never;
@@ -247,6 +272,7 @@ describe("AppShell", () => {
       }
       if (command === "subscription_list") return subscriptions as never;
       if (command === "profile_list") return profiles as never;
+      if (command === "server_tags_list") return [] as never;
       if (command === "connection_status") return disconnected as never;
       return undefined as never;
     });
@@ -266,6 +292,7 @@ describe("AppShell", () => {
         throw new Error("native failure echoing https://secret.example");
       }
       if (command === "anti_dpi_status") return { status: "unsupported" } as never;
+      if (command === "server_tags_list") return [] as never;
       if (command === "connection_status") return disconnected as never;
       return undefined as never;
     });

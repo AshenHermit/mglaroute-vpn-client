@@ -55,6 +55,9 @@ export const ProfileServiceResultSchema = z.object({
 });
 export type ProfileServiceResult = z.infer<typeof ProfileServiceResultSchema>;
 
+export const ServerTagSchema = z.string().min(1).max(64);
+export type ServerTag = z.infer<typeof ServerTagSchema>;
+
 export const ProfileSchema = z.object({
   id: z.string(),
   subscriptionId: z.string(),
@@ -66,6 +69,8 @@ export const ProfileSchema = z.object({
   port: z.number().int().nullable(),
   rawConfig: z.string(),
   present: z.boolean(),
+  tags: z.array(ServerTagSchema),
+  blacklisted: z.boolean(),
   latencyMs: z.number().int().nullable(),
   reachable: z.boolean(),
   checkedAt: z.string().nullable(),

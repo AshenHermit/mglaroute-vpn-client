@@ -53,6 +53,7 @@ describe("Settings page navigation", () => {
       if (command === "platform_info") return { mobile: false } as never;
       if (command === "subscription_list") return [] as never;
       if (command === "profile_list") return [] as never;
+      if (command === "server_tags_list") return [] as never;
       if (command === "anti_dpi_status") return { status: "unsupported" } as never;
       return undefined as never;
     });
@@ -147,6 +148,7 @@ describe("Settings page navigation", () => {
       if (command === "platform_info") return { mobile: true } as never;
       if (command === "subscription_list") return [] as never;
       if (command === "profile_list") return [] as never;
+      if (command === "server_tags_list") return [] as never;
       if (command === "anti_dpi_status") return { status: "unsupported" } as never;
       return undefined as never;
     });
@@ -164,6 +166,7 @@ describe("Settings page navigation", () => {
       if (command === "platform_info") return { mobile: true } as never;
       if (command === "subscription_list") return [] as never;
       if (command === "profile_list") return [] as never;
+      if (command === "server_tags_list") return [] as never;
       if (command === "anti_dpi_status") return { status: "unsupported" } as never;
       return undefined as never;
     });

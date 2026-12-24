@@ -149,6 +149,25 @@ probe are unchanged; no per-URL result rows or safe-code changes. Design
 (status `accepted`):
 `docs/superpowers/specs/2026-12-10-pretty-service-profiles-design.md`.
 
+Server tags and blacklist pass implemented: free-form per-server tags are trimmed,
+empty/`>64`-char values dropped, deduplicated in first-seen order, case-sensitive,
+max 20 per server; SQLite `PRAGMA user_version = 11` adds `profiles.blacklisted`
+and a normalized `profile_tags` table with indexes. Five typed commands
+(`server_tag_add`, `server_tag_remove`, `server_tags_set`,
+`server_blacklist_set`, `server_tags_list`) bring the command surface to 40.
+`profile_list` deliberately keeps blacklisted rows so the dedicated Blacklisted
+view can render them; every selection path (`probe`, manual/explicit connect,
+auto-reconnect, recovery, best-candidate and auto-refetch upsert) excludes them.
+Blacklisting the connected server clears the session pin and immediately switches
+to the best eligible non-blacklisted server, or disconnects cleanly when none is
+eligible; a busy connection returns existing `connection_busy`, and explicit
+connect to a blacklisted id returns `not_found`. UI: rail tag chips plus a
+separate Blacklisted filter, tag editor and blacklist control in server details,
+row tag chips and blacklisted badge. No new safe error codes; tag text is never
+logged or echoed into errors. Spec:
+`docs/backlog/2026-12-20-server-tags-blacklist-ready-spec.md`. Plan:
+`docs/superpowers/plans/2026-12-20-server-tags-blacklist.md`.
+
 Routing refactor pass implemented: profile `enabled` removed from TS/Rust/SQLite;
 only `isActive` selects the active profile. `routing_profile_activate({id,
 activate})` selects that profile when `activate` is absent or `true`, or clears
@@ -420,7 +439,7 @@ docs/superpowers/specs/   design docs
   closed `COMMANDS` registry (`CommandName`, `CommandArgs`, `CommandResponse`).
   Frontend `invoke(name, args?)` in `apps/desktop/src/lib/invoke.ts` derives args
   and response schema from the name; generic `invokeWithSchemas` is module-private.
-  Rust `command_list!` in `apps/desktop/src-tauri/src/lib.rs` matches the 35
+  Rust `command_list!` in `apps/desktop/src-tauri/src/lib.rs` matches the 40
   `COMMANDS`; `apps/desktop/src-tauri/src/commands/mod.rs` is a facade over
   domain modules so command names/imports stay stable. Design (status
   `accepted`):

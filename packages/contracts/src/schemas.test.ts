@@ -169,6 +169,8 @@ describe("contract schemas", () => {
         port: 443,
         rawConfig: "{}",
         present: true,
+        tags: [],
+        blacklisted: false,
         latencyMs: 12,
         reachable: true,
         checkedAt: timestamp,
@@ -312,6 +314,8 @@ describe("contract schemas", () => {
         port: 443,
         rawConfig: "{}",
         present: true,
+        tags: ["cn"],
+        blacklisted: false,
         latencyMs: null,
         reachable: false,
         checkedAt: null,
@@ -346,6 +350,32 @@ describe("contract schemas", () => {
       status: "unsupported",
     });
     expect(() => AntiDpiStatusSchema.parse({ status: "enabled" })).toThrow();
+  });
+
+  it("requires server tags and blacklist state on profile payloads", () => {
+    const base = {
+      id: "p",
+      subscriptionId: "s",
+      serverId: "srv",
+      link: "vless://x",
+      remarks: null,
+      protocol: "vless",
+      address: "example.com",
+      port: 443,
+      rawConfig: "{}",
+      present: true,
+      latencyMs: 12,
+      reachable: true,
+      checkedAt: timestamp,
+      sortIndex: 10,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    expect(
+      ProfileSchema.parse({ ...base, tags: ["cn"], blacklisted: false }),
+    ).toMatchObject({ tags: ["cn"], blacklisted: false });
+    expect(ProfileSchema.safeParse({ ...base, blacklisted: false }).success).toBe(false);
+    expect(ProfileSchema.safeParse({ ...base, tags: [] }).success).toBe(false);
   });
 
   it("parses a routing profile payload without enabled", () => {

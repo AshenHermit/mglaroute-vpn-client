@@ -406,6 +406,36 @@ GPL-3.0 `binaries/licenses/runetfreedom-geosite-LICENSE`).
       saves and reloads with the chosen value; switching to `direct` without
       the preset makes non-matching traffic direct on the next connect.
 
+## Server tags and blacklist (manual, operator only)
+
+Prereq: app upgraded from a DB at `PRAGMA user_version <= 10` and a fresh DB;
+both must reach `user_version = 11` without losing existing profiles.
+
+- [ ] Open server details, add tags `work`, `vip, work`, `  vip  `, and an empty
+      tag. Only normalized, deduplicated tags survive (`work`, `vip`); restart
+      the app and confirm they persist. Try a 65-character tag and confirm it is
+      rejected with a safe notice and no native text.
+- [ ] Remove a tag from details. Confirm it disappears from the dialog, row
+      chips, and rail tag chips after the next profile refresh.
+- [ ] Filter the rail by a tag chip. Only tagged non-blacklisted servers appear;
+      other filters (All, Reachable, Favorites, subscriptions) never show
+      blacklisted rows.
+- [ ] Blacklist a server that is not connected. Confirm it disappears from
+      normal filters, Run test, connect selection, auto-reconnect targets and
+      recovery targets; it remains visible in the separate **Blacklisted** view
+      with the row badge.
+- [ ] While connected to a server, blacklist it from details. Expected: manual
+      pin is cleared and the client switches immediately to the best eligible
+      non-blacklisted server; if none is eligible, it disconnects cleanly with
+      system proxy restored and no xray orphan. Trigger the same action during
+      a connection operation: expected safe `Connection operation in progress`
+      notice, no raw error text.
+- [ ] Try explicit connect to a blacklisted id: expected `not_found` / safe
+      "Connection failed", not a successful tunnel.
+- [ ] Refetch the parent subscription after tagging and blacklisting. Expected:
+      server tags and blacklist state survive; no tag text, URL, credential or
+      raw config appears in logs or notices.
+
 ## Not covered by this checklist
 
 TUN on Windows, functional anti-DPI, Clash YAML / sing-box / v2ray JSON
