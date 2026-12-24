@@ -105,6 +105,27 @@ fn log_level() -> log::LevelFilter {
     }
 }
 
+/// Runtime context override for debug desktop builds: isolate DB, proxy
+/// previous-state and logs from the installed release app so concurrent dev
+/// and release processes cannot clobber each other's data.
+#[cfg(all(desktop, debug_assertions))]
+fn dev_context() -> tauri::Context<tauri::Wry> {
+    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+    let mut context = tauri::generate_context!();
+    let mut dirs = AppDirectoryOverrides::default();
+    let dev_root = std::path::PathBuf::from("$LOCALDATA/com.mglaroute.client.dev");
+    dirs.config = Some(dev_root.clone());
+    dirs.data = Some(dev_root.clone());
+    dirs.local_data = Some(dev_root.clone());
+    dirs.cache = Some(dev_root.clone());
+    dirs.log = Some(std::path::PathBuf::from(
+        "$LOCALDATA/com.mglaroute.client.dev/logs",
+    ));
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(dirs));
+    context
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = Instant::now();
@@ -253,7 +274,16 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(invoke_handler())
-        .run(tauri::generate_context!())
+        .run({
+            #[cfg(all(desktop, debug_assertions))]
+            {
+                dev_context()
+            }
+            #[cfg(not(all(desktop, debug_assertions)))]
+            {
+                tauri::generate_context!()
+            }
+        })
         .expect("error while running mglaroute client");
 }
 
@@ -364,6 +394,25 @@ mod tests {
             granted,
             "frontend listen() needs core:event:default or core:event:allow-listen; without it probe events are denied"
         );
+    }
+
+    #[cfg(all(desktop, debug_assertions))]
+    #[test]
+    fn dev_context_overrides_all_app_dirs_under_dev_subfolder() {
+        let source = include_str!("lib.rs");
+        let body = source
+            .split("fn dev_context()")
+            .nth(1)
+            .expect("dev_context must exist")
+            .split("#[cfg_attr(mobile")
+            .next()
+            .expect("dev_context must close");
+        assert!(body.contains("com.mglaroute.client.dev"));
+        for field in ["config", "data", "local_data", "cache", "log"] {
+            assert!(body.contains(&format!("dirs.{field} = Some")), "{field} must be overridden");
+        }
+        assert!(body.contains("app_directories_override"));
+        assert!(source.contains("dev_context()"));
     }
 
     #[test]
