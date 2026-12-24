@@ -2,6 +2,8 @@ pub mod anti_dpi;
 pub mod bypass;
 pub mod commands;
 pub mod core;
+#[cfg(all(desktop, debug_assertions))]
+pub mod dev_data;
 pub mod lifecycle;
 pub mod logging;
 pub mod platform;
@@ -189,6 +191,22 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
+            // Desktop debug builds run against the isolated dev dir from
+            // `dev_context()`, seeded on every launch from a consistent
+            // read-only backup of the production `client.db`. Prod is never
+            // opened for write. Failure falls back to the existing dev DB
+            // (or empty → bootstrap defaults) with a safe-code warning.
+            #[cfg(all(desktop, debug_assertions))]
+            if dev_data::should_seed_from_prod() {
+                if let Some(prod_dir) = dev_data::prod_data_dir() {
+                    if let Err(error) = dev_data::seed_dev_db(
+                        &prod_dir.join("client.db"),
+                        &dir.join("client.db"),
+                    ) {
+                        logging::warn_code("dev_seed_db", error.safe_code());
+                    }
+                }
+            }
             // Startup restore happens before either scheduler loop is spawned.
             // No auto-connect: proxy state is restored, the operator connects.
             #[cfg(desktop)]
@@ -436,6 +454,24 @@ mod tests {
         }
         assert!(body.contains("app_directories_override"));
         assert!(source.contains("dev_context()"));
+    }
+
+    #[cfg(all(desktop, debug_assertions))]
+    #[test]
+    fn dev_setup_seeds_dev_db_from_prod_with_safe_code_warning() {
+        let source = include_str!("lib.rs");
+        let setup = source
+            .split(".setup(move |app| {")
+            .nth(1)
+            .expect("setup must exist")
+            .split("commands::bootstrap(&dir")
+            .next()
+            .expect("setup must call bootstrap");
+        assert!(setup.contains("dev_data::should_seed_from_prod()"));
+        assert!(setup.contains("dev_data::prod_data_dir()"));
+        assert!(setup.contains("dev_data::seed_dev_db("));
+        assert!(setup.contains("logging::warn_code(\"dev_seed_db\", error.safe_code())"));
+        assert!(setup.find("let dir = app") < setup.find("dev_data::seed_dev_db("));
     }
 
     #[test]
