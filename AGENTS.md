@@ -238,6 +238,27 @@ connects the best eligible profile; Stop runs the shared shutdown
 stays session-only. Spec:
 `docs/backlog/2026-12-12-android-background-db-persist-ready-spec.md`.
 
+Four-item 2026-12-24 backlog pass implemented (source:
+`docs/backlog/2026-12-24-android-background-desktop-single-instance-settings-dev-isolation-ready-spec.md`):
+1. Android background lifetime: `App::run` callback keeps the Rust runtime and
+   tokio loops alive after Activity destroy while the foreground service is
+   running; explicit `Stop` and Disconnect semantics unchanged. Still **not
+   accepted** until real-device checklist passes.
+2. Desktop single-instance: `tauri_plugin_single_instance` in release desktop
+   builds focuses the existing main window instead of spawning a second client
+   and tray icon.
+3. Deep probe toggle: `serviceDeepProbeEnabled` exposed in General Settings
+   (default `true`), persisted as `service_deep_probe_enabled`.
+4. Desktop dev data isolation: `dev_context()` overrides app dirs to
+   `$LOCALDATA/com.mglaroute.client.dev` (and `/logs`) in desktop debug builds,
+   so dev DB, `proxy_previous.json` and logs never touch production; on every
+   dev launch `dev_data::seed_dev_db` copies a consistent read-only SQLite
+   backup of `%APPDATA%\com.mglaroute.client\client.db` (Linux
+   `$XDG_DATA_HOME/com.mglaroute.client/client.db`) into the dev dir.
+   `MGLAROUTE_DEV_KEEP_DB=1` preserves the existing dev DB; seeding failures
+   warn with `op=dev_seed_db code=<stable code>` and fall back to dev defaults.
+   Plan: `docs/superpowers/plans/2026-12-24-dev-data-isolation.md`.
+
 ## Stack (fixed by operator)
 
 - pnpm workspace + Nx. Node 22+.

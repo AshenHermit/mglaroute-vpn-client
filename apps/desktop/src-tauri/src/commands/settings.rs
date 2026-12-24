@@ -81,7 +81,7 @@ pub async fn settings_update(
     test_timeout_ms: Option<i64>,
     service_probe_body_bytes: Option<i64>,
     service_success_status_codes: Option<String>,
-    service_probe_deep_enabled: Option<bool>,
+    service_deep_probe_enabled: Option<bool>,
     test_concurrency: Option<i64>,
     auto_reconnect_enabled: Option<bool>,
     reconnect_cooldown_seconds: Option<i64>,
@@ -140,7 +140,7 @@ pub async fn settings_update(
     if let Some(input) = service_success_status_codes {
         value.service_success_status_codes = input;
     }
-    if let Some(input) = service_probe_deep_enabled {
+    if let Some(input) = service_deep_probe_enabled {
         value.service_probe_deep_enabled = input;
     }
     if let Some(input) = test_concurrency {
@@ -206,5 +206,73 @@ mod tests {
 
         assert_eq!(value["serviceDeepProbeEnabled"], serde_json::json!(true));
         assert!(value.get("serviceProbeDeepEnabled").is_none());
+    }
+
+    #[test]
+    fn settings_update_arg_keys_match_contract_schema() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../packages/contracts/src/schemas.ts"
+        ));
+        let schema_start = source
+            .find("export const SettingsSchema = z.object({")
+            .expect("SettingsSchema must exist");
+        let schema_end = source[schema_start..]
+            .find("});")
+            .expect("SettingsSchema must close");
+        let schema = &source[schema_start..schema_start + schema_end];
+        let expected: std::collections::BTreeSet<String> = schema
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                let key = trimmed.split(':').next()?.trim();
+                (!key.is_empty()
+                    && !key.starts_with("//")
+                    && key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                .then(|| key.to_string())
+            })
+            .collect();
+
+        let command = include_str!("settings.rs");
+        let fn_start = command
+            .find("pub async fn settings_update(")
+            .expect("settings_update must exist");
+        let fn_end = command[fn_start..]
+            .find(") -> Result<SettingsPayload, CommandError>")
+            .expect("settings_update signature must close");
+        let signature = &command[fn_start..fn_start + fn_end];
+        let mut actual = std::collections::BTreeSet::new();
+        for line in signature.lines().skip(1) {
+            let trimmed = line.trim();
+            let Some(name) = trimmed.split(':').next().map(str::trim) else {
+                continue;
+            };
+            if name == "state" {
+                continue;
+            }
+            let mut camel = String::new();
+            let mut upper = false;
+            for c in name.chars() {
+                if c == '_' {
+                    upper = true;
+                } else if upper {
+                    camel.extend(c.to_uppercase());
+                    upper = false;
+                } else {
+                    camel.push(c);
+                }
+            }
+            if !camel.is_empty() {
+                actual.insert(camel);
+            }
+        }
+
+        assert_eq!(
+            actual, expected,
+            "settings_update Rust arg keys (camelCase) must match SettingsSchema keys"
+        );
+        assert!(actual.contains("serviceDeepProbeEnabled"));
     }
 }

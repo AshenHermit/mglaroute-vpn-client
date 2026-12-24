@@ -20,7 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "fs", "net", "io-util"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
@@ -29,8 +29,10 @@ thiserror = "2"
 mglaroute-anti-dpi = { path = "../../../packages/anti-dpi" }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+dirs = "7"
 tauri-plugin-updater = "2"
 tauri-plugin-shell = "2"
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"

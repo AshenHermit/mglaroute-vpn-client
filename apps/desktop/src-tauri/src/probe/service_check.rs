@@ -1,6 +1,10 @@
 use std::time::{Duration, Instant};
 use futures::StreamExt;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(test)]
+use tokio::io::AsyncBufReadExt;
+use tokio::io::AsyncWriteExt;
+#[cfg(test)]
+use tokio::io::BufReader;
 
 /// Fully resolved per-URL service probe rule. `accepted_codes` empty means any
 /// 2xx; `body_bytes` zero keeps a status-only check.

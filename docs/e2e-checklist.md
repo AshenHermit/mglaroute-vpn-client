@@ -378,6 +378,29 @@ A9. **Probe while connected does not disturb the tunnel.** (device, network)
     Expected: the live VPN session, TUN routes and working xray core are
     unchanged; probe cores stay on loopback `mixed` and never touch the TUN.
 
+A10. **Back press backgrounds the task.** (device)
+     While connected, press Back.
+     Expected: task is backgrounded (`moveTaskToBack`), notification stays,
+     VPN remains connected and exit IP unchanged; process is not killed.
+
+A11. **Recents removal keeps VPN alive.** (device)
+     From the connected state, open Recents and swipe the app task away.
+     Expected: foreground service + notification stay, TUN/proxy and
+     probe/reconnect loops keep running; `Toggle VPN` and `Stop` work from the
+     shade with no Activity. Reopen the launcher: UI reattaches to live state,
+     no duplicate foreground service or second xray core.
+
+A12. **Shade Stop exits the process.** (device)
+     With Activity destroyed (after A11), tap `Stop` in the notification.
+     Expected: shared cleanup runs (core stopped, TUN closed, temp config
+     removed), process exits, notification disappears. Reopening the app starts
+     a fresh session with no auto-connect.
+
+A13. **Manual Disconnect from UI.** (device)
+     Reconnect, reopen the app, tap Disconnect.
+     Expected: core/proxy torn down immediately; app stays resident so the
+     foreground service and notification remain available.
+
 These Android steps are the operator acceptance gate for the design at
 `docs/superpowers/specs/2026-11-28-android-vpnservice-tun-design.md`; its status
 stays `proposed` until a real-device pass confirms all of them.

@@ -52,6 +52,33 @@ pub(crate) fn abort_shutdown() {
     SHUTTING_DOWN.store(false, Ordering::SeqCst);
 }
 
+/// One-shot mobile exit permission. On Android, closing/destroying the Activity
+/// must not end the Rust event loop (foreground service + probe/reconnect loops
+/// keep running); only explicit `shade_stop` / notification `Stop` sets this
+/// latch before `app.exit(0)`.
+#[allow(dead_code)]
+static MOBILE_EXIT_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+#[allow(dead_code)]
+pub(crate) fn begin_mobile_exit() -> bool {
+    !MOBILE_EXIT_ALLOWED.swap(true, Ordering::SeqCst)
+}
+
+#[allow(dead_code)]
+pub(crate) fn mobile_exit_allowed() -> bool {
+    MOBILE_EXIT_ALLOWED.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod mobile_latch_test_support {
+    use super::MOBILE_EXIT_ALLOWED;
+    use std::sync::atomic::Ordering;
+
+    pub(crate) fn reset_mobile_exit_for_test() {
+        MOBILE_EXIT_ALLOWED.store(false, Ordering::SeqCst);
+    }
+}
+
 #[cfg(desktop)]
 pub(crate) fn setup_tray<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
@@ -103,7 +130,24 @@ pub(crate) fn setup_tray<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<(
 
 pub(crate) fn show_main_window_handle<R: Runtime>(window: tauri::WebviewWindow<R>) {
     let _ = window.show();
+    // `unminimize()` lives on `Window`, not `WebviewWindow` (Tauri 2.12),
+    // and is desktop-only. Reach the underlying Window via the webview so
+    // Android `cargo check` passes while desktop restores minimized windows.
+    #[cfg(desktop)]
+    {
+        let native = window.as_ref().window();
+        let _ = native.unminimize();
+    }
     let _ = window.set_focus();
+}
+
+/// Restore the existing main window when a second launch is detected.
+/// Never creates a new window: the tray-resident process owns the only one.
+#[cfg(desktop)]
+pub(crate) fn focus_main_window<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        show_main_window_handle(window);
+    }
 }
 
 pub(crate) fn hide_on_close<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
@@ -198,11 +242,28 @@ mod tests {
         SHUTTING_DOWN.store(false, Ordering::SeqCst);
     }
 
+    #[test]
+    fn mobile_exit_latch_is_one_shot_and_distinct_from_desktop_gate() {
+        mobile_latch_test_support::reset_mobile_exit_for_test();
+        SHUTTING_DOWN.store(false, Ordering::SeqCst);
+        assert!(!mobile_exit_allowed());
+        assert!(begin_mobile_exit());
+        assert!(mobile_exit_allowed());
+        assert!(!begin_mobile_exit());
+        assert!(
+            begin_shutdown(),
+            "mobile exit latch must not claim the desktop shutdown gate"
+        );
+        mobile_latch_test_support::reset_mobile_exit_for_test();
+        SHUTTING_DOWN.store(false, Ordering::SeqCst);
+        assert!(!mobile_exit_allowed());
+    }
+
     // Wiring against native tray APIs has no headless runtime; these read the
     // production half of this file only, so test literals cannot satisfy them.
     fn production_source() -> &'static str {
         include_str!("lifecycle.rs")
-            .split("#[cfg(test)]")
+            .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("source must have a test module marker")
     }
@@ -295,6 +356,22 @@ mod tests {
         assert!(body.contains("TrayIconEvent::Click"));
         assert!(body.contains("show_main_window_handle"));
         assert!(body.contains("get_webview_window(\"main\")"));
+    }
+
+    #[test]
+    fn focus_main_window_source_reuses_main_without_creating_windows() {
+        let body = after("fn focus_main_window");
+        assert!(body.contains("get_webview_window(\"main\")"));
+        assert!(body.contains("show_main_window_handle"));
+        assert!(
+            !body.contains("WebviewWindowBuilder"),
+            "single-instance callback must not create a new window"
+        );
+        let helper = after("fn show_main_window_handle");
+        assert!(helper.contains("show()"));
+        assert!(helper.contains("window.as_ref().window()"));
+        assert!(helper.contains("unminimize()"));
+        assert!(helper.contains("set_focus()"));
     }
 
     #[test]

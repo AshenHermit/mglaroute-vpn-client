@@ -2,6 +2,8 @@ pub mod anti_dpi;
 pub mod bypass;
 pub mod commands;
 pub mod core;
+#[cfg(all(desktop, debug_assertions))]
+pub mod dev_data;
 pub mod lifecycle;
 pub mod logging;
 pub mod platform;
@@ -105,6 +107,27 @@ fn log_level() -> log::LevelFilter {
     }
 }
 
+/// Runtime context override for debug desktop builds: isolate DB, proxy
+/// previous-state and logs from the installed release app so concurrent dev
+/// and release processes cannot clobber each other's data.
+#[cfg(all(desktop, debug_assertions))]
+fn dev_context() -> tauri::Context<tauri::Wry> {
+    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+    let mut context = tauri::generate_context!();
+    let mut dirs = AppDirectoryOverrides::default();
+    let dev_root = std::path::PathBuf::from("$LOCALDATA/com.mglaroute.client.dev");
+    dirs.config = Some(dev_root.clone());
+    dirs.data = Some(dev_root.clone());
+    dirs.local_data = Some(dev_root.clone());
+    dirs.cache = Some(dev_root.clone());
+    dirs.log = Some(std::path::PathBuf::from(
+        "$LOCALDATA/com.mglaroute.client.dev/logs",
+    ));
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(dirs));
+    context
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = Instant::now();
@@ -141,7 +164,21 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = tauri::Builder::default().plugin(vpn_plugin);
     #[cfg(not(mobile))]
-    let builder = tauri::Builder::default();
+    let builder = {
+        // Desktop release builds are single-instance: a second launch focuses
+        // the tray-resident main window instead of spawning a second process
+        // and tray icon. Dev is exempt so it can coexist with the installed
+        // release app (dev DB/logs are isolated).
+        #[cfg(not(debug_assertions))]
+        let builder = tauri::Builder::default().plugin(
+            tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                crate::lifecycle::focus_main_window(app);
+            }),
+        );
+        #[cfg(debug_assertions)]
+        let builder = tauri::Builder::default();
+        builder
+    };
 
     builder
         .plugin(tauri_plugin_log::Builder::default().level(log_level()).build())
@@ -154,6 +191,22 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
+            // Desktop debug builds run against the isolated dev dir from
+            // `dev_context()`, seeded on every launch from a consistent
+            // read-only backup of the production `client.db`. Prod is never
+            // opened for write. Failure falls back to the existing dev DB
+            // (or empty → bootstrap defaults) with a safe-code warning.
+            #[cfg(all(desktop, debug_assertions))]
+            if dev_data::should_seed_from_prod() {
+                if let Some(prod_dir) = dev_data::prod_data_dir() {
+                    if let Err(error) = dev_data::seed_dev_db(
+                        &prod_dir.join("client.db"),
+                        &dir.join("client.db"),
+                    ) {
+                        logging::warn_code("dev_seed_db", error.safe_code());
+                    }
+                }
+            }
             // Startup restore happens before either scheduler loop is spawned.
             // No auto-connect: proxy state is restored, the operator connects.
             #[cfg(desktop)]
@@ -239,8 +292,31 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(invoke_handler())
-        .run(tauri::generate_context!())
-        .expect("error while running mglaroute client");
+        .build({
+            #[cfg(all(desktop, debug_assertions))]
+            let context = dev_context();
+            #[cfg(not(all(desktop, debug_assertions)))]
+            let context = tauri::generate_context!();
+            context
+        })
+        .expect("error while building mglaroute client")
+        .run({
+            #[cfg(mobile)]
+            let callback = move |_app: &tauri::AppHandle, event: tauri::RunEvent| {
+                if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                    if !crate::lifecycle::mobile_exit_allowed() {
+                        // Activity destroy (Back / Recents) must not stop the
+                        // Rust event loop: probe/reconnect loops and the
+                        // foreground VPN service keep running. Only explicit
+                        // shade_stop permits exit.
+                        api.prevent_exit();
+                    }
+                }
+            };
+            #[cfg(not(mobile))]
+            let callback = |_: &tauri::AppHandle, _: tauri::RunEvent| {};
+            callback
+        });
 }
 
 #[cfg(test)]
@@ -349,6 +425,74 @@ mod tests {
         assert!(
             granted,
             "frontend listen() needs core:event:default or core:event:allow-listen; without it probe events are denied"
+        );
+    }
+
+    #[cfg(mobile)]
+    #[test]
+    fn mobile_exit_guard_blocks_activity_destroy_exit() {
+        let source = include_str!("lib.rs");
+        assert!(source.contains("RunEvent::ExitRequested"));
+        assert!(source.contains("api.prevent_exit()"));
+        assert!(source.contains("mobile_exit_allowed()"));
+    }
+
+    #[cfg(all(desktop, debug_assertions))]
+    #[test]
+    fn dev_context_overrides_all_app_dirs_under_dev_subfolder() {
+        let source = include_str!("lib.rs");
+        let body = source
+            .split("fn dev_context()")
+            .nth(1)
+            .expect("dev_context must exist")
+            .split("#[cfg_attr(mobile")
+            .next()
+            .expect("dev_context must close");
+        assert!(body.contains("com.mglaroute.client.dev"));
+        for field in ["config", "data", "local_data", "cache", "log"] {
+            assert!(body.contains(&format!("dirs.{field} = Some")), "{field} must be overridden");
+        }
+        assert!(body.contains("app_directories_override"));
+        assert!(source.contains("dev_context()"));
+    }
+
+    #[cfg(all(desktop, debug_assertions))]
+    #[test]
+    fn dev_setup_seeds_dev_db_from_prod_with_safe_code_warning() {
+        let source = include_str!("lib.rs");
+        let setup = source
+            .split(".setup(move |app| {")
+            .nth(1)
+            .expect("setup must exist")
+            .split("commands::bootstrap(&dir")
+            .next()
+            .expect("setup must call bootstrap");
+        assert!(setup.contains("dev_data::should_seed_from_prod()"));
+        assert!(setup.contains("dev_data::prod_data_dir()"));
+        assert!(setup.contains("dev_data::seed_dev_db("));
+        assert!(setup.contains("logging::warn_code(\"dev_seed_db\", error.safe_code())"));
+        assert!(setup.find("let dir = app") < setup.find("dev_data::seed_dev_db("));
+    }
+
+    #[test]
+    fn single_instance_is_release_desktop_only() {
+        let source = include_str!("lib.rs");
+        assert!(
+            source.contains("tauri_plugin_single_instance::init"),
+            "desktop release must register the single-instance plugin"
+        );
+        assert!(
+            source.contains("crate::lifecycle::focus_main_window(app)"),
+            "second launch must focus the existing main window"
+        );
+        assert!(
+            source.contains("#[cfg(not(debug_assertions))]"),
+            "dev builds must stay exempt so they coexist with installed release"
+        );
+        let cargo = include_str!("../Cargo.toml");
+        assert!(
+            cargo.contains("tauri-plugin-single-instance"),
+            "single-instance dependency must be declared"
         );
     }
 }
