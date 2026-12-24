@@ -157,25 +157,28 @@ pub(crate) async fn server_blacklist_set_impl(
 #[tauri::command]
 pub async fn server_tag_add(
     state: State<'_, AppState>,
-    payload: TagMutationPayload,
+    id: String,
+    tag: String,
 ) -> Result<ProfilePayload, CommandError> {
-    server_tag_add_impl(&state, payload).await
+    server_tag_add_impl(&state, TagMutationPayload { id, tag }).await
 }
 
 #[tauri::command]
 pub async fn server_tag_remove(
     state: State<'_, AppState>,
-    payload: TagMutationPayload,
+    id: String,
+    tag: String,
 ) -> Result<ProfilePayload, CommandError> {
-    server_tag_remove_impl(&state, payload).await
+    server_tag_remove_impl(&state, TagMutationPayload { id, tag }).await
 }
 
 #[tauri::command]
 pub async fn server_tags_set(
     state: State<'_, AppState>,
-    payload: TagsSetPayload,
+    id: String,
+    tags: Vec<String>,
 ) -> Result<ProfilePayload, CommandError> {
-    server_tags_set_impl(&state, payload).await
+    server_tags_set_impl(&state, TagsSetPayload { id, tags }).await
 }
 
 #[tauri::command]
@@ -188,9 +191,10 @@ pub async fn server_tags_list(
 #[tauri::command]
 pub async fn server_blacklist_set(
     state: State<'_, AppState>,
-    payload: BlacklistPayload,
+    id: String,
+    blacklisted: bool,
 ) -> Result<ProfilePayload, CommandError> {
-    server_blacklist_set_impl(&state, payload).await
+    server_blacklist_set_impl(&state, BlacklistPayload { id, blacklisted }).await
 }
 
 #[cfg(test)]
